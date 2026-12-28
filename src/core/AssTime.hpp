@@ -1,6 +1,5 @@
 #pragma once
 
-#include <compare>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,7 +22,12 @@ public:
         return end.m_ms > m_ms ? (end.m_ms - m_ms) : 0;
     }
 
-    constexpr auto operator<=>(const AssTime&) const noexcept = default;
+    constexpr bool operator==(const AssTime& o) const noexcept { return m_ms == o.m_ms; }
+    constexpr bool operator!=(const AssTime& o) const noexcept { return m_ms != o.m_ms; }
+    constexpr bool operator<(const AssTime& o) const noexcept { return m_ms < o.m_ms; }
+    constexpr bool operator<=(const AssTime& o) const noexcept { return m_ms <= o.m_ms; }
+    constexpr bool operator>(const AssTime& o) const noexcept { return m_ms > o.m_ms; }
+    constexpr bool operator>=(const AssTime& o) const noexcept { return m_ms >= o.m_ms; }
 
     constexpr AssTime operator+(int64_t deltaMs) const noexcept {
         return AssTime(m_ms + deltaMs);

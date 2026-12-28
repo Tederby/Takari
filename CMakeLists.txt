@@ -66,6 +66,23 @@ add_library(aegicut_core STATIC
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
 
+# UI library (Qt 6 Widgets + QSS resources)
+add_library(aegicut_ui STATIC
+    src/ui/SubtitleTableModel.cpp
+    src/ui/UndoCommands.cpp
+    resources/resources.qrc
+)
+target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(aegicut_ui
+    PUBLIC
+        Qt6::Widgets
+        Qt6::OpenGLWidgets
+        Qt6::Svg
+        aegicut_core
+    PRIVATE
+        aegicut_warnings
+)
+
 # Placeholder media & automation libraries (wired for upcoming phases)
 add_library(aegicut_media STATIC
     src/media/MediaEnginePlaceholder.cpp
@@ -92,10 +109,7 @@ add_executable(AegiCut
 target_include_directories(AegiCut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(AegiCut
     PRIVATE
-        Qt6::Widgets
-        Qt6::OpenGLWidgets
-        Qt6::Svg
-        aegicut_core
+        aegicut_ui
         aegicut_media
         aegicut_automation
         aegicut_warnings

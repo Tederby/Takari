@@ -1,0 +1,221 @@
+/* AegiCut - Adobe Premiere Pro Inspired Dark Theme */
+
+QWidget {
+    background-color: #1D1D1D;
+    color: #D8D8D8;
+    font-family: "Segoe UI", "Inter", "Noto Sans", sans-serif;
+    font-size: 12px;
+    selection-background-color: #2D8CEB;
+    selection-color: #FFFFFF;
+}
+
+QMainWindow {
+    background-color: #161616;
+}
+
+QMainWindow::separator {
+    background-color: #111111;
+    width: 3px;
+    height: 3px;
+}
+
+QMainWindow::separator:hover {
+    background-color: #2D8CEB;
+}
+
+/* Menu Bar */
+QMenuBar {
+    background-color: #1B1B1B;
+    border-bottom: 1px solid #101010;
+    padding: 2px 4px;
+}
+
+QMenuBar::item {
+    background: transparent;
+    padding: 4px 10px;
+    border-radius: 2px;
+}
+
+QMenuBar::item:selected {
+    background-color: #2D8CEB;
+    color: #FFFFFF;
+}
+
+QMenu {
+    background-color: #232323;
+    border: 1px solid #3A3A3A;
+    padding: 4px 0px;
+}
+
+QMenu::item {
+    padding: 5px 24px 5px 16px;
+}
+
+QMenu::item:selected {
+    background-color: #2D8CEB;
+    color: #FFFFFF;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: #333333;
+    margin: 4px 8px;
+}
+
+/* ToolBar */
+QToolBar {
+    background-color: #212121;
+    border-bottom: 1px solid #101010;
+    spacing: 4px;
+    padding: 3px 6px;
+}
+
+QToolButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 4px 8px;
+    color: #CCCCCC;
+}
+
+QToolButton:hover {
+    background-color: #2E2E2E;
+    border-color: #3E3E3E;
+}
+
+QToolButton:pressed, QToolButton:checked {
+    background-color: #2D8CEB;
+    color: #FFFFFF;
+}
+
+/* Dock Widgets */
+QDockWidget {
+    titlebar-close-icon: none;
+    titlebar-normal-icon: none;
+    color: #CCCCCC;
+}
+
+QDockWidget::title {
+    background-color: #262626;
+    border: 1px solid #121212;
+    border-bottom: 2px solid #2D8CEB;
+    padding: 5px 10px;
+    font-weight: 600;
+    color: #E4E4E4;
+}
+
+QTabBar::tab {
+    background-color: #1F1F1F;
+    color: #9E9E9E;
+    padding: 5px 12px;
+    border: 1px solid #121212;
+    border-bottom: none;
+}
+
+QTabBar::tab:selected {
+    background-color: #2A2A2A;
+    color: #FFFFFF;
+    border-top: 2px solid #2D8CEB;
+}
+
+/* Inputs & SpinBoxes */
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    background-color: #141414;
+    border: 1px solid #353535;
+    border-radius: 2px;
+    padding: 3px 6px;
+    color: #E6E6E6;
+}
+
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
+QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+    border-color: #2D8CEB;
+}
+
+QPushButton {
+    background-color: #2D2D2D;
+    border: 1px solid #404040;
+    border-radius: 3px;
+    padding: 4px 10px;
+    color: #E0E0E0;
+}
+
+QPushButton:hover {
+    background-color: #383838;
+    border-color: #555555;
+}
+
+QPushButton:pressed, QPushButton:checked {
+    background-color: #2D8CEB;
+    border-color: #2D8CEB;
+    color: #FFFFFF;
+}
+
+/* Tables & Subtitle Grid */
+QTableView {
+    background-color: #191919;
+    alternate-background-color: #1E1E1E;
+    gridline-color: #2A2A2A;
+    border: 1px solid #121212;
+    selection-background-color: #1F5B99;
+    selection-color: #FFFFFF;
+}
+
+QHeaderView::section {
+    background-color: #252525;
+    color: #B8B8B8;
+    padding: 4px 6px;
+    border: none;
+    border-right: 1px solid #161616;
+    border-bottom: 1px solid #121212;
+    font-weight: 600;
+}
+
+/* GroupBox (Effect Controls Sections) */
+QGroupBox {
+    border: 1px solid #303030;
+    border-radius: 3px;
+    margin-top: 12px;
+    padding-top: 8px;
+    font-weight: 600;
+    color: #C8C8C8;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 8px;
+    padding: 0 4px;
+    color: #2D8CEB;
+}
+
+/* Status Bar */
+QStatusBar {
+    background-color: #181818;
+    border-top: 1px solid #101010;
+    color: #9E9E9E;
+}
+
+/* Scrollbars */
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: #181818;
+    width: 10px;
+    height: 10px;
+    margin: 0px;
+}
+
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
+    background: #3D3D3D;
+    min-height: 24px;
+    min-width: 24px;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:hover {
+    background: #555555;
+}
+
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
+}

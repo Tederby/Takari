@@ -1,0 +1,50 @@
+#pragma once
+
+#include "core/AssDocument.hpp"
+
+#include <QAbstractTableModel>
+
+namespace aegicut::ui {
+
+class SubtitleTableModel : public QAbstractTableModel {
+    Q_OBJECT
+
+public:
+    enum Column {
+        ColIndex = 0,
+        ColLayer,
+        ColStart,
+        ColEnd,
+        ColDuration,
+        ColStyle,
+        ColActor,
+        ColCps,
+        ColText,
+        ColCount
+    };
+
+    explicit SubtitleTableModel(QObject* parent = nullptr);
+
+    void setDocument(core::AssDocument document);
+    [[nodiscard]] const core::AssDocument& document() const noexcept { return m_document; }
+
+    [[nodiscard]] int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    [[nodiscard]] int columnCount(const QModelIndex& parent = QModelIndex()) const override;
+    [[nodiscard]] QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    [[nodiscard]] QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
+
+    // Document mutation API (used by QUndoCommand)
+    [[nodiscard]] const core::AssEvent* eventAt(int row) const noexcept;
+    void replaceEvent(int row, const core::AssEvent& event);
+    void insertEvent(int row, const core::AssEvent& event);
+    void removeEvent(int row);
+
+signals:
+    void eventModified(int row);
+    void documentReset();
+
+private:
+    core::AssDocument m_document;
+};
+
+} // namespace aegicut::ui
