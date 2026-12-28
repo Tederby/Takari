@@ -23,6 +23,11 @@ MpvVideoWidget::MpvVideoWidget(QWidget* parent)
     if (!m_offscreenMode) {
         initMpvHandle();
     }
+    connect(this, &QOpenGLWidget::frameSwapped, this, [this]() {
+        if (m_mpvGl) {
+            mpv_render_context_report_swap(m_mpvGl);
+        }
+    });
 }
 
 MpvVideoWidget::~MpvVideoWidget() {
@@ -67,18 +72,23 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_set_wakeup_callback(m_mpv, &MpvVideoWidget::onMpvWakeup, this);
 }
 
-void MpvVideoWidget::cleanupMpv() {
-    if (m_mpvGl) {
-        mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-        if (context()) {
-            makeCurrent();
-            mpv_render_context_free(m_mpvGl);
-            doneCurrent();
-        } else {
-            mpv_render_context_free(m_mpvGl);
-        }
-        m_mpvGl = nullptr;
+void MpvVideoWidget::releaseGlContext() {
+    if (!m_mpvGl) {
+        return;
     }
+    mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+    if (context() && QOpenGLContext::currentContext() != context()) {
+        makeCurrent();
+        mpv_render_context_free(m_mpvGl);
+        doneCurrent();
+    } else {
+        mpv_render_context_free(m_mpvGl);
+    }
+    m_mpvGl = nullptr;
+}
+
+void MpvVideoWidget::cleanupMpv() {
+    releaseGlContext();
     if (m_mpv) {
         mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
         mpv_terminate_destroy(m_mpv);
@@ -98,6 +108,10 @@ void* MpvVideoWidget::getProcAddress(void* /*ctx*/, const char* name) {
 void MpvVideoWidget::initializeGL() {
     if (m_offscreenMode || !m_mpv || m_mpvGl || !QOpenGLContext::currentContext()) {
         return;
+    }
+
+    if (auto* ctx = context()) {
+        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, &MpvVideoWidget::releaseGlContext, Qt::DirectConnection);
     }
 
     mpv_opengl_init_params glInitParams{};
@@ -156,7 +170,10 @@ void MpvVideoWidget::onMpvRenderUpdate(void* ctx) {
 
 void MpvVideoWidget::requestRenderUpdate() {
     if (m_mpvGl && !m_offscreenMode) {
-        update();
+        const uint64_t flags = mpv_render_context_update(m_mpvGl);
+        if ((flags & MPV_RENDER_UPDATE_FRAME) != 0) {
+            update();
+        }
     }
 }
 
@@ -172,6 +189,17 @@ void MpvVideoWidget::handleMpvEvents() {
         mpv_event* ev = mpv_wait_event(m_mpv, 0.0);
         if (!ev || ev->event_id == MPV_EVENT_NONE) {
             break;
+        }
+        if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+            m_fileLoaded = true;
+            m_subTrackAdded = false;
+            applyPendingSubtitle();
+            continue;
+        }
+        if (ev->event_id == MPV_EVENT_END_FILE) {
+            m_fileLoaded = false;
+            m_subTrackAdded = false;
+            continue;
         }
         if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             const auto* prop = static_cast<const mpv_event_property*>(ev->data);
@@ -233,6 +261,7 @@ bool MpvVideoWidget::loadMedia(const QString& filePath) {
         return false;
     }
     m_currentMediaPath = filePath;
+    m_fileLoaded = false;
     m_subTrackAdded = false;
 
     if (!m_mpv) {
@@ -260,6 +289,7 @@ void MpvVideoWidget::closeMedia() {
         mpv_command_async(m_mpv, 0, cmd);
     }
     m_mediaLoaded = false;
+    m_fileLoaded = false;
     m_subTrackAdded = false;
     m_currentMediaPath.clear();
     emit mediaLoadedChanged(false, QString());
@@ -267,7 +297,12 @@ void MpvVideoWidget::closeMedia() {
 }
 
 void MpvVideoWidget::updateAssSubtitleContent(const QByteArray& assUtf8) {
-    if (!m_mpv || !m_mediaLoaded) {
+    m_pendingAssUtf8 = assUtf8;
+    applyPendingSubtitle();
+}
+
+void MpvVideoWidget::applyPendingSubtitle() {
+    if (!m_mpv || !m_mediaLoaded || !m_fileLoaded || m_pendingAssUtf8.isEmpty()) {
         return;
     }
 
@@ -287,7 +322,7 @@ void MpvVideoWidget::updateAssSubtitleContent(const QByteArray& assUtf8) {
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return;
     }
-    f.write(assUtf8);
+    f.write(m_pendingAssUtf8);
     f.close();
 
     const QByteArray subPath = m_liveAssTempFile->fileName().toUtf8();

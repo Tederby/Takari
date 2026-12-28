@@ -90,7 +90,7 @@ void computeSpectrogram(const std::vector<float>& monoPcm, AudioAnalysisData& ou
             }
             const float avgMag = magSum / static_cast<float>(binEnd - binStart);
             // Convert magnitude to dB range [-60 dB .. 0 dB] -> [0..255]
-            const float db = 20.0f * std::log10(avgMag / static_cast<float>(kFftSize / 4) + 1e-6f);
+            const float db = 20.0f * std::log10(avgMag / (static_cast<float>(kFftSize) / 4.0f) + 1e-6f);
             const float norm = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
             out.spectrogramData[col * static_cast<size_t>(kSpecBins) + b] =
                 static_cast<uint8_t>(std::lround(norm * 255.0f));
@@ -196,12 +196,18 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
                 avcodec_open2(audioDecCtx, decoder, nullptr) >= 0) {
                 AVChannelLayout outLayout{};
                 av_channel_layout_default(&outLayout, 1);
+                AVChannelLayout inLayout{};
+                if (audioDecCtx->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
+                    av_channel_layout_default(&inLayout, std::max(1, audioDecCtx->ch_layout.nb_channels));
+                } else {
+                    av_channel_layout_copy(&inLayout, &audioDecCtx->ch_layout);
+                }
                 if (swr_alloc_set_opts2(
                         &swrCtx,
                         &outLayout,
                         AV_SAMPLE_FMT_FLT,
                         kTargetSampleRate,
-                        &audioDecCtx->ch_layout,
+                        &inLayout,
                         audioDecCtx->sample_fmt,
                         audioDecCtx->sample_rate,
                         0,
@@ -211,6 +217,7 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
                         swr_free(&swrCtx);
                     }
                 }
+                av_channel_layout_uninit(&inLayout);
                 av_channel_layout_uninit(&outLayout);
             }
         }
@@ -222,10 +229,10 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
     if (result->durationMs > 0) {
         const size_t estSamples = static_cast<size_t>((result->durationMs * kTargetSampleRate) / 1000);
         // Cap PCM buffer at ~20 minutes of 16kHz float (~76 MB) to stay memory-bounded
-        monoPcm.reserve(std::min<size_t>(estSamples, 16000u * 60u * 20u));
+        monoPcm.reserve(std::min<size_t>(estSamples, static_cast<size_t>(16000) * 60 * 20));
     }
 
-    const size_t maxPcmSamples = 16000u * 60u * 30u; // 30 min cap for spectrogram PCM
+    const size_t maxPcmSamples = static_cast<size_t>(16000) * 60 * 30; // 30 min cap for spectrogram PCM
 
     while (!cancelFlag.load() && av_read_frame(fmtCtx, pkt) >= 0) {
         if (pkt->stream_index == videoIdx && (pkt->flags & AV_PKT_FLAG_KEY) != 0) {
@@ -266,6 +273,47 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
             }
         }
         av_packet_unref(pkt);
+    }
+
+    // Flush audio decoder and resampler at EOF
+    if (!cancelFlag.load() && audioDecCtx && swrCtx && monoPcm.size() < maxPcmSamples) {
+        if (avcodec_send_packet(audioDecCtx, nullptr) >= 0) {
+            while (avcodec_receive_frame(audioDecCtx, frame) == 0 && monoPcm.size() < maxPcmSamples) {
+                const int outSamples = swr_get_out_samples(swrCtx, frame->nb_samples);
+                if (outSamples > 0) {
+                    std::vector<float> chunk(static_cast<size_t>(outSamples));
+                    uint8_t* outPlanes[1] = {reinterpret_cast<uint8_t*>(chunk.data())};
+                    const int converted = swr_convert(
+                        swrCtx,
+                        outPlanes,
+                        outSamples,
+                        const_cast<const uint8_t**>(frame->extended_data),
+                        frame->nb_samples
+                    );
+                    if (converted > 0) {
+                        const size_t toAppend = std::min<size_t>(
+                            static_cast<size_t>(converted),
+                            maxPcmSamples - monoPcm.size()
+                        );
+                        monoPcm.insert(monoPcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(toAppend));
+                    }
+                }
+                av_frame_unref(frame);
+            }
+        }
+        const int delayed = swr_get_out_samples(swrCtx, 0);
+        if (delayed > 0 && monoPcm.size() < maxPcmSamples) {
+            std::vector<float> chunk(static_cast<size_t>(delayed));
+            uint8_t* outPlanes[1] = {reinterpret_cast<uint8_t*>(chunk.data())};
+            const int converted = swr_convert(swrCtx, outPlanes, delayed, nullptr, 0);
+            if (converted > 0) {
+                const size_t toAppend = std::min<size_t>(
+                    static_cast<size_t>(converted),
+                    maxPcmSamples - monoPcm.size()
+                );
+                monoPcm.insert(monoPcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(toAppend));
+            }
+        }
     }
 
     av_frame_free(&frame);

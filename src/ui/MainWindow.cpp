@@ -107,6 +107,16 @@ MainWindow::~MainWindow() {
     if (qApp) {
         qApp->removeEventFilter(this);
     }
+    if (m_assSyncTimer) {
+        m_assSyncTimer->stop();
+        m_assSyncTimer->disconnect(this);
+    }
+    if (m_programMonitor) {
+        m_programMonitor->disconnect(this);
+    }
+    if (m_timeline) {
+        m_timeline->disconnect(this);
+    }
     if (m_audioExtractor) {
         m_audioExtractor->disconnect(this);
         m_audioExtractor->cancel();

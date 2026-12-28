@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QOpenGLWidget>
 #include <QString>
 #include <QTemporaryFile>
@@ -58,12 +59,15 @@ private:
     void initMpvHandle();
     void handleMpvEvents();
     void requestRenderUpdate();
+    void releaseGlContext();
+    void applyPendingSubtitle();
     void cleanupMpv();
 
     mpv_handle* m_mpv{nullptr};
     mpv_render_context* m_mpvGl{nullptr};
     bool m_offscreenMode{false};
     bool m_mediaLoaded{false};
+    bool m_fileLoaded{false};
     bool m_paused{true};
     bool m_subTrackAdded{false};
     int64_t m_positionMs{0};
@@ -71,6 +75,7 @@ private:
     double m_fps{23.976};
     double m_speed{1.0};
     QString m_currentMediaPath;
+    QByteArray m_pendingAssUtf8;
     std::unique_ptr<QTemporaryFile> m_liveAssTempFile;
 };
 
