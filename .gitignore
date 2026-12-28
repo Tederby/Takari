@@ -1,0 +1,28 @@
+# Build directories
+/build/
+/cmake-build-*/
+*.user
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+*.pdb
+
+# CTest & Sanitizer logs
+Testing/
+*.log
+*.profraw
+*.profdata

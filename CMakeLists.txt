@@ -1,0 +1,99 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(AegiCut
+    VERSION 0.1.0
+    DESCRIPTION "Native C++20 & Qt 6 Subtitle Editor with Premiere Pro NLE Interface"
+    LANGUAGES CXX
+)
+
+option(AEGICUT_BUILD_TESTS "Build AegiCut unit and widget tests" ON)
+option(AEGICUT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC ON)
+
+# Dependencies
+find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets Svg)
+find_package(PkgConfig REQUIRED)
+
+pkg_check_modules(LIBASS REQUIRED IMPORTED_TARGET libass)
+pkg_check_modules(LIBMPV REQUIRED IMPORTED_TARGET mpv)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+    libavformat
+    libavcodec
+    libavutil
+    libswscale
+    libswresample
+)
+pkg_check_modules(LUAJIT REQUIRED IMPORTED_TARGET luajit)
+
+# Common compiler warnings & sanitizers interface target
+add_library(aegicut_warnings INTERFACE)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(aegicut_warnings INTERFACE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wconversion
+        -Wsign-conversion
+        -Wnon-virtual-dtor
+    )
+    if(AEGICUT_ENABLE_SANITIZERS)
+        target_compile_options(aegicut_warnings INTERFACE
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+        )
+        target_link_options(aegicut_warnings INTERFACE
+            -fsanitize=address,undefined
+        )
+    endif()
+endif()
+
+# Placeholder media & automation libraries (wired for upcoming phases)
+add_library(aegicut_media STATIC
+    src/media/MediaEnginePlaceholder.cpp
+)
+target_include_directories(aegicut_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(aegicut_media
+    PUBLIC PkgConfig::LIBASS PkgConfig::LIBMPV PkgConfig::FFMPEG
+    PRIVATE aegicut_warnings
+)
+
+add_library(aegicut_automation STATIC
+    src/automation/AutomationPlaceholder.cpp
+)
+target_include_directories(aegicut_automation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(aegicut_automation
+    PUBLIC PkgConfig::LUAJIT
+    PRIVATE aegicut_warnings
+)
+
+# Application executable (bootstrap entry point)
+add_executable(AegiCut
+    src/main.cpp
+)
+target_include_directories(AegiCut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(AegiCut
+    PRIVATE
+        Qt6::Widgets
+        Qt6::OpenGLWidgets
+        Qt6::Svg
+        aegicut_media
+        aegicut_automation
+        aegicut_warnings
+)
+
+if(WIN32)
+    set_target_properties(AegiCut PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
+
+if(AEGICUT_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    find_package(GTest REQUIRED)
+endif()
