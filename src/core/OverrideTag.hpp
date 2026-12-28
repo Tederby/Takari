@@ -55,12 +55,32 @@ public:
 
     [[nodiscard]] std::optional<double> rotationZ() const;
     void setRotationZ(double degrees);
+    [[nodiscard]] std::optional<double> rotationX() const;
+    [[nodiscard]] std::optional<double> rotationY() const;
+    void setRotationX(double degrees);
+    void setRotationY(double degrees);
 
     [[nodiscard]] std::optional<int> alignment() const;
     void setAlignment(int an);
 
+    [[nodiscard]] std::optional<std::string> fontName() const;
+    void setFontName(std::string_view name);
+    void clearFontName();
+
     [[nodiscard]] std::optional<double> fontSize() const;
     void setFontSize(double fs);
+
+    [[nodiscard]] std::optional<bool> bold() const;
+    void setBold(bool enabled);
+    [[nodiscard]] std::optional<bool> italic() const;
+    void setItalic(bool enabled);
+    [[nodiscard]] std::optional<bool> underline() const;
+    void setUnderline(bool enabled);
+    [[nodiscard]] std::optional<bool> strikeout() const;
+    void setStrikeout(bool enabled);
+
+    [[nodiscard]] std::optional<double> spacing() const;
+    void setSpacing(double px);
 
     [[nodiscard]] std::optional<double> border() const;
     void setBorder(double bord);
@@ -68,8 +88,28 @@ public:
     [[nodiscard]] std::optional<double> shadow() const;
     void setShadow(double shad);
 
+    [[nodiscard]] std::optional<double> blur() const;
+    void setBlur(double amount);
+
+    [[nodiscard]] std::optional<std::pair<int, int>> fade() const;
+    void setFade(int fadeInMs, int fadeOutMs);
+    void clearFade();
+
     [[nodiscard]] std::optional<AssColor> primaryColor() const;
     void setPrimaryColor(const AssColor& color);
+    [[nodiscard]] std::optional<AssColor> secondaryColor() const;
+    void setSecondaryColor(const AssColor& color);
+    [[nodiscard]] std::optional<AssColor> outlineColor() const;
+    void setOutlineColor(const AssColor& color);
+    [[nodiscard]] std::optional<AssColor> shadowColor() const;
+    void setShadowColor(const AssColor& color);
+
+    // Overall opacity alpha (0 = fully opaque / 100% opacity, 255 = fully transparent / 0% opacity)
+    [[nodiscard]] std::optional<uint8_t> overallAlpha() const;
+    void setOverallAlpha(uint8_t alpha);
+
+    // Clears leading non-karaoke override tags while preserving karaoke tags (\k/\kf/\ko/\kt) and comments.
+    bool clearLeadingStyleOverrides();
 
 private:
     TextSegment& ensureLeadingOverrideBlock();

@@ -358,6 +358,24 @@ void AssRichText::setRotationZ(double degrees) {
     setTag("frz", formatNumber(degrees));
 }
 
+std::optional<double> AssRichText::rotationX() const {
+    const auto val = findTagValue("frx");
+    return val ? parseDouble(*val) : std::nullopt;
+}
+
+std::optional<double> AssRichText::rotationY() const {
+    const auto val = findTagValue("fry");
+    return val ? parseDouble(*val) : std::nullopt;
+}
+
+void AssRichText::setRotationX(double degrees) {
+    setTag("frx", formatNumber(degrees));
+}
+
+void AssRichText::setRotationY(double degrees) {
+    setTag("fry", formatNumber(degrees));
+}
+
 std::optional<int> AssRichText::alignment() const {
     const auto val = findTagValue("an");
     if (!val) {
@@ -381,6 +399,26 @@ void AssRichText::setAlignment(int an) {
     setTag("an", std::to_string(an));
 }
 
+std::optional<std::string> AssRichText::fontName() const {
+    const auto val = findTagValue("fn");
+    if (!val || val->empty()) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+void AssRichText::setFontName(std::string_view name) {
+    if (name.empty()) {
+        removeTag("fn");
+        return;
+    }
+    setTag("fn", name);
+}
+
+void AssRichText::clearFontName() {
+    removeTag("fn");
+}
+
 std::optional<double> AssRichText::fontSize() const {
     const auto val = findTagValue("fs");
     return val ? parseDouble(*val) : std::nullopt;
@@ -388,6 +426,60 @@ std::optional<double> AssRichText::fontSize() const {
 
 void AssRichText::setFontSize(double fs) {
     setTag("fs", formatNumber(fs));
+}
+
+std::optional<bool> AssRichText::bold() const {
+    const auto val = findTagValue("b");
+    if (!val) return std::nullopt;
+    const auto parsed = parseDouble(*val);
+    if (!parsed) return std::nullopt;
+    return (*parsed != 0.0 && *parsed != 400.0);
+}
+
+void AssRichText::setBold(bool enabled) {
+    setTag("b", enabled ? "1" : "0");
+}
+
+std::optional<bool> AssRichText::italic() const {
+    const auto val = findTagValue("i");
+    if (!val) return std::nullopt;
+    const auto parsed = parseDouble(*val);
+    return parsed ? std::optional<bool>(*parsed != 0.0) : std::nullopt;
+}
+
+void AssRichText::setItalic(bool enabled) {
+    setTag("i", enabled ? "1" : "0");
+}
+
+std::optional<bool> AssRichText::underline() const {
+    const auto val = findTagValue("u");
+    if (!val) return std::nullopt;
+    const auto parsed = parseDouble(*val);
+    return parsed ? std::optional<bool>(*parsed != 0.0) : std::nullopt;
+}
+
+void AssRichText::setUnderline(bool enabled) {
+    setTag("u", enabled ? "1" : "0");
+}
+
+std::optional<bool> AssRichText::strikeout() const {
+    const auto val = findTagValue("s");
+    if (!val) return std::nullopt;
+    const auto parsed = parseDouble(*val);
+    return parsed ? std::optional<bool>(*parsed != 0.0) : std::nullopt;
+}
+
+void AssRichText::setStrikeout(bool enabled) {
+    setTag("s", enabled ? "1" : "0");
+}
+
+std::optional<double> AssRichText::spacing() const {
+    const auto val = findTagValue("fsp");
+    return val ? parseDouble(*val) : std::nullopt;
+}
+
+void AssRichText::setSpacing(double px) {
+    setTag("fsp", formatNumber(px));
 }
 
 std::optional<double> AssRichText::border() const {
@@ -408,6 +500,50 @@ void AssRichText::setShadow(double shad) {
     setTag("shad", formatNumber(shad));
 }
 
+std::optional<double> AssRichText::blur() const {
+    const auto val = findTagValue("blur");
+    return val ? parseDouble(*val) : std::nullopt;
+}
+
+void AssRichText::setBlur(double amount) {
+    setTag("blur", formatNumber(amount < 0.0 ? 0.0 : amount));
+}
+
+std::optional<std::pair<int, int>> AssRichText::fade() const {
+    const auto val = findTagValue("fad");
+    if (!val || val->size() < 5 || val->front() != '(' || val->back() != ')') {
+        return std::nullopt;
+    }
+    const std::string_view inner(val->data() + 1, val->size() - 2);
+    const size_t comma = inner.find(',');
+    if (comma == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto inMs = parseDouble(inner.substr(0, comma));
+    const auto outMs = parseDouble(inner.substr(comma + 1));
+    if (!inMs || !outMs) {
+        return std::nullopt;
+    }
+    return std::make_pair(
+        static_cast<int>(std::lround(std::max(0.0, *inMs))),
+        static_cast<int>(std::lround(std::max(0.0, *outMs)))
+    );
+}
+
+void AssRichText::setFade(int fadeInMs, int fadeOutMs) {
+    const int inClamped = fadeInMs < 0 ? 0 : fadeInMs;
+    const int outClamped = fadeOutMs < 0 ? 0 : fadeOutMs;
+    if (inClamped == 0 && outClamped == 0) {
+        removeTag("fad");
+        return;
+    }
+    setTag("fad", "(" + std::to_string(inClamped) + "," + std::to_string(outClamped) + ")");
+}
+
+void AssRichText::clearFade() {
+    removeTag("fad");
+}
+
 std::optional<AssColor> AssRichText::primaryColor() const {
     if (const auto val = findTagValue("1c")) {
         return AssColor::parse(*val);
@@ -424,6 +560,84 @@ void AssRichText::setPrimaryColor(const AssColor& color) {
     } else {
         setTag("c", color.toAssOverrideColor());
     }
+}
+
+std::optional<AssColor> AssRichText::secondaryColor() const {
+    const auto val = findTagValue("2c");
+    return val ? AssColor::parse(*val) : std::nullopt;
+}
+
+void AssRichText::setSecondaryColor(const AssColor& color) {
+    setTag("2c", color.toAssOverrideColor());
+}
+
+std::optional<AssColor> AssRichText::outlineColor() const {
+    const auto val = findTagValue("3c");
+    return val ? AssColor::parse(*val) : std::nullopt;
+}
+
+void AssRichText::setOutlineColor(const AssColor& color) {
+    setTag("3c", color.toAssOverrideColor());
+}
+
+std::optional<AssColor> AssRichText::shadowColor() const {
+    const auto val = findTagValue("4c");
+    return val ? AssColor::parse(*val) : std::nullopt;
+}
+
+void AssRichText::setShadowColor(const AssColor& color) {
+    setTag("4c", color.toAssOverrideColor());
+}
+
+std::optional<uint8_t> AssRichText::overallAlpha() const {
+    const auto val = findTagValue("alpha");
+    if (!val || val->empty()) {
+        return std::nullopt;
+    }
+    std::string_view sv(*val);
+    if (sv.size() >= 2 && sv[0] == '&' && (sv[1] == 'H' || sv[1] == 'h')) {
+        sv.remove_prefix(2);
+    }
+    if (!sv.empty() && sv.back() == '&') {
+        sv.remove_suffix(1);
+    }
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+    std::string tmp(sv);
+    char* endPtr = nullptr;
+    const unsigned long parsed = std::strtoul(tmp.c_str(), &endPtr, 16);
+    if (endPtr == tmp.c_str()) {
+        return std::nullopt;
+    }
+    return static_cast<uint8_t>(parsed > 255ul ? 255ul : parsed);
+}
+
+void AssRichText::setOverallAlpha(uint8_t alpha) {
+    char buf[16];
+    const int len = std::snprintf(buf, sizeof(buf), "&H%02X&", static_cast<unsigned int>(alpha));
+    setTag("alpha", std::string_view(buf, static_cast<size_t>(len > 0 ? len : 0)));
+}
+
+bool AssRichText::clearLeadingStyleOverrides() {
+    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
+        return false;
+    }
+    auto& block = m_segments.front();
+    const size_t before = block.tags.size();
+    std::erase_if(block.tags, [](const OverrideTag& t) {
+        if (t.isComment) return false;
+        const bool isKara = (t.name == "k" || t.name == "kf" || t.name == "K" || t.name == "ko" || t.name == "kt");
+        return !isKara;
+    });
+    if (block.tags.size() == before) {
+        return false;
+    }
+    block.dirty = true;
+    if (block.tags.empty()) {
+        m_segments.erase(m_segments.begin());
+    }
+    return true;
 }
 
 } // namespace aegicut::core

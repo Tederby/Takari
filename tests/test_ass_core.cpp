@@ -250,6 +250,50 @@ TEST(OverrideTagTest, LeadingBlockIsolationPreservesMidLineTags) {
     EXPECT_DOUBLE_EQ(rt.border().value_or(0.0), 3.0);
     const std::string out = rt.serialize();
     EXPECT_NE(out.find("{\\k40\\bord3}Fu{\\k20\\bord5}ke"), std::string::npos);
+
+    // Extended Effect Controls typed tags: Typography, Colors, Opacity, Blur, Fade, 3D Tilt, Reset
+    rt.setFontName("Inter");
+    rt.setBold(true);
+    rt.setItalic(true);
+    rt.setSpacing(2.5);
+    rt.setBlur(1.5);
+    rt.setFade(200, 300);
+    rt.setOverallAlpha(128);
+    rt.setRotationX(15.0);
+    rt.setRotationY(-20.0);
+    rt.setOutlineColor(AssColor{10, 20, 30, 0});
+
+    const auto reparsed = AssRichText::parse(rt.serialize());
+    EXPECT_EQ(reparsed.fontName().value_or(""), "Inter");
+    EXPECT_TRUE(reparsed.bold().value_or(false));
+    EXPECT_TRUE(reparsed.italic().value_or(false));
+    EXPECT_DOUBLE_EQ(reparsed.spacing().value_or(0.0), 2.5);
+    EXPECT_DOUBLE_EQ(reparsed.blur().value_or(0.0), 1.5);
+    ASSERT_TRUE(reparsed.fade().has_value());
+    EXPECT_EQ(reparsed.fade()->first, 200);
+    EXPECT_EQ(reparsed.fade()->second, 300);
+    EXPECT_EQ(reparsed.overallAlpha().value_or(0), 128);
+    EXPECT_DOUBLE_EQ(reparsed.rotationX().value_or(0.0), 15.0);
+    EXPECT_DOUBLE_EQ(reparsed.rotationY().value_or(0.0), -20.0);
+
+    // clearLeadingStyleOverrides preserves \k40 while removing style overrides
+    auto cleared = reparsed;
+    EXPECT_TRUE(cleared.clearLeadingStyleOverrides());
+    EXPECT_EQ(cleared.serialize(), "{\\k40}Fu{\\k20\\bord5}ke");
+}
+
+TEST(AssTimeTest, FlexibleUserTimecodeParsing) {
+    ASSERT_TRUE(AssTime::parseFlexible("0:01:23.45").has_value());
+    EXPECT_EQ(AssTime::parseFlexible("0:01:23.45")->milliseconds(), 83450);
+    ASSERT_TRUE(AssTime::parseFlexible("1:23.5").has_value());
+    EXPECT_EQ(AssTime::parseFlexible("1:23.5")->milliseconds(), 83500);
+    ASSERT_TRUE(AssTime::parseFlexible("1:23").has_value());
+    EXPECT_EQ(AssTime::parseFlexible("1:23")->milliseconds(), 83000);
+    ASSERT_TRUE(AssTime::parseFlexible("45.25").has_value());
+    EXPECT_EQ(AssTime::parseFlexible("45.25")->milliseconds(), 45250);
+    ASSERT_TRUE(AssTime::parseFlexible("12").has_value());
+    EXPECT_EQ(AssTime::parseFlexible("12")->milliseconds(), 12000);
+    EXPECT_FALSE(AssTime::parseFlexible("abc").has_value());
 }
 
 TEST(AssDocumentTest, HardeningUnicodePathBlankLineAndCommaSanitization) {

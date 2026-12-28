@@ -662,6 +662,30 @@ private slots:
         win.stripKaraokeFromSelected();
         QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\an2}Fukeba ao"));
     }
+
+    void testM8ProEffectControlsTypographyFadeOpacityBlurAndUniformScale() {
+        MainWindow win;
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Title Card"));
+
+        win.effectControls()->boldButton()->setChecked(true);
+        win.effectControls()->blurSpin()->setValue(2.5);
+        win.effectControls()->fadeInSpin()->setValue(250);
+        win.effectControls()->fadeOutSpin()->setValue(400);
+        win.effectControls()->opacitySpin()->setValue(50);
+        win.effectControls()->rotationXSpin()->setValue(12.0);
+        win.effectControls()->uniformScaleButton()->setChecked(true);
+        win.effectControls()->scaleXSpin()->setValue(135.0);
+
+        const QString raw = QString::fromStdString(win.model()->eventAt(0)->text);
+        QVERIFY(raw.contains(QStringLiteral("\\b1")));
+        QVERIFY(raw.contains(QStringLiteral("\\blur2.5")));
+        QVERIFY(raw.contains(QStringLiteral("\\fad(250,400)")));
+        QVERIFY(raw.contains(QStringLiteral("\\alpha&H80&")));
+        QVERIFY(raw.contains(QStringLiteral("\\frx12")));
+        QVERIFY(raw.contains(QStringLiteral("\\fscx135")));
+        QVERIFY(raw.contains(QStringLiteral("\\fscy135")));
+    }
 };
 
 QTEST_MAIN(TestUiShell)

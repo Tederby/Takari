@@ -21,7 +21,15 @@ enum class EditMergeGroup : int {
     Border = 108,
     Shadow = 109,
     Alignment = 110,
-    TimelineDrag = 111
+    TimelineDrag = 111,
+    FontFamily = 112,
+    Spacing = 113,
+    Blur = 114,
+    Opacity = 115,
+    Fade = 116,
+    RotationX = 117,
+    RotationY = 118,
+    Color = 119
 };
 
 class EditEventCommand : public QUndoCommand {
