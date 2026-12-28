@@ -12,6 +12,9 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+
 namespace aegicut::ui {
 
 EffectControlsPanel::EffectControlsPanel(
@@ -31,6 +34,11 @@ EffectControlsPanel::EffectControlsPanel(
     auto* root = new QVBoxLayout(container);
     root->setContentsMargins(10, 10, 10, 10);
     root->setSpacing(8);
+
+    m_multiClipBanner = new QLabel(QString(), container);
+    m_multiClipBanner->setProperty("badge", QStringLiteral("accent"));
+    m_multiClipBanner->setVisible(false);
+    root->addWidget(m_multiClipBanner);
 
     auto addSectionHeader = [&](const QString& title) {
         auto* hdr = new QLabel(title.toUpper(), container);
@@ -181,7 +189,8 @@ EffectControlsPanel::EffectControlsPanel(
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
-            if (row == m_activeRow) {
+            if (row == m_activeRow ||
+                std::find(m_selectedRows.begin(), m_selectedRows.end(), row) != m_selectedRows.end()) {
                 refreshFromModel();
             }
         });
@@ -193,6 +202,19 @@ EffectControlsPanel::EffectControlsPanel(
 
 void EffectControlsPanel::setActiveRow(int row) {
     m_activeRow = row;
+    m_selectedRows.clear();
+    if (row >= 0) {
+        m_selectedRows.push_back(row);
+    }
+    refreshFromModel();
+}
+
+void EffectControlsPanel::setSelectedRows(const std::vector<int>& rows, int primaryRow) {
+    m_selectedRows = rows;
+    m_activeRow = primaryRow;
+    if (m_activeRow < 0 && !m_selectedRows.empty()) {
+        m_activeRow = m_selectedRows.front();
+    }
     refreshFromModel();
 }
 
@@ -216,35 +238,123 @@ void EffectControlsPanel::refreshFromModel() {
     const QSignalBlocker b9(m_shadow);
     const QSignalBlocker b10(m_alignGroup);
 
-    const auto* ev = m_model ? m_model->eventAt(m_activeRow) : nullptr;
-    setEnabled(ev != nullptr);
-    if (!ev) {
+    std::vector<int> targets;
+    if (m_model) {
+        for (const int r : m_selectedRows) {
+            if (m_model->eventAt(r) != nullptr) {
+                targets.push_back(r);
+            }
+        }
+        if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+            targets.push_back(m_activeRow);
+        }
+    }
+
+    setEnabled(!targets.empty());
+    if (m_multiClipBanner) {
+        if (targets.size() > 1) {
+            m_multiClipBanner->setText(QStringLiteral("Multi-Clip Properties • %1 clips selected").arg(targets.size()));
+            m_multiClipBanner->setVisible(true);
+        } else {
+            m_multiClipBanner->setVisible(false);
+        }
+    }
+
+    if (targets.empty()) {
         m_syncing = false;
         return;
     }
 
-    const auto* style = m_model->document().findStyle(ev->style);
-    const auto rt = ev->richText();
+    auto setSpinOrMixed = [](QDoubleSpinBox* spin, double firstVal, bool mixed) {
+        if (mixed) {
+            spin->setSpecialValueText(QStringLiteral("—"));
+            spin->setValue(spin->minimum());
+        } else {
+            spin->setSpecialValueText(QString());
+            spin->setValue(firstVal);
+        }
+    };
 
-    if (const auto pos = rt.pos()) {
-        m_posEnabled->setChecked(true);
-        m_posX->setValue(pos->first);
-        m_posY->setValue(pos->second);
-    } else {
-        m_posEnabled->setChecked(false);
-        m_posX->setValue(960.0);
-        m_posY->setValue(540.0);
+    bool firstInit = false;
+    bool posEnabledFirst = false;
+    bool posEnabledMixed = false;
+    double posXFirst = 960.0, posYFirst = 540.0;
+    bool posXMixed = false, posYMixed = false;
+    double scaleXFirst = 100.0, scaleYFirst = 100.0, rotZFirst = 0.0;
+    bool scaleXMixed = false, scaleYMixed = false, rotZMixed = false;
+    double fsFirst = 48.0, bordFirst = 2.0, shadFirst = 2.0;
+    bool fsMixed = false, bordMixed = false, shadMixed = false;
+    int anFirst = 2;
+    bool anMixed = false;
+
+    for (const int r : targets) {
+        const auto* ev = m_model->eventAt(r);
+        if (!ev) continue;
+        const auto* style = m_model->document().findStyle(ev->style);
+        const auto rt = ev->richText();
+
+        const auto pos = rt.pos();
+        const bool pEn = pos.has_value();
+        const double px = pEn ? pos->first : 960.0;
+        const double py = pEn ? pos->second : 540.0;
+        const double sx = rt.scaleX().value_or(style ? style->scaleX : 100.0);
+        const double sy = rt.scaleY().value_or(style ? style->scaleY : 100.0);
+        const double rz = rt.rotationZ().value_or(style ? style->angle : 0.0);
+        const double fs = rt.fontSize().value_or(style ? style->fontSize : 48.0);
+        const double bd = rt.border().value_or(style ? style->outline : 2.0);
+        const double sh = rt.shadow().value_or(style ? style->shadow : 2.0);
+        const int an = rt.alignment().value_or(style ? style->alignment : 2);
+
+        if (!firstInit) {
+            posEnabledFirst = pEn;
+            posXFirst = px;
+            posYFirst = py;
+            scaleXFirst = sx;
+            scaleYFirst = sy;
+            rotZFirst = rz;
+            fsFirst = fs;
+            bordFirst = bd;
+            shadFirst = sh;
+            anFirst = an;
+            firstInit = true;
+        } else {
+            if (pEn != posEnabledFirst) posEnabledMixed = true;
+            if (std::abs(px - posXFirst) > 0.05) posXMixed = true;
+            if (std::abs(py - posYFirst) > 0.05) posYMixed = true;
+            if (std::abs(sx - scaleXFirst) > 0.05) scaleXMixed = true;
+            if (std::abs(sy - scaleYFirst) > 0.05) scaleYMixed = true;
+            if (std::abs(rz - rotZFirst) > 0.05) rotZMixed = true;
+            if (std::abs(fs - fsFirst) > 0.05) fsMixed = true;
+            if (std::abs(bd - bordFirst) > 0.01) bordMixed = true;
+            if (std::abs(sh - shadFirst) > 0.01) shadMixed = true;
+            if (an != anFirst) anMixed = true;
+        }
     }
 
-    m_scaleX->setValue(rt.scaleX().value_or(style ? style->scaleX : 100.0));
-    m_scaleY->setValue(rt.scaleY().value_or(style ? style->scaleY : 100.0));
-    m_rotZ->setValue(rt.rotationZ().value_or(style ? style->angle : 0.0));
-    m_fontSize->setValue(rt.fontSize().value_or(style ? style->fontSize : 48.0));
-    m_border->setValue(rt.border().value_or(style ? style->outline : 2.0));
-    m_shadow->setValue(rt.shadow().value_or(style ? style->shadow : 2.0));
+    if (posEnabledMixed) {
+        m_posEnabled->setTristate(true);
+        m_posEnabled->setCheckState(Qt::PartiallyChecked);
+    } else {
+        m_posEnabled->setTristate(false);
+        m_posEnabled->setChecked(posEnabledFirst);
+    }
 
-    const int an = rt.alignment().value_or(style ? style->alignment : 2);
-    if (auto* btn = alignmentButton(an)) {
+    setSpinOrMixed(m_posX, posXFirst, posXMixed);
+    setSpinOrMixed(m_posY, posYFirst, posYMixed);
+    setSpinOrMixed(m_scaleX, scaleXFirst, scaleXMixed);
+    setSpinOrMixed(m_scaleY, scaleYFirst, scaleYMixed);
+    setSpinOrMixed(m_rotZ, rotZFirst, rotZMixed);
+    setSpinOrMixed(m_fontSize, fsFirst, fsMixed);
+    setSpinOrMixed(m_border, bordFirst, bordMixed);
+    setSpinOrMixed(m_shadow, shadFirst, shadMixed);
+
+    if (anMixed) {
+        m_alignGroup->setExclusive(false);
+        for (auto* btn : m_alignButtons) {
+            if (btn) btn->setChecked(false);
+        }
+        m_alignGroup->setExclusive(true);
+    } else if (auto* btn = alignmentButton(anFirst)) {
         btn->setChecked(true);
     }
 
@@ -259,21 +369,67 @@ void EffectControlsPanel::commitRichTextMutation(
     if (m_syncing || !m_model || !m_undoStack) {
         return;
     }
-    const auto* current = m_model->eventAt(m_activeRow);
-    if (!current) {
+
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) {
+            targets.push_back(r);
+        }
+    }
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
         return;
     }
 
-    core::AssEvent updated = *current;
-    auto rt = updated.richText();
-    mutator(rt);
-    updated.text = rt.serialize();
+    if (targets.size() == 1) {
+        const int r = targets.front();
+        const auto* current = m_model->eventAt(r);
+        if (!current) {
+            return;
+        }
 
-    if (updated.text == current->text) {
+        core::AssEvent updated = *current;
+        auto rt = updated.richText();
+        mutator(rt);
+        updated.text = rt.serialize();
+
+        if (updated.text == current->text) {
+            return;
+        }
+
+        m_undoStack->push(new EditEventCommand(m_model, r, *current, updated, description, mergeGroup));
         return;
     }
 
-    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *current, updated, description, mergeGroup));
+    // Multi-clip edit: apply atomically across all selected clips in 1 Undo command
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool anyChanged = false;
+    for (const int r : targets) {
+        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) {
+            continue;
+        }
+        core::AssEvent updated = after.eventAt(static_cast<size_t>(r));
+        auto rt = updated.richText();
+        mutator(rt);
+        const std::string nextText = rt.serialize();
+        if (nextText != updated.text) {
+            updated.text = nextText;
+            after.setEvent(static_cast<size_t>(r), std::move(updated));
+            anyChanged = true;
+        }
+    }
+    if (!anyChanged) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("%1 (%2 clips)").arg(description).arg(targets.size())
+    ));
 }
 
 void EffectControlsPanel::applyPositionChange() {

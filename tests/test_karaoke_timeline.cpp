@@ -334,4 +334,15 @@ TEST(TimelineOpsTest, OverlapSubLanesLayerChangeAndRollingEdit) {
     ASSERT_TRUE(roll.changed);
     EXPECT_EQ(doc.eventAt(0).end, AssTime(3500));
     EXPECT_EQ(doc.eventAt(2).start, AssTime(3500));
+
+    // Ripple Delete (Shift+Delete) on ev0 [1000..3500] (dur=2500ms) shifts downstream Layer 0 clip (ev2) earlier by 2500ms,
+    // while leaving Layer 1 clip (ev1) untouched
+    const auto rip = rippleDeleteEvents(doc, {0});
+    ASSERT_TRUE(rip.changed);
+    ASSERT_EQ(doc.eventCount(), 2u);
+    EXPECT_EQ(doc.eventAt(0).layer, 1);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(2000)); // Layer 1 unchanged
+    EXPECT_EQ(doc.eventAt(1).layer, 0);
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(1000)); // 3500 - 2500 = 1000ms
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(3500));   // preserves 2500ms duration
 }

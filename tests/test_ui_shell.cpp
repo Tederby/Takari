@@ -477,6 +477,76 @@ private slots:
         win.timeline()->canvas()->setViewRange(2.0, 10.0);
         QCOMPARE(win.timeline()->canvas()->viewStartSeconds(), 2.0);
     }
+
+    void testP2UxBridgeMultiClipKeymapHoverMaxAndAegisubSync() {
+        MainWindow win;
+        win.resize(1280, 800);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // Prepare 2 clips on Layer 0: [1..3s] (\fs40) and [3..5s] (\fs60)
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:01.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:03.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\fs40}First"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:03.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:05.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\fs60}Second"));
+
+        // 1. Multi-clip Effect Controls: detects mixed font size and applies edit atomically to both
+        win.selectRows({0, 1}, 0);
+        QVERIFY(!win.effectControls()->multiClipBanner()->isHidden());
+        QCOMPARE(win.effectControls()->fontSizeSpin()->specialValueText(), QStringLiteral("—"));
+
+        win.effectControls()->fontSizeSpin()->setValue(52.0);
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\fs52")));
+        QVERIFY(QString::fromStdString(win.model()->eventAt(1)->text).contains(QStringLiteral("\\fs52")));
+        win.undoStack()->undo();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\fs40")));
+        QVERIFY(QString::fromStdString(win.model()->eventAt(1)->text).contains(QStringLiteral("\\fs60")));
+
+        // 2. Aegisub Ctrl+1..4 video sync shortcuts work even while Raw ASS Editor has focus
+        win.selectRow(0);
+        win.rawAssEditor()->focusTextEditor(false);
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_2, Qt::ControlModifier);
+        QCOMPARE(win.playheadMs(), int64_t{3000});
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_1, Qt::ControlModifier);
+        QCOMPARE(win.playheadMs(), int64_t{1000});
+
+        win.setPlayheadMs(1500);
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_3, Qt::ControlModifier);
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1500});
+
+        // Ctrl+Enter advances to next subtitle while typing
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
+
+        // 3. Hover-maximize panel toggle & restore
+        QVERIFY(!win.isPanelMaximized());
+        win.toggleMaximizePanelUnderCursor();
+        QVERIFY(win.isPanelMaximized());
+        win.toggleMaximizePanelUnderCursor();
+        QVERIFY(!win.isPanelMaximized());
+
+        // 4. Keymap profile switching
+        win.setKeymapProfile(KeymapProfile::AegisubClassic);
+        QCOMPARE(win.keymapProfile(), KeymapProfile::AegisubClassic);
+        win.setKeymapProfile(KeymapProfile::PremiereDefault);
+        QCOMPARE(win.keymapProfile(), KeymapProfile::PremiereDefault);
+
+        // 5. Explicit Ripple Delete (Shift+Delete) shifts downstream clip earlier & undoes cleanly
+        win.selectRow(0); // [1500..3000] dur=1500ms; row 1 is [3000..5000]
+        win.rippleDeleteSelectedLines();
+        QCOMPARE(win.model()->rowCount(), 1);
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1500});
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{3500});
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->rowCount(), 2);
+    }
 };
 
 QTEST_MAIN(TestUiShell)

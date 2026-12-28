@@ -6,12 +6,14 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QUndoStack>
 #include <QWidget>
 
 #include <array>
 #include <functional>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -22,9 +24,11 @@ public:
     EffectControlsPanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
 
     void setActiveRow(int row);
+    void setSelectedRows(const std::vector<int>& rows, int primaryRow);
     void refreshFromModel();
 
     // Accessors for headless Qt widget tests
+    [[nodiscard]] QLabel* multiClipBanner() const noexcept { return m_multiClipBanner; }
     [[nodiscard]] QCheckBox* posEnabledCheck() const noexcept { return m_posEnabled; }
     [[nodiscard]] QDoubleSpinBox* posXSpin() const noexcept { return m_posX; }
     [[nodiscard]] QDoubleSpinBox* posYSpin() const noexcept { return m_posY; }
@@ -54,8 +58,10 @@ private:
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
     int m_activeRow{-1};
+    std::vector<int> m_selectedRows;
     bool m_syncing{false};
 
+    QLabel* m_multiClipBanner{nullptr};
     QCheckBox* m_posEnabled{nullptr};
     QDoubleSpinBox* m_posX{nullptr};
     QDoubleSpinBox* m_posY{nullptr};

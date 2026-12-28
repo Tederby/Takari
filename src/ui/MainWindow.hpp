@@ -4,6 +4,7 @@
 #include "core/KaraokeEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/EffectControlsPanel.hpp"
+#include "ui/KeymapRegistry.hpp"
 #include "ui/ProgramMonitorPanel.hpp"
 #include "ui/RawAssEditorPanel.hpp"
 #include "ui/SubtitleTableModel.hpp"
@@ -66,9 +67,18 @@ public:
     void insertLineAfterSelected();
     void duplicateSelectedLines();
     void deleteSelectedLine();
+    void rippleDeleteSelectedLines();
     void toggleSelectedComment();
     void nudgeSelectedLines(int frameDelta);
     void changeSelectedLayer(int deltaLayer);
+
+    // Premiere <-> Aegisub UX bridge actions
+    void toggleMaximizePanelUnderCursor();
+    [[nodiscard]] bool isPanelMaximized() const noexcept { return m_panelMaximized; }
+    void jumpVideoToLineBoundary(bool toEnd);
+    void snapLineBoundaryToPlayhead(bool snapEnd);
+    void setKeymapProfile(KeymapProfile profile);
+    [[nodiscard]] KeymapProfile keymapProfile() const noexcept { return m_keymap.profile(); }
 
     // Signature Premiere Pro Live-Cut, Marker & Karaoke Tap-to-Syllable actions
     void liveSplitAtPlayhead();
@@ -125,6 +135,8 @@ private:
     void syncKaraokeSessionToModel(const QString& undoDescription, bool updateEndTime);
     void advanceKaraokeToNextLine();
     void applyShuttleKey(int direction, bool slow = false); // -1 = J, 0 = K, +1 = L
+    void stopReverseShuttle();
+    void executeShortcutAction(ShortcutAction action);
     [[nodiscard]] bool isTextInputFocused() const;
     [[nodiscard]] int resolveTargetRowForPlayhead(bool requireSpanningForSplit = false) const;
     [[nodiscard]] int findSubtitleAtTimeMs(int64_t ms) const;
@@ -137,6 +149,8 @@ private:
     media::AudioWaveformExtractor* m_audioExtractor{nullptr};
     QTimer* m_assSyncTimer{nullptr};
     QTimer* m_autosaveTimer{nullptr};
+    QTimer* m_reverseShuttleTimer{nullptr};
+    KeymapRegistry m_keymap;
     QString m_currentFilePath;
     QString m_currentMediaPath;
     QString m_recoveryDirOverride;
@@ -146,12 +160,20 @@ private:
     bool m_updatingFromPlayhead{false};
     bool m_explicitlyDeselected{false};
     bool m_altConsumedByShortcutOrWheel{false};
+    bool m_keyKHeld{false};
+    bool m_panelMaximized{false};
+    QByteArray m_preMaximizeState;
+    bool m_preMaxEffectVisible{true};
+    bool m_preMaxGridVisible{true};
+    bool m_preMaxRawVisible{true};
+    bool m_preMaxTimelineVisible{true};
     int m_lastActiveRow{0};
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};
     int64_t m_loopOutMs{-1};
     int m_shuttleStep{0};
+    double m_reverseShuttleSpeed{1.0};
 
     core::KaraokeTapSession m_karaokeSession;
     int m_karaokeTargetRow{-1};
@@ -163,6 +185,8 @@ private:
     QTableView* m_subtitleGrid{nullptr};
 
     QAction* m_followPlayheadAction{nullptr};
+    QAction* m_premiereProfileAction{nullptr};
+    QAction* m_aegisubProfileAction{nullptr};
 
     QDockWidget* m_effectDock{nullptr};
     QDockWidget* m_gridDock{nullptr};

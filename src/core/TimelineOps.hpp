@@ -84,6 +84,13 @@ struct TimelineOpResult {
     AssTime newBoundary
 );
 
+// Premiere Pro Shift+Delete (Explicit Opt-In Ripple Delete):
+// Removes `rows` and shifts downstream clips on the same layer(s) earlier by the removed span.
+[[nodiscard]] TimelineOpResult rippleDeleteEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows
+);
+
 // Greedy interval-partitioning sub-lane layout for overlapping clips on the same ASS Layer.
 struct OverlapLaneLayout {
     struct VisualLane {

@@ -306,6 +306,71 @@ TimelineOpResult rollingEditBoundary(
     return res;
 }
 
+TimelineOpResult rippleDeleteEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows
+) {
+    TimelineOpResult res;
+    if (rows.empty() || doc.eventCount() == 0) {
+        return res;
+    }
+
+    std::set<size_t> toRemove;
+    for (const size_t r : rows) {
+        if (r < doc.eventCount()) {
+            toRemove.insert(r);
+        }
+    }
+    if (toRemove.empty()) {
+        return res;
+    }
+
+    // Per-layer total removed duration & earliest removed start timestamp
+    struct LayerRipple {
+        int64_t earliestStartMs{0};
+        int64_t totalRemovedMs{0};
+        bool init{false};
+    };
+    std::map<int, LayerRipple> layerRipples;
+    for (const size_t r : toRemove) {
+        const auto& ev = doc.eventAt(r);
+        auto& lr = layerRipples[ev.layer];
+        if (!lr.init || ev.start.milliseconds() < lr.earliestStartMs) {
+            lr.earliestStartMs = ev.start.milliseconds();
+            lr.init = true;
+        }
+        lr.totalRemovedMs += std::max<int64_t>(0, ev.durationMs());
+    }
+
+    // Remove rows from back to front so indices stay valid
+    for (auto it = toRemove.rbegin(); it != toRemove.rend(); ++it) {
+        doc.removeEvent(*it);
+    }
+
+    // Shift downstream clips on affected layers earlier by the removed duration
+    for (size_t i = 0; i < doc.eventCount(); ++i) {
+        const auto& ev = doc.eventAt(i);
+        const auto lrIt = layerRipples.find(ev.layer);
+        if (lrIt == layerRipples.end() || lrIt->second.totalRemovedMs <= 0) {
+            continue;
+        }
+        if (ev.start.milliseconds() >= lrIt->second.earliestStartMs) {
+            const int64_t dur = std::max<int64_t>(0, ev.durationMs());
+            const int64_t newStart = std::max<int64_t>(0, ev.start.milliseconds() - lrIt->second.totalRemovedMs);
+            AssEvent shifted = ev;
+            shifted.start = AssTime(newStart);
+            shifted.end = AssTime(newStart + dur);
+            doc.setEvent(i, std::move(shifted));
+            res.affectedRows.push_back(i);
+        }
+    }
+
+    res.changed = true;
+    const size_t firstRemoved = *toRemove.begin();
+    res.activeRow = (doc.eventCount() > 0) ? std::min(firstRemoved, doc.eventCount() - 1) : 0;
+    return res;
+}
+
 OverlapLaneLayout computeOverlapSubLanes(const AssDocument& doc) {
     OverlapLaneLayout layout;
     const size_t n = doc.eventCount();
