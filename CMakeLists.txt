@@ -70,6 +70,11 @@ target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
 add_library(aegicut_ui STATIC
     src/ui/SubtitleTableModel.cpp
     src/ui/UndoCommands.cpp
+    src/ui/ProgramMonitorPanel.cpp
+    src/ui/TimelinePanel.cpp
+    src/ui/EffectControlsPanel.cpp
+    src/ui/RawAssEditorPanel.cpp
+    src/ui/MainWindow.cpp
     resources/resources.qrc
 )
 target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

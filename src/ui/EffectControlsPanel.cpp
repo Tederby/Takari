@@ -1,0 +1,291 @@
+#include "ui/EffectControlsPanel.hpp"
+
+#include "core/OverrideTag.hpp"
+#include "ui/UndoCommands.hpp"
+
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QVBoxLayout>
+
+namespace aegicut::ui {
+
+EffectControlsPanel::EffectControlsPanel(
+    SubtitleTableModel* model,
+    QUndoStack* undoStack,
+    QWidget* parent
+)
+    : QWidget(parent), m_model(model), m_undoStack(undoStack) {
+    auto* outerLayout = new QVBoxLayout(this);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto* scrollArea = new QScrollArea(this);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+
+    auto* container = new QWidget(scrollArea);
+    auto* root = new QVBoxLayout(container);
+    root->setContentsMargins(8, 8, 8, 8);
+    root->setSpacing(10);
+
+    // Transform group
+    auto* transformGroup = new QGroupBox(QStringLiteral("Transform"), container);
+    auto* transformForm = new QFormLayout(transformGroup);
+
+    m_posEnabled = new QCheckBox(QStringLiteral("Override \\pos"), transformGroup);
+    transformForm->addRow(m_posEnabled);
+
+    auto* posRow = new QHBoxLayout();
+    m_posX = new QDoubleSpinBox(transformGroup);
+    m_posX->setRange(-4096.0, 8192.0);
+    m_posX->setDecimals(1);
+    m_posX->setPrefix(QStringLiteral("X: "));
+
+    m_posY = new QDoubleSpinBox(transformGroup);
+    m_posY->setRange(-4096.0, 8192.0);
+    m_posY->setDecimals(1);
+    m_posY->setPrefix(QStringLiteral("Y: "));
+    posRow->addWidget(m_posX);
+    posRow->addWidget(m_posY);
+    transformForm->addRow(QStringLiteral("Position"), posRow);
+
+    auto* scaleRow = new QHBoxLayout();
+    m_scaleX = new QDoubleSpinBox(transformGroup);
+    m_scaleX->setRange(1.0, 1000.0);
+    m_scaleX->setDecimals(1);
+    m_scaleX->setSuffix(QStringLiteral("%"));
+    m_scaleX->setValue(100.0);
+
+    m_scaleY = new QDoubleSpinBox(transformGroup);
+    m_scaleY->setRange(1.0, 1000.0);
+    m_scaleY->setDecimals(1);
+    m_scaleY->setSuffix(QStringLiteral("%"));
+    m_scaleY->setValue(100.0);
+    scaleRow->addWidget(m_scaleX);
+    scaleRow->addWidget(m_scaleY);
+    transformForm->addRow(QStringLiteral("Scale X / Y"), scaleRow);
+
+    m_rotZ = new QDoubleSpinBox(transformGroup);
+    m_rotZ->setRange(-360.0, 360.0);
+    m_rotZ->setDecimals(1);
+    m_rotZ->setSuffix(QStringLiteral(" deg"));
+    transformForm->addRow(QStringLiteral("Rotation Z"), m_rotZ);
+
+    root->addWidget(transformGroup);
+
+    // Appearance group
+    auto* appearanceGroup = new QGroupBox(QStringLiteral("Appearance"), container);
+    auto* appearanceForm = new QFormLayout(appearanceGroup);
+
+    m_fontSize = new QDoubleSpinBox(appearanceGroup);
+    m_fontSize->setRange(4.0, 400.0);
+    m_fontSize->setDecimals(1);
+    m_fontSize->setValue(48.0);
+    appearanceForm->addRow(QStringLiteral("Font Size (\\fs)"), m_fontSize);
+
+    m_border = new QDoubleSpinBox(appearanceGroup);
+    m_border->setRange(0.0, 50.0);
+    m_border->setDecimals(2);
+    m_border->setValue(2.0);
+    appearanceForm->addRow(QStringLiteral("Outline (\\bord)"), m_border);
+
+    m_shadow = new QDoubleSpinBox(appearanceGroup);
+    m_shadow->setRange(0.0, 50.0);
+    m_shadow->setDecimals(2);
+    m_shadow->setValue(2.0);
+    appearanceForm->addRow(QStringLiteral("Shadow (\\shad)"), m_shadow);
+
+    root->addWidget(appearanceGroup);
+
+    // 9-Grid Alignment (\an1 .. \an9)
+    auto* alignGroupBox = new QGroupBox(QStringLiteral("Alignment (\\an1-9)"), container);
+    auto* alignGrid = new QGridLayout(alignGroupBox);
+    alignGrid->setSpacing(4);
+    m_alignGroup = new QButtonGroup(this);
+    m_alignGroup->setExclusive(true);
+
+    // Numpad layout: top row 7,8,9; middle 4,5,6; bottom 1,2,3
+    constexpr int numpad[3][3] = {
+        {7, 8, 9},
+        {4, 5, 6},
+        {1, 2, 3}
+    };
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            const int an = numpad[r][c];
+            auto* btn = new QPushButton(QString::number(an), alignGroupBox);
+            btn->setCheckable(true);
+            btn->setFixedHeight(28);
+            m_alignGroup->addButton(btn, an);
+            m_alignButtons[static_cast<size_t>(an - 1)] = btn;
+            alignGrid->addWidget(btn, r, c);
+        }
+    }
+
+    root->addWidget(alignGroupBox);
+    root->addStretch();
+
+    scrollArea->setWidget(container);
+    outerLayout->addWidget(scrollArea);
+
+    // Signal connections
+    connect(m_posEnabled, &QCheckBox::toggled, this, [this](bool) { applyPositionChange(); });
+    connect(m_posX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        if (!m_syncing && !m_posEnabled->isChecked()) {
+            const QSignalBlocker b(m_posEnabled);
+            m_posEnabled->setChecked(true);
+        }
+        applyPositionChange();
+    });
+    connect(m_posY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        if (!m_syncing && !m_posEnabled->isChecked()) {
+            const QSignalBlocker b(m_posEnabled);
+            m_posEnabled->setChecked(true);
+        }
+        applyPositionChange();
+    });
+    connect(m_scaleX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleChange(); });
+    connect(m_scaleY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleChange(); });
+    connect(m_rotZ, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyRotationChange(); });
+    connect(m_fontSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyAppearanceChange(); });
+    connect(m_border, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyAppearanceChange(); });
+    connect(m_shadow, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyAppearanceChange(); });
+    connect(m_alignGroup, &QButtonGroup::idClicked, this, [this](int an) { applyAlignmentChange(an); });
+
+    if (m_model) {
+        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
+            if (row == m_activeRow) {
+                refreshFromModel();
+            }
+        });
+        connect(m_model, &SubtitleTableModel::documentReset, this, [this]() {
+            refreshFromModel();
+        });
+    }
+}
+
+void EffectControlsPanel::setActiveRow(int row) {
+    m_activeRow = row;
+    refreshFromModel();
+}
+
+QPushButton* EffectControlsPanel::alignmentButton(int an) const noexcept {
+    if (an < 1 || an > 9) {
+        return nullptr;
+    }
+    return m_alignButtons[static_cast<size_t>(an - 1)];
+}
+
+void EffectControlsPanel::refreshFromModel() {
+    m_syncing = true;
+    const QSignalBlocker b1(m_posEnabled);
+    const QSignalBlocker b2(m_posX);
+    const QSignalBlocker b3(m_posY);
+    const QSignalBlocker b4(m_scaleX);
+    const QSignalBlocker b5(m_scaleY);
+    const QSignalBlocker b6(m_rotZ);
+    const QSignalBlocker b7(m_fontSize);
+    const QSignalBlocker b8(m_border);
+    const QSignalBlocker b9(m_shadow);
+    const QSignalBlocker b10(m_alignGroup);
+
+    const auto* ev = m_model ? m_model->eventAt(m_activeRow) : nullptr;
+    setEnabled(ev != nullptr);
+    if (!ev) {
+        m_syncing = false;
+        return;
+    }
+
+    const auto* style = m_model->document().findStyle(ev->style);
+    const auto rt = ev->richText();
+
+    if (const auto pos = rt.pos()) {
+        m_posEnabled->setChecked(true);
+        m_posX->setValue(pos->first);
+        m_posY->setValue(pos->second);
+    } else {
+        m_posEnabled->setChecked(false);
+        m_posX->setValue(960.0);
+        m_posY->setValue(540.0);
+    }
+
+    m_scaleX->setValue(rt.scaleX().value_or(style ? style->scaleX : 100.0));
+    m_scaleY->setValue(rt.scaleY().value_or(style ? style->scaleY : 100.0));
+    m_rotZ->setValue(rt.rotationZ().value_or(style ? style->angle : 0.0));
+    m_fontSize->setValue(rt.fontSize().value_or(style ? style->fontSize : 48.0));
+    m_border->setValue(rt.border().value_or(style ? style->outline : 2.0));
+    m_shadow->setValue(rt.shadow().value_or(style ? style->shadow : 2.0));
+
+    const int an = rt.alignment().value_or(style ? style->alignment : 2);
+    if (auto* btn = alignmentButton(an)) {
+        btn->setChecked(true);
+    }
+
+    m_syncing = false;
+}
+
+void EffectControlsPanel::commitRichTextMutation(
+    const std::function<void(core::AssRichText&)>& mutator,
+    const QString& description
+) {
+    if (m_syncing || !m_model || !m_undoStack) {
+        return;
+    }
+    const auto* current = m_model->eventAt(m_activeRow);
+    if (!current) {
+        return;
+    }
+
+    core::AssEvent updated = *current;
+    auto rt = updated.richText();
+    mutator(rt);
+    updated.text = rt.serialize();
+
+    if (updated.text == current->text) {
+        return;
+    }
+
+    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *current, updated, description));
+}
+
+void EffectControlsPanel::applyPositionChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
+        if (m_posEnabled->isChecked()) {
+            rt.setPos(m_posX->value(), m_posY->value());
+        } else {
+            rt.clearPos();
+        }
+    }, QStringLiteral("Change Position"));
+}
+
+void EffectControlsPanel::applyScaleChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
+        rt.setScaleX(m_scaleX->value());
+        rt.setScaleY(m_scaleY->value());
+    }, QStringLiteral("Change Scale"));
+}
+
+void EffectControlsPanel::applyRotationChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
+        rt.setRotationZ(m_rotZ->value());
+    }, QStringLiteral("Change Rotation"));
+}
+
+void EffectControlsPanel::applyAppearanceChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
+        rt.setFontSize(m_fontSize->value());
+        rt.setBorder(m_border->value());
+        rt.setShadow(m_shadow->value());
+    }, QStringLiteral("Change Appearance"));
+}
+
+void EffectControlsPanel::applyAlignmentChange(int an) {
+    commitRichTextMutation([an](core::AssRichText& rt) {
+        rt.setAlignment(an);
+    }, QStringLiteral("Change Alignment"));
+}
+
+} // namespace aegicut::ui
