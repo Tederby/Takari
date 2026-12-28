@@ -287,6 +287,22 @@ TEST(KaraokeEngineTest, AnchorStartPipeSplitBoundaryShiftAndDividerDrag) {
     EXPECT_TRUE(loaded.isActive());
     EXPECT_EQ(loaded.syllableCount(), 5u);
     EXPECT_EQ(loaded.tapTimes().size(), 6u);
+
+    // 6. Backward tap into already-timed line cleanly rewinds taps >= playhead (zero \kf1 garbage!)
+    EXPECT_TRUE(loaded.tap(AssTime(1320)));
+    EXPECT_EQ(loaded.tapTimes().size(), 2u);
+    EXPECT_EQ(loaded.tapTimes()[0], AssTime(1000));
+    EXPECT_EQ(loaded.tapTimes()[1], AssTime(1320));
+
+    // 7. Live tag type switch (\kf -> \ko) rewrites all syllables
+    loaded.setTagType(KaraokeTagType::Ko);
+    EXPECT_NE(loaded.buildAssText().find("\\ko32}Fu"), std::string::npos);
+
+    // 8. Clear taps resets back to anchor start; stripKaraokeTags preserves non-karaoke leading tags
+    loaded.clearTaps();
+    EXPECT_EQ(loaded.tapCount(), 1u);
+    EXPECT_EQ(stripKaraokeTags("{\\an2\\pos(960,980)\\kf25}Fu{\\kf25}ke{\\kf30}ba "), "{\\an2\\pos(960,980)}Fukeba ");
+    EXPECT_EQ(stripKaraokeTags("{\\kf20}A{\\ko30}B"), "AB");
 }
 
 TEST(TimelineOpsTest, OverlapSubLanesLayerChangeAndRollingEdit) {

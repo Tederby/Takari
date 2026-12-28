@@ -2155,6 +2155,208 @@ void TimelineCanvasWidget::wheelEvent(QWheelEvent* event) {
     event->accept();
 }
 
+// ---------------- KaraokeSyllableStripWidget ----------------
+
+KaraokeSyllableStripWidget::KaraokeSyllableStripWidget(QWidget* parent)
+    : QWidget(parent) {
+    setFixedHeight(44);
+    setMouseTracking(true);
+    setToolTip(QStringLiteral("Click any syllable card to jump & re-tap from that syllable"));
+}
+
+void KaraokeSyllableStripWidget::clearSession() {
+    m_chips.clear();
+    m_hasSession = false;
+    m_isComplete = false;
+    m_scrollOffsetX = 0;
+    m_hoverChipIdx = -1;
+    update();
+}
+
+void KaraokeSyllableStripWidget::updateFromSession(const core::KaraokeTapSession& session) {
+    m_chips.clear();
+    m_hasSession = session.isActive();
+    m_isComplete = session.isComplete();
+    if (!m_hasSession) {
+        update();
+        return;
+    }
+
+    const auto& syls = session.syllables();
+    const auto& taps = session.tapTimes();
+    const size_t nextIdx = session.nextSyllableIndex();
+    const bool hasSinging = session.hasSingingSyllable();
+    const size_t singingIdx = session.currentSingingSyllableIndex();
+
+    m_chips.reserve(syls.size());
+    for (size_t i = 0; i < syls.size(); ++i) {
+        ChipInfo chip;
+        const QString trimmed = QString::fromStdString(syls[i]).trimmed();
+        chip.text = trimmed.isEmpty() ? QStringLiteral("␣") : trimmed;
+        chip.isSinging = hasSinging && (i == singingIdx);
+        chip.isNextTarget = !m_isComplete && (i == nextIdx);
+        if (i + 1 < taps.size()) {
+            const int64_t durMs = std::max<int64_t>(10, taps[i + 1].milliseconds() - taps[i].milliseconds());
+            chip.isTimed = true;
+            chip.timingText = QStringLiteral("%1ms").arg(durMs);
+        } else if (chip.isSinging) {
+            chip.timingText = QStringLiteral("SINGING");
+        } else if (chip.isNextTarget) {
+            chip.timingText = QStringLiteral("TAP [M]");
+        } else {
+            chip.timingText = QStringLiteral("•");
+        }
+        m_chips.push_back(std::move(chip));
+    }
+
+    recomputeLayout();
+    update();
+}
+
+void KaraokeSyllableStripWidget::recomputeLayout() const {
+    const QFontMetrics fm(font());
+    int x = 6;
+    constexpr int kGap = 6;
+    constexpr int kCardH = 36;
+    const int y = (height() - kCardH) / 2;
+    int focusCenterX = -1;
+
+    for (auto& chip : m_chips) {
+        const int textW = fm.horizontalAdvance(chip.text);
+        const int subW = fm.horizontalAdvance(chip.timingText);
+        const int cardW = std::max({46, textW + 18, subW + 14});
+        chip.rect = QRect(x, y, cardW, kCardH);
+        if (chip.isNextTarget || chip.isSinging) {
+            focusCenterX = chip.rect.center().x();
+        }
+        x += cardW + kGap;
+    }
+
+    const int totalW = x + 6;
+    const int maxScroll = std::max(0, totalW - width());
+    if (focusCenterX >= 0 && maxScroll > 0) {
+        m_scrollOffsetX = std::clamp(focusCenterX - width() / 2, 0, maxScroll);
+    } else {
+        m_scrollOffsetX = std::clamp(m_scrollOffsetX, 0, maxScroll);
+    }
+}
+
+void KaraokeSyllableStripWidget::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    p.setPen(QColor(42, 46, 62));
+    p.setBrush(QColor(17, 18, 24));
+    p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 4.0, 4.0);
+
+    if (!m_hasSession || m_chips.empty()) {
+        p.setPen(QColor(124, 130, 152));
+        p.drawText(rect().adjusted(10, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                   QStringLiteral("Select a subtitle line with lyrics to start Karaoke timing — tap [M] on each syllable transition."));
+        return;
+    }
+
+    recomputeLayout();
+
+    QFont titleFont = p.font();
+    titleFont.setWeight(QFont::DemiBold);
+    titleFont.setPointSizeF(9.5);
+
+    QFont subFont = p.font();
+    subFont.setPointSizeF(7.5);
+    subFont.setWeight(QFont::Medium);
+
+    p.save();
+    p.setClipRect(rect().adjusted(2, 2, -2, -2));
+    for (size_t i = 0; i < m_chips.size(); ++i) {
+        const auto& chip = m_chips[i];
+        const QRect r = chip.rect.translated(-m_scrollOffsetX, 0);
+        if (r.right() < 0 || r.left() > width()) {
+            continue;
+        }
+        const bool hovered = (m_hoverChipIdx == static_cast<int>(i));
+
+        QColor bg;
+        QColor border;
+        QColor mainTxt;
+        QColor subTxt;
+
+        if (chip.isSinging) {
+            bg = QColor(255, 178, 36);
+            border = QColor(255, 212, 118);
+            mainTxt = QColor(20, 22, 28);
+            subTxt = QColor(48, 38, 16);
+        } else if (chip.isNextTarget) {
+            bg = QColor(29, 46, 70);
+            border = QColor(59, 142, 234);
+            mainTxt = QColor(235, 244, 255);
+            subTxt = QColor(126, 192, 255);
+        } else if (chip.isTimed) {
+            bg = hovered ? QColor(34, 52, 58) : QColor(26, 40, 46);
+            border = hovered ? QColor(88, 168, 148) : QColor(48, 84, 90);
+            mainTxt = QColor(233, 234, 240);
+            subTxt = QColor(123, 214, 162);
+        } else {
+            bg = hovered ? QColor(34, 38, 52) : QColor(26, 28, 38);
+            border = hovered ? QColor(84, 92, 120) : QColor(48, 52, 70);
+            mainTxt = QColor(172, 178, 198);
+            subTxt = QColor(108, 114, 136);
+        }
+
+        p.setPen(QPen(border, (chip.isSinging || chip.isNextTarget) ? 1.6 : 1.0));
+        p.setBrush(bg);
+        p.drawRoundedRect(QRectF(r), 5.0, 5.0);
+
+        p.setFont(titleFont);
+        p.setPen(mainTxt);
+        p.drawText(QRect(r.left() + 4, r.top() + 2, r.width() - 8, 18), Qt::AlignCenter, chip.text);
+
+        p.setFont(subFont);
+        p.setPen(subTxt);
+        p.drawText(QRect(r.left() + 4, r.top() + 20, r.width() - 8, 14), Qt::AlignCenter, chip.timingText);
+    }
+    p.restore();
+}
+
+void KaraokeSyllableStripWidget::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && m_hasSession) {
+        const QPoint pos = event->position().toPoint();
+        for (size_t i = 0; i < m_chips.size(); ++i) {
+            if (m_chips[i].rect.translated(-m_scrollOffsetX, 0).contains(pos)) {
+                emit syllableClicked(static_cast<int>(i));
+                event->accept();
+                return;
+            }
+        }
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void KaraokeSyllableStripWidget::mouseMoveEvent(QMouseEvent* event) {
+    const QPoint pos = event->position().toPoint();
+    int hit = -1;
+    for (size_t i = 0; i < m_chips.size(); ++i) {
+        if (m_chips[i].rect.translated(-m_scrollOffsetX, 0).contains(pos)) {
+            hit = static_cast<int>(i);
+            break;
+        }
+    }
+    if (hit != m_hoverChipIdx) {
+        m_hoverChipIdx = hit;
+        setCursor(hit >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
+}
+
+void KaraokeSyllableStripWidget::leaveEvent(QEvent* event) {
+    if (m_hoverChipIdx >= 0) {
+        m_hoverChipIdx = -1;
+        setCursor(Qt::ArrowCursor);
+        update();
+    }
+    QWidget::leaveEvent(event);
+}
+
 // ---------------- TimelinePanel ----------------
 
 TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent)
@@ -2253,22 +2455,22 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(zoomInBtn);
     headerBar->addWidget(zoomFitBtn);
 
-    // Row 2: First-Class Karaoke Mode Panel (2 clean rows, hidden when inactive)
+    // Row 2: First-Class Visual Karaoke Workbench (3 clean rows, hidden when inactive)
     m_karaokeBar = new QWidget(this);
     m_karaokeBar->setObjectName(QStringLiteral("karaokeBar"));
     auto* kRoot = new QVBoxLayout(m_karaokeBar);
-    kRoot->setContentsMargins(8, 5, 8, 5);
-    kRoot->setSpacing(4);
+    kRoot->setContentsMargins(8, 6, 8, 6);
+    kRoot->setSpacing(5);
 
     auto* kRow1 = new QHBoxLayout();
     kRow1->setSpacing(6);
 
-    auto* kBannerPill = new QLabel(QStringLiteral("KARAOKE MODE  •  ESC TO EXIT"), m_karaokeBar);
+    auto* kBannerPill = new QLabel(QStringLiteral("KARAOKE WORKBENCH"), m_karaokeBar);
     kBannerPill->setObjectName(QStringLiteral("karaokeBannerPill"));
 
     m_karaokeTagCombo = new QComboBox(m_karaokeBar);
     m_karaokeTagCombo->addItems({QStringLiteral("\\kf Sweep"), QStringLiteral("\\k Instant"), QStringLiteral("\\ko Outline")});
-    m_karaokeTagCombo->setToolTip(QStringLiteral("ASS Karaoke Override Tag"));
+    m_karaokeTagCombo->setToolTip(QStringLiteral("Karaoke Animation Style — switches \\kf / \\k / \\ko live on the current lyric"));
 
     m_karaokeAnchorBtn = new QPushButton(QStringLiteral("Anchor Start"), m_karaokeBar);
     m_karaokeAnchorBtn->setCheckable(true);
@@ -2298,20 +2500,27 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     shiftLateBtn->setProperty("compact", true);
     shiftLateBtn->setToolTip(QStringLiteral("Shift all syllable boundaries 20 ms later"));
 
-    auto* autoSylBtn = new QPushButton(QStringLiteral("Auto-Split"), m_karaokeBar);
-    autoSylBtn->setProperty("compact", true);
-    autoSylBtn->setToolTip(QStringLiteral("Re-detect syllables automatically (Romaji, Kana/Kanji, Indonesian)"));
-
     auto* tapNowBtn = new QPushButton(QStringLiteral("Tap [M]"), m_karaokeBar);
     tapNowBtn->setProperty("compact", true);
 
-    auto* undoTapBtn = new QPushButton(QStringLiteral("Undo Tap [Backspace]"), m_karaokeBar);
+    auto* undoTapBtn = new QPushButton(QStringLiteral("Undo Tap [Bksp]"), m_karaokeBar);
     undoTapBtn->setProperty("compact", true);
     undoTapBtn->setToolTip(QStringLiteral("Undo last syllable tap (Backspace or Ctrl+Z) and sync subtitle immediately"));
+
+    auto* clearTapsBtn = new QPushButton(QStringLiteral("Clear Taps"), m_karaokeBar);
+    clearTapsBtn->setProperty("compact", true);
+    clearTapsBtn->setToolTip(QStringLiteral("Reset all taps on this lyric line to re-tap from the beginning"));
+
+    auto* stripKaraokeBtn = new QPushButton(QStringLiteral("Remove Karaoke"), m_karaokeBar);
+    stripKaraokeBtn->setProperty("compact", true);
+    stripKaraokeBtn->setToolTip(QStringLiteral("Strip all \\k / \\kf / \\ko tags from selected line(s), restoring clean subtitle text"));
 
     auto* finalizeBtn = new QPushButton(QStringLiteral("Finalize []]"), m_karaokeBar);
     finalizeBtn->setProperty("compact", true);
     finalizeBtn->setToolTip(QStringLiteral("Finalize final syllable at playhead (] or W) and auto-advance to next line"));
+
+    auto* exitKaraokeBtn = new QPushButton(QStringLiteral("Exit [Esc]"), m_karaokeBar);
+    exitKaraokeBtn->setProperty("compact", true);
 
     kRow1->addWidget(kBannerPill);
     kRow1->addWidget(m_karaokeTagCombo);
@@ -2321,31 +2530,46 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     kRow1->addWidget(shiftEarlyBtn);
     kRow1->addWidget(shiftLateBtn);
     kRow1->addStretch();
-    kRow1->addWidget(autoSylBtn);
     kRow1->addWidget(tapNowBtn);
     kRow1->addWidget(undoTapBtn);
+    kRow1->addWidget(clearTapsBtn);
+    kRow1->addWidget(stripKaraokeBtn);
     kRow1->addWidget(finalizeBtn);
+    kRow1->addWidget(exitKaraokeBtn);
 
+    // Row 2: Wide Full-Width Custom Split Editor + Status Badge
     auto* kRow2 = new QHBoxLayout();
-    kRow2->setSpacing(8);
+    kRow2->setSpacing(6);
 
-    auto* splitLbl = new QLabel(QStringLiteral("Split (|):"), m_karaokeBar);
+    auto* splitLbl = new QLabel(QStringLiteral("Syllables (|):"), m_karaokeBar);
     splitLbl->setObjectName(QStringLiteral("subtleLabel"));
 
     m_karaokeSplitEdit = new QLineEdit(m_karaokeBar);
-    m_karaokeSplitEdit->setPlaceholderText(QStringLiteral("Edit syllables with '|' e.g. Fu|ke|ba |a|o (Enter to apply)"));
-    m_karaokeSplitEdit->setMaximumWidth(360);
-    m_karaokeSplitEdit->setToolTip(QStringLiteral("Type or move '|' separators to customize syllable breaks, then press Enter."));
+    m_karaokeSplitEdit->setPlaceholderText(QStringLiteral("Edit syllable breaks with '|' e.g. Fu|ke|ba |a|o |a|ra|shi (Enter to apply)"));
+    m_karaokeSplitEdit->setToolTip(QStringLiteral("Type or move '|' separators to customize syllable breaks, then press Enter or click Apply."));
 
-    m_karaokeHudLabel = new QLabel(QStringLiteral("Press Space to play, then tap [M] on each syllable transition."), m_karaokeBar);
-    m_karaokeHudLabel->setObjectName(QStringLiteral("karaokeHudLabel"));
+    auto* applySplitBtn = new QPushButton(QStringLiteral("Apply Split"), m_karaokeBar);
+    applySplitBtn->setProperty("compact", true);
+
+    auto* autoSylBtn = new QPushButton(QStringLiteral("Auto-Split"), m_karaokeBar);
+    autoSylBtn->setProperty("compact", true);
+    autoSylBtn->setToolTip(QStringLiteral("Re-detect syllables automatically (Romaji, Kana/Kanji, Indonesian)"));
+
+    m_karaokeStatusLabel = new QLabel(QStringLiteral("Ready"), m_karaokeBar);
+    m_karaokeStatusLabel->setProperty("badge", QStringLiteral("info"));
 
     kRow2->addWidget(splitLbl);
-    kRow2->addWidget(m_karaokeSplitEdit);
-    kRow2->addWidget(m_karaokeHudLabel, 1);
+    kRow2->addWidget(m_karaokeSplitEdit, 1);
+    kRow2->addWidget(applySplitBtn);
+    kRow2->addWidget(autoSylBtn);
+    kRow2->addWidget(m_karaokeStatusLabel);
+
+    // Row 3: Interactive Visual Syllable Card Strip
+    m_karaokeStrip = new KaraokeSyllableStripWidget(m_karaokeBar);
 
     kRoot->addLayout(kRow1);
     kRoot->addLayout(kRow2);
+    kRoot->addWidget(m_karaokeStrip);
     m_karaokeBar->setVisible(false);
 
     // Body: Left Premiere Vertical Tools Palette + Right (Canvas + Zoom Scroll Bar)
@@ -2461,16 +2685,30 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     connect(splitMarkersBtn, &QPushButton::clicked, this, &TimelinePanel::splitAtMarkersRequested);
     connect(clearMarkersBtn, &QPushButton::clicked, this, &TimelinePanel::clearMarkers);
 
+    connect(m_karaokeTagCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        emit karaokeTagTypeChanged(selectedKaraokeTagType());
+    });
     connect(m_karaokeAnchorBtn, &QPushButton::toggled, this, &TimelinePanel::karaokeAnchorStartToggled);
     connect(shiftEarlyBtn, &QPushButton::clicked, this, [this]() { emit karaokeShiftTimingRequested(-20); });
     connect(shiftLateBtn, &QPushButton::clicked, this, [this]() { emit karaokeShiftTimingRequested(20); });
     connect(autoSylBtn, &QPushButton::clicked, this, &TimelinePanel::karaokeAutoSyllabifyRequested);
+    connect(applySplitBtn, &QPushButton::clicked, this, [this]() {
+        emit karaokeCustomSplitApplied(m_karaokeSplitEdit->text());
+    });
     connect(tapNowBtn, &QPushButton::clicked, this, &TimelinePanel::addMarkerOrTapRequested);
     connect(undoTapBtn, &QPushButton::clicked, this, &TimelinePanel::karaokeUndoTapRequested);
+    connect(clearTapsBtn, &QPushButton::clicked, this, &TimelinePanel::karaokeClearTapsRequested);
+    connect(stripKaraokeBtn, &QPushButton::clicked, this, &TimelinePanel::karaokeStripTagsRequested);
     connect(finalizeBtn, &QPushButton::clicked, this, &TimelinePanel::karaokeFinalizeRequested);
+    connect(exitKaraokeBtn, &QPushButton::clicked, this, [this]() {
+        if (m_karaokeModeBtn) {
+            m_karaokeModeBtn->setChecked(false);
+        }
+    });
     connect(m_karaokeSplitEdit, &QLineEdit::returnPressed, this, [this]() {
         emit karaokeCustomSplitApplied(m_karaokeSplitEdit->text());
     });
+    connect(m_karaokeStrip, &KaraokeSyllableStripWidget::syllableClicked, this, &TimelinePanel::karaokeSyllableChipClicked);
 
     connect(zoomOutBtn, &QPushButton::clicked, this, &TimelinePanel::zoomOut);
     connect(zoomInBtn, &QPushButton::clicked, this, &TimelinePanel::zoomIn);
@@ -2722,10 +2960,15 @@ void TimelinePanel::setKaraokeTapMode(bool enabled) {
 
 void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
     if (!session.isActive()) {
-        m_karaokeHudLabel->setText(QStringLiteral("Select a subtitle line with text to start Karaoke Tap."));
+        if (m_karaokeStatusLabel) {
+            m_karaokeStatusLabel->setText(QStringLiteral("No Lyrics"));
+        }
         if (m_karaokeSplitEdit && !m_karaokeSplitEdit->hasFocus()) {
             const QSignalBlocker b(m_karaokeSplitEdit);
             m_karaokeSplitEdit->clear();
+        }
+        if (m_karaokeStrip) {
+            m_karaokeStrip->clearSession();
         }
         if (m_canvas) {
             m_canvas->setKaraokeTapMarkers({}, {});
@@ -2741,34 +2984,20 @@ void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
         m_karaokeSplitEdit->setText(QString::fromStdString(core::formatPipeSyllables(syls)));
     }
 
-    QString statusLead;
-    if (session.isComplete()) {
-        statusLead = QStringLiteral("DONE  •  ");
-    } else if (session.hasSingingSyllable()) {
-        const QString singing = QString::fromStdString(syls[session.currentSingingSyllableIndex()]).trimmed();
-        if (nextIdx < syls.size()) {
-            const QString nextSyl = QString::fromStdString(syls[nextIdx]).trimmed();
-            statusLead = QStringLiteral("SINGING: [%1]  →  NEXT TAP [M]: [%2]   |   ").arg(singing, nextSyl);
-        } else {
-            statusLead = QStringLiteral("SINGING: [%1]  →  END [M / ] ]   |   ").arg(singing);
-        }
-    } else if (!syls.empty()) {
-        const QString firstSyl = QString::fromStdString(syls[0]).trimmed();
-        statusLead = QStringLiteral("TAP [M] TO START: [%1]   |   ").arg(firstSyl);
-    }
+    setSelectedKaraokeTagType(session.tagType());
 
-    QString preview = statusLead;
-    for (size_t i = 0; i < syls.size(); ++i) {
-        const QString s = QString::fromStdString(syls[i]).trimmed();
-        const QString display = s.isEmpty() ? QStringLiteral("_") : s;
-        if (i == nextIdx) {
-            preview += QStringLiteral("▶%1◀ ").arg(display);
+    if (m_karaokeStatusLabel) {
+        if (session.isComplete()) {
+            m_karaokeStatusLabel->setText(QStringLiteral("Timed %1/%1 • Click chip or drag A1").arg(syls.size()));
         } else {
-            preview += QStringLiteral("%1 ").arg(display);
+            const size_t timedCount = (session.tapCount() > 0) ? std::min(session.tapCount() - 1, syls.size()) : 0;
+            m_karaokeStatusLabel->setText(QStringLiteral("%1 / %2 timed").arg(timedCount).arg(syls.size()));
         }
     }
 
-    m_karaokeHudLabel->setText(preview.trimmed());
+    if (m_karaokeStrip) {
+        m_karaokeStrip->updateFromSession(session);
+    }
 
     if (m_canvas) {
         std::vector<int64_t> tapsMs;
@@ -2778,6 +3007,7 @@ void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
         }
         m_canvas->setKaraokeTapMarkers(tapsMs, syls);
     }
+    (void)nextIdx;
 }
 
 core::KaraokeTagType TimelinePanel::selectedKaraokeTagType() const {
@@ -2788,6 +3018,19 @@ core::KaraokeTagType TimelinePanel::selectedKaraokeTagType() const {
         case 1: return core::KaraokeTagType::K;
         case 2: return core::KaraokeTagType::Ko;
         default: return core::KaraokeTagType::Kf;
+    }
+}
+
+void TimelinePanel::setSelectedKaraokeTagType(core::KaraokeTagType type) {
+    if (!m_karaokeTagCombo) {
+        return;
+    }
+    int idx = 0;
+    if (type == core::KaraokeTagType::K) idx = 1;
+    else if (type == core::KaraokeTagType::Ko) idx = 2;
+    if (m_karaokeTagCombo->currentIndex() != idx) {
+        const QSignalBlocker b(m_karaokeTagCombo);
+        m_karaokeTagCombo->setCurrentIndex(idx);
     }
 }
 

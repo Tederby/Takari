@@ -387,6 +387,7 @@ void MainWindow::setupDockWorkspace() {
             m_karaokeTargetRow = -1;
         }
     });
+    connect(m_timeline, &TimelinePanel::karaokeTagTypeChanged, this, &MainWindow::changeKaraokeTagType);
     connect(m_timeline, &TimelinePanel::karaokeAutoSyllabifyRequested, this, [this]() {
         startKaraokeAutoSyllabify(true);
     });
@@ -397,8 +398,11 @@ void MainWindow::setupDockWorkspace() {
     });
     connect(m_timeline, &TimelinePanel::karaokeShiftTimingRequested, this, &MainWindow::shiftKaraokeTiming);
     connect(m_timeline, &TimelinePanel::karaokeCustomSplitApplied, this, &MainWindow::applyKaraokeCustomSplit);
+    connect(m_timeline, &TimelinePanel::karaokeSyllableChipClicked, this, &MainWindow::handleKaraokeChipClicked);
     connect(m_timeline, &TimelinePanel::karaokeBoundaryDragged, this, &MainWindow::handleKaraokeBoundaryDragged);
     connect(m_timeline, &TimelinePanel::karaokeUndoTapRequested, this, &MainWindow::undoKaraokeTap);
+    connect(m_timeline, &TimelinePanel::karaokeClearTapsRequested, this, &MainWindow::clearKaraokeTaps);
+    connect(m_timeline, &TimelinePanel::karaokeStripTagsRequested, this, &MainWindow::stripKaraokeFromSelected);
     connect(m_timeline, &TimelinePanel::karaokeFinalizeRequested, this, &MainWindow::finalizeKaraokeTap);
     connect(m_timeline, &TimelinePanel::layerVisibilityChanged, this, &MainWindow::scheduleLiveAssSync);
     connect(m_timeline, &TimelinePanel::deleteTrackRequested, this, &MainWindow::deleteTrackLayer);
@@ -578,6 +582,8 @@ void MainWindow::setupMenusAndToolbar() {
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { snapLineBoundaryToPlayhead(false); });
     subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { snapLineBoundaryToPlayhead(true); });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("Remove &Karaoke Tags (\\k/\\kf/\\ko)"), this, &MainWindow::stripKaraokeFromSelected);
 
     // 4. &Sequence (Premiere Pro Sequence menu equivalent)
     auto* sequenceMenu = menuBar()->addMenu(QStringLiteral("Se&quence"));
@@ -2411,6 +2417,98 @@ void MainWindow::applyKaraokeCustomSplit(const QString& delimitedText) {
         m_timeline->canvas()->setFocus(Qt::OtherFocusReason);
     }
     statusBar()->showMessage(QStringLiteral("Applied custom split (%1 syllables)").arg(customSyls.size()), 2500);
+}
+
+void MainWindow::changeKaraokeTagType(core::KaraokeTagType tagType) {
+    if (m_karaokeSession.isActive() && m_karaokeTargetRow >= 0) {
+        m_karaokeSession.setTagType(tagType);
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+        // Immediately rewrite active lyric's \k / \kf / \ko tags live!
+        const auto* cur = m_model->eventAt(m_karaokeTargetRow);
+        if (cur && (!core::parseKaraokeSyllables(cur->text).empty() || m_karaokeSession.tapCount() > 1)) {
+            syncKaraokeSessionToModel(QStringLiteral("Change Karaoke Animation Style"), m_karaokeSession.isComplete());
+        }
+        statusBar()->showMessage(
+            QStringLiteral("Karaoke animation updated to \\%1")
+                .arg(QString::fromUtf8(core::karaokeTagName(tagType).data(), static_cast<qsizetype>(core::karaokeTagName(tagType).size()))),
+            1800
+        );
+    }
+}
+
+void MainWindow::clearKaraokeTaps() {
+    if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0) {
+        return;
+    }
+    const auto* cur = m_model->eventAt(m_karaokeTargetRow);
+    m_karaokeSession.clearTaps();
+    m_timeline->updateKaraokeHud(m_karaokeSession);
+    if (cur) {
+        core::AssEvent updated = *cur;
+        updated.text = core::stripKaraokeTags(cur->text);
+        if (updated.text != cur->text) {
+            m_undoStack->push(new EditEventCommand(
+                m_model,
+                m_karaokeTargetRow,
+                *cur,
+                updated,
+                QStringLiteral("Clear Karaoke Taps")
+            ));
+        }
+    }
+    statusBar()->showMessage(QStringLiteral("Cleared all karaoke taps on current line — ready to re-tap"), 2000);
+}
+
+void MainWindow::stripKaraokeFromSelected() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool anyChanged = false;
+    for (const int r : rows) {
+        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) {
+            continue;
+        }
+        core::AssEvent updated = after.eventAt(static_cast<size_t>(r));
+        const std::string stripped = core::stripKaraokeTags(updated.text);
+        if (stripped != updated.text) {
+            updated.text = stripped;
+            after.setEvent(static_cast<size_t>(r), std::move(updated));
+            anyChanged = true;
+        }
+    }
+    if (!anyChanged) {
+        statusBar()->showMessage(QStringLiteral("Selected subtitle(s) have no karaoke tags to remove"), 2000);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Remove Karaoke Tags")
+    ));
+    if (m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeTargetRow >= 0) {
+        loadKaraokeRow(m_karaokeTargetRow, true);
+    }
+    statusBar()->showMessage(QStringLiteral("Removed karaoke tags from selected line(s)"), 2000);
+}
+
+void MainWindow::handleKaraokeChipClicked(int syllableIndex) {
+    if (!m_karaokeSession.isActive() || syllableIndex < 0) {
+        return;
+    }
+    const size_t idx = static_cast<size_t>(syllableIndex);
+    int64_t jumpMs = m_karaokeSession.effectiveStart().milliseconds();
+    if (idx < m_karaokeSession.tapTimes().size()) {
+        jumpMs = m_karaokeSession.tapTimes()[idx].milliseconds();
+    }
+    if (m_karaokeSession.rewindToSyllable(idx)) {
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeSessionToModel(QStringLiteral("Rewind Karaoke Syllable"), false);
+    }
+    setPlayheadMs(jumpMs);
 }
 
 void MainWindow::syncKaraokeSessionToModel(const QString& undoDescription, bool updateEndTime) {

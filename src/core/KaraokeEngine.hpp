@@ -36,6 +36,10 @@ struct KaraokeSyllable {
 // Parses existing \k/\kf/\K/\ko/\kt syllables from a raw ASS dialogue text string.
 [[nodiscard]] std::vector<KaraokeSyllable> parseKaraokeSyllables(std::string_view rawAssText);
 
+// Strips all \k/\kf/\K/\ko/\kt karaoke tags from raw ASS text while preserving
+// non-karaoke override tags (e.g. \pos, \an, \c, \fs) and original text verbatim.
+[[nodiscard]] std::string stripKaraokeTags(std::string_view rawAssText);
+
 // Builds an ASS karaoke text line, preserving non-karaoke leading override tags (e.g. \pos, \an, \c).
 [[nodiscard]] std::string buildKaraokeAssText(
     std::string_view originalRawAssText,
@@ -85,11 +89,18 @@ public:
     [[nodiscard]] KaraokeTagType tagType() const noexcept { return m_tagType; }
     void setTagType(KaraokeTagType tagType) noexcept { m_tagType = tagType; }
 
-    // Stamps next syllable beat at `playhead`. Returns false if session inactive, complete, or non-monotonic.
+    // Stamps next syllable beat at `playhead`.
+    // If playhead is earlier than previous taps, cleanly rewinds taps >= playhead instead of clamping to +10ms.
     bool tap(AssTime playhead);
 
     // Undoes the most recent beat tap (never removes the pre-anchored start in Anchor-Start mode).
     bool undoTap();
+
+    // Clears all tapped timestamps while keeping the active syllables (re-anchors syllable 0 if Anchor-Start is ON).
+    void clearTaps();
+
+    // Rewinds tap cursor to `syllableIndex` so the user can re-tap from that syllable onward.
+    bool rewindToSyllable(size_t syllableIndex);
 
     // Finalizes the remaining/last syllable at `endTime`.
     bool finalize(AssTime endTime);

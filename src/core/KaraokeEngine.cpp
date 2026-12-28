@@ -314,6 +314,29 @@ std::vector<KaraokeSyllable> parseKaraokeSyllables(std::string_view rawAssText) 
     return syllables;
 }
 
+std::string stripKaraokeTags(std::string_view rawAssText) {
+    const auto rt = AssRichText::parse(rawAssText);
+    std::string out;
+    for (const auto& seg : rt.segments()) {
+        if (!seg.isOverrideBlock) {
+            out += seg.text;
+            continue;
+        }
+        std::string kept;
+        for (const auto& tag : seg.tags) {
+            if (tag.isComment || !isKaraokeTag(tag.name)) {
+                kept += tag.serialize();
+            }
+        }
+        if (!kept.empty()) {
+            out.push_back('{');
+            out += kept;
+            out.push_back('}');
+        }
+    }
+    return out;
+}
+
 std::string buildKaraokeAssText(
     std::string_view originalRawAssText,
     const std::vector<KaraokeSyllable>& syllables
@@ -438,11 +461,30 @@ std::optional<AssTime> KaraokeTapSession::lastTapTime() const noexcept {
 }
 
 bool KaraokeTapSession::tap(AssTime playhead) {
-    if (!m_active || isComplete()) {
+    if (!m_active || m_syllables.empty()) {
         return false;
     }
+
+    // If user scrubbed backward earlier than previously recorded taps (or into an already-completed line),
+    // cleanly rewind all taps at or after `playhead` so re-tapping an earlier section works smoothly
+    // instead of jamming broken +10ms (\kf1) tags.
+    if (!m_tapTimes.empty() && playhead.milliseconds() < m_tapTimes.back().milliseconds()) {
+        while (!m_tapTimes.empty() && m_tapTimes.back().milliseconds() >= playhead.milliseconds()) {
+            m_tapTimes.pop_back();
+        }
+        if (m_tapTimes.empty()) {
+            m_lineStart = playhead;
+            m_tapTimes.push_back(playhead);
+            return true;
+        }
+    }
+
+    if (isComplete()) {
+        return false;
+    }
+
     if (!m_tapTimes.empty() && playhead.milliseconds() <= m_tapTimes.back().milliseconds()) {
-        // Clamp forward by 10ms minimum if double-tapped at identical frame
+        // Guard only against identical-frame double tap
         playhead = AssTime(m_tapTimes.back().milliseconds() + 10);
     }
     m_tapTimes.push_back(playhead);
@@ -455,6 +497,29 @@ bool KaraokeTapSession::undoTap() {
         return false;
     }
     m_tapTimes.pop_back();
+    return true;
+}
+
+void KaraokeTapSession::clearTaps() {
+    if (!m_active) {
+        return;
+    }
+    m_tapTimes.clear();
+    if (m_anchoredStart) {
+        m_tapTimes.push_back(m_lineStart);
+    }
+}
+
+bool KaraokeTapSession::rewindToSyllable(size_t syllableIndex) {
+    if (!m_active || m_syllables.empty()) {
+        return false;
+    }
+    const size_t minTaps = m_anchoredStart ? 1u : 0u;
+    const size_t targetTaps = std::max(minTaps, std::min(syllableIndex, m_syllables.size()));
+    if (m_tapTimes.size() <= targetTaps) {
+        return false;
+    }
+    m_tapTimes.resize(targetTaps);
     return true;
 }
 

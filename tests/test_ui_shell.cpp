@@ -620,6 +620,48 @@ private slots:
         QCOMPARE(win.timeline()->markers().size(), size_t{1});
         QCOMPARE(win.timeline()->markers()[0].timeMs, int64_t{5000});
     }
+
+    void testM7KaraokeWorkbenchLiveStyleSwitchClearStripAndBackwardTap() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:01.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:04.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\an2}Fukeba ao"));
+
+        win.setKaraokeTapMode(true);
+        QVERIFY(win.timeline()->karaokeStrip() != nullptr);
+        QCOMPARE(win.timeline()->karaokeStrip()->chipCount(), size_t{5});
+
+        // Tap syllables forward, then switch animation style live (\kf -> \ko)
+        win.setPlayheadMs(1400);
+        win.addMarkerOrTapKaraoke();
+        win.setPlayheadMs(1800);
+        win.addMarkerOrTapKaraoke();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\kf40}Fu")));
+
+        win.changeKaraokeTagType(KaraokeTagType::Ko);
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\ko40}Fu")));
+
+        // Tap backward (at 1250ms < 1400ms) -> cleanly rewinds instead of jamming \kf1
+        win.setPlayheadMs(1250);
+        win.addMarkerOrTapKaraoke();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\ko25}Fu")));
+
+        // Clear Taps strips karaoke timing and keeps session ready
+        win.clearKaraokeTaps();
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\an2}Fukeba ao"));
+
+        // Re-tap then Remove Karaoke strips tags cleanly
+        win.setPlayheadMs(1500);
+        win.addMarkerOrTapKaraoke();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\ko50}Fu")));
+        win.stripKaraokeFromSelected();
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\an2}Fukeba ao"));
+    }
 };
 
 QTEST_MAIN(TestUiShell)

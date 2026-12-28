@@ -95,6 +95,10 @@ public:
     void splitSelectedAtMarkers();
     void setKaraokeTapMode(bool enabled);
     void startKaraokeAutoSyllabify(bool forceAutoSplit = true);
+    void changeKaraokeTagType(core::KaraokeTagType tagType);
+    void clearKaraokeTaps();
+    void stripKaraokeFromSelected();
+    void handleKaraokeChipClicked(int syllableIndex);
     void applyKaraokeCustomSplit(const QString& delimitedText);
     void shiftKaraokeTiming(int deltaMs);
     void handleKaraokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);

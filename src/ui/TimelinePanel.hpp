@@ -319,6 +319,47 @@ private:
     int m_hoverKaraokeIdx{-1};
 };
 
+// Interactive visual syllable chip strip for Karaoke Mode:
+// Displays clickable cards for Timed (duration pill), Singing (Takari Amber),
+// Next Tap (Steel Blue), and Pending syllables — replacing raw text HUD.
+class KaraokeSyllableStripWidget : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit KaraokeSyllableStripWidget(QWidget* parent = nullptr);
+
+    void updateFromSession(const core::KaraokeTapSession& session);
+    void clearSession();
+    [[nodiscard]] size_t chipCount() const noexcept { return m_chips.size(); }
+
+signals:
+    void syllableClicked(int syllableIndex);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    struct ChipInfo {
+        QString text;
+        QString timingText;
+        bool isTimed{false};
+        bool isSinging{false};
+        bool isNextTarget{false};
+        QRect rect;
+    };
+
+    void recomputeLayout() const;
+
+    mutable std::vector<ChipInfo> m_chips;
+    mutable int m_scrollOffsetX{0};
+    int m_hoverChipIdx{-1};
+    bool m_isComplete{false};
+    bool m_hasSession{false};
+};
+
 class TimelinePanel : public QWidget {
     Q_OBJECT
 
@@ -355,11 +396,13 @@ public:
     [[nodiscard]] bool isKaraokeTapMode() const noexcept { return m_karaokeTapMode; }
     void updateKaraokeHud(const core::KaraokeTapSession& session);
     [[nodiscard]] core::KaraokeTagType selectedKaraokeTagType() const;
+    void setSelectedKaraokeTagType(core::KaraokeTagType type);
     [[nodiscard]] bool isKaraokeAnchorStartEnabled() const noexcept;
     void setKaraokeAnchorStartEnabled(bool enabled);
     [[nodiscard]] int karaokeLatencyOffsetMs() const noexcept;
     void setKaraokeLatencyOffsetMs(int offsetMs);
     [[nodiscard]] QLineEdit* karaokeSplitEdit() const noexcept { return m_karaokeSplitEdit; }
+    [[nodiscard]] KaraokeSyllableStripWidget* karaokeStrip() const noexcept { return m_karaokeStrip; }
     [[nodiscard]] QPushButton* followPlayheadButton() const noexcept { return m_followPlayheadBtn; }
 
     void zoomIn();
@@ -386,12 +429,16 @@ signals:
     void splitAtMarkersRequested();
     void selectionFollowsPlayheadToggled(bool enabled);
     void karaokeTapModeToggled(bool enabled);
+    void karaokeTagTypeChanged(aegicut::core::KaraokeTagType tagType);
     void karaokeAutoSyllabifyRequested();
     void karaokeUndoTapRequested();
+    void karaokeClearTapsRequested();
+    void karaokeStripTagsRequested();
     void karaokeFinalizeRequested();
     void karaokeAnchorStartToggled(bool enabled);
     void karaokeShiftTimingRequested(int deltaMs);
     void karaokeCustomSplitApplied(const QString& delimitedText);
+    void karaokeSyllableChipClicked(int syllableIndex);
     void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void layerVisibilityChanged();
     void deleteTrackRequested(int assLayer);
@@ -418,13 +465,14 @@ private:
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_karaokeModeBtn{nullptr};
 
-    // Overhauled Karaoke Mode Panel
+    // Overhauled Karaoke Mode Workbench
     QWidget* m_karaokeBar{nullptr};
     QComboBox* m_karaokeTagCombo{nullptr};
     QPushButton* m_karaokeAnchorBtn{nullptr};
     QSpinBox* m_karaokeOffsetSpin{nullptr};
     QLineEdit* m_karaokeSplitEdit{nullptr};
-    QLabel* m_karaokeHudLabel{nullptr};
+    KaraokeSyllableStripWidget* m_karaokeStrip{nullptr};
+    QLabel* m_karaokeStatusLabel{nullptr};
 
     std::vector<TimelineMarker> m_markers;
     bool m_karaokeTapMode{false};
