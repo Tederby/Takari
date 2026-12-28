@@ -7,6 +7,12 @@
 
 namespace aegicut::ui {
 
+enum class GridTagDisplayMode {
+    Clean = 0, // Hide all {...} override blocks (readable dialogue, karaoke looks clean)
+    Icon,      // Aegisub-style: replace {...} with compact ◆ glyph
+    Raw        // Full raw ASS markup
+};
+
 class SubtitleTableModel : public QAbstractTableModel {
     Q_OBJECT
 
@@ -27,6 +33,8 @@ public:
     explicit SubtitleTableModel(QObject* parent = nullptr);
 
     void setUndoStack(QUndoStack* undoStack) noexcept { m_undoStack = undoStack; }
+    void setTagDisplayMode(GridTagDisplayMode mode);
+    [[nodiscard]] GridTagDisplayMode tagDisplayMode() const noexcept { return m_tagDisplayMode; }
     void setDocument(core::AssDocument document);
     [[nodiscard]] const core::AssDocument& document() const noexcept { return m_document; }
 
@@ -50,6 +58,7 @@ signals:
 private:
     core::AssDocument m_document;
     QUndoStack* m_undoStack{nullptr};
+    GridTagDisplayMode m_tagDisplayMode{GridTagDisplayMode::Clean};
 };
 
 } // namespace aegicut::ui

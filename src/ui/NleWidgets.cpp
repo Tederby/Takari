@@ -5,16 +5,49 @@
 #include <QEvent>
 #include <QFocusEvent>
 #include <QFontMetrics>
+#include <QKeyEvent>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
 
 namespace aegicut::ui {
+
+namespace {
+
+class WheelScrollGuardFilter : public QObject {
+public:
+    explicit WheelScrollGuardFilter(QWidget* target)
+        : QObject(target), m_target(target) {}
+
+protected:
+    bool eventFilter(QObject* /*watched*/, QEvent* event) override {
+        if (event->type() == QEvent::Wheel && m_target && !m_target->hasFocus()) {
+            event->ignore();
+            return true;
+        }
+        return false;
+    }
+
+private:
+    QWidget* m_target{nullptr};
+};
+
+} // namespace
+
+void installWheelScrollGuard(QWidget* widget) {
+    if (!widget) {
+        return;
+    }
+    widget->setFocusPolicy(Qt::StrongFocus);
+    widget->installEventFilter(new WheelScrollGuardFilter(widget));
+}
 
 QString workspacePresetName(WorkspacePreset preset) {
     switch (preset) {
@@ -54,10 +87,10 @@ WorkspaceSwitcherBar::WorkspaceSwitcherBar(QWidget* parent)
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
     m_tabs = {{
-        {WorkspacePreset::Subtitling,  QStringLiteral("Subtitling"),  {}},
-        {WorkspacePreset::Typesetting, QStringLiteral("Typesetting"), {}},
-        {WorkspacePreset::Karaoke,     QStringLiteral("Karaoke"),     {}},
-        {WorkspacePreset::Review,      QStringLiteral("Review"),      {}}
+        {WorkspacePreset::Subtitling,  QStringLiteral("Subtitling"),      {}},
+        {WorkspacePreset::Typesetting, QStringLiteral("Typesetting"),     {}},
+        {WorkspacePreset::Karaoke,     QStringLiteral("Karaoke"),         {}},
+        {WorkspacePreset::Review,      QStringLiteral("Review & Export"), {}}
     }};
     recomputeRects();
 }
@@ -166,74 +199,151 @@ void WorkspaceSwitcherBar::leaveEvent(QEvent* /*event*/) {
 ScrubDoubleSpinBox::ScrubDoubleSpinBox(QWidget* parent)
     : QDoubleSpinBox(parent) {
     setButtonSymbols(QAbstractSpinBox::NoButtons);
+    setLocale(QLocale::c());
     setProperty("nleScrub", true);
+    setFocusPolicy(Qt::ClickFocus);
     if (QLineEdit* le = lineEdit()) {
+        le->setReadOnly(true);
+        le->setFocusPolicy(Qt::ClickFocus);
         le->installEventFilter(this);
         le->setCursor(Qt::SizeHorCursor);
     }
 }
 
+void ScrubDoubleSpinBox::enterTextEditMode() {
+    m_textEditMode = true;
+    if (QLineEdit* le = lineEdit()) {
+        le->setReadOnly(false);
+        le->setCursor(Qt::IBeamCursor);
+        le->setFocus(Qt::MouseFocusReason);
+        le->selectAll();
+    }
+}
+
+void ScrubDoubleSpinBox::exitTextEditMode() {
+    if (!m_textEditMode) {
+        return;
+    }
+    interpretText();
+    m_textEditMode = false;
+    if (QLineEdit* le = lineEdit()) {
+        le->deselect();
+        le->setReadOnly(true);
+        le->setCursor(Qt::SizeHorCursor);
+    }
+}
+
 void ScrubDoubleSpinBox::enterEvent(QEnterEvent* event) {
-    if (QLineEdit* le = lineEdit(); le && !hasFocus()) {
+    if (QLineEdit* le = lineEdit(); le && !m_textEditMode) {
         le->setCursor(Qt::SizeHorCursor);
     }
     QDoubleSpinBox::enterEvent(event);
 }
 
-void ScrubDoubleSpinBox::focusInEvent(QFocusEvent* event) {
-    if (QLineEdit* le = lineEdit()) {
-        le->setCursor(Qt::IBeamCursor);
-    }
-    QDoubleSpinBox::focusInEvent(event);
+void ScrubDoubleSpinBox::focusOutEvent(QFocusEvent* event) {
+    exitTextEditMode();
+    QDoubleSpinBox::focusOutEvent(event);
 }
 
-void ScrubDoubleSpinBox::focusOutEvent(QFocusEvent* event) {
-    if (QLineEdit* le = lineEdit()) {
-        le->setCursor(Qt::SizeHorCursor);
+void ScrubDoubleSpinBox::keyPressEvent(QKeyEvent* event) {
+    if (m_textEditMode && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        QDoubleSpinBox::keyPressEvent(event);
+        exitTextEditMode();
+        clearFocus();
+        return;
     }
-    QDoubleSpinBox::focusOutEvent(event);
+    if (m_textEditMode && event->key() == Qt::Key_Escape) {
+        exitTextEditMode();
+        clearFocus();
+        return;
+    }
+    QDoubleSpinBox::keyPressEvent(event);
+}
+
+void ScrubDoubleSpinBox::wheelEvent(QWheelEvent* event) {
+    if (!m_textEditMode) {
+        event->ignore();
+        return;
+    }
+    QDoubleSpinBox::wheelEvent(event);
+}
+
+void ScrubDoubleSpinBox::mousePressEvent(QMouseEvent* event) {
+    if (!m_textEditMode && event->button() == Qt::LeftButton) {
+        m_pressed = true;
+        m_scrubbing = false;
+        m_pressGlobalPos = event->globalPosition().toPoint();
+        m_startValue = value();
+        grabMouse(Qt::SizeHorCursor);
+        event->accept();
+        return;
+    }
+    QDoubleSpinBox::mousePressEvent(event);
+}
+
+void ScrubDoubleSpinBox::mouseMoveEvent(QMouseEvent* event) {
+    if (m_pressed && !m_textEditMode) {
+        const QPoint gp = event->globalPosition().toPoint();
+        const int dx = gp.x() - m_pressGlobalPos.x();
+        if (!m_scrubbing && std::abs(dx) >= 3) {
+            m_scrubbing = true;
+            if (!specialValueText().isEmpty()) {
+                setSpecialValueText(QString());
+            }
+        }
+        if (m_scrubbing) {
+            double scale = m_sensitivity;
+            if ((event->modifiers() & Qt::ShiftModifier) != 0) scale *= 0.1;
+            if ((event->modifiers() & Qt::ControlModifier) != 0) scale *= 5.0;
+            const double nextVal = std::clamp(m_startValue + static_cast<double>(dx) * scale, minimum(), maximum());
+            setValue(nextVal);
+        }
+        event->accept();
+        return;
+    }
+    QDoubleSpinBox::mouseMoveEvent(event);
+}
+
+void ScrubDoubleSpinBox::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_pressed && event->button() == Qt::LeftButton) {
+        const bool wasScrub = m_scrubbing;
+        m_pressed = false;
+        m_scrubbing = false;
+        releaseMouse();
+        if (!wasScrub) {
+            enterTextEditMode();
+        }
+        event->accept();
+        return;
+    }
+    QDoubleSpinBox::mouseReleaseEvent(event);
 }
 
 bool ScrubDoubleSpinBox::eventFilter(QObject* watched, QEvent* event) {
     if (watched == lineEdit()) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto* me = static_cast<QMouseEvent*>(event);
-            if (me->button() == Qt::LeftButton && !hasFocus()) {
-                m_pressed = true;
-                m_scrubbing = false;
-                m_pressGlobalPos = me->globalPosition().toPoint();
-                m_startValue = value();
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseMove && m_pressed) {
-            auto* me = static_cast<QMouseEvent*>(event);
-            const QPoint gp = me->globalPosition().toPoint();
-            const int dx = gp.x() - m_pressGlobalPos.x();
-            if (!m_scrubbing && std::abs(dx) >= 4) {
-                m_scrubbing = true;
-                if (!specialValueText().isEmpty()) {
-                    setSpecialValueText(QString());
-                }
-            }
-            if (m_scrubbing) {
-                double scale = m_sensitivity;
-                if ((me->modifiers() & Qt::ShiftModifier) != 0) scale *= 0.1;
-                if ((me->modifiers() & Qt::ControlModifier) != 0) scale *= 5.0;
-                const double nextVal = std::clamp(m_startValue + static_cast<double>(dx) * scale, minimum(), maximum());
-                setValue(nextVal);
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease && m_pressed) {
-            const bool wasScrub = m_scrubbing;
-            m_pressed = false;
-            m_scrubbing = false;
-            if (!wasScrub) {
-                setFocus(Qt::MouseFocusReason);
-                if (QLineEdit* le = lineEdit()) {
-                    le->selectAll();
-                }
-            }
+        if (event->type() == QEvent::Wheel && !m_textEditMode) {
+            event->ignore();
             return true;
+        }
+        if (!m_textEditMode) {
+            if (event->type() == QEvent::MouseButtonPress) {
+                auto* me = static_cast<QMouseEvent*>(event);
+                if (me->button() == Qt::LeftButton) {
+                    mousePressEvent(me);
+                    return true;
+                }
+            } else if (event->type() == QEvent::MouseMove && m_pressed) {
+                mouseMoveEvent(static_cast<QMouseEvent*>(event));
+                return true;
+            } else if (event->type() == QEvent::MouseButtonRelease && m_pressed) {
+                mouseReleaseEvent(static_cast<QMouseEvent*>(event));
+                return true;
+            } else if (event->type() == QEvent::MouseButtonDblClick) {
+                enterTextEditMode();
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            exitTextEditMode();
         }
     }
     return QDoubleSpinBox::eventFilter(watched, event);
@@ -244,78 +354,155 @@ bool ScrubDoubleSpinBox::eventFilter(QObject* watched, QEvent* event) {
 ScrubSpinBox::ScrubSpinBox(QWidget* parent)
     : QSpinBox(parent) {
     setButtonSymbols(QAbstractSpinBox::NoButtons);
+    setLocale(QLocale::c());
     setProperty("nleScrub", true);
+    setFocusPolicy(Qt::ClickFocus);
     if (QLineEdit* le = lineEdit()) {
+        le->setReadOnly(true);
+        le->setFocusPolicy(Qt::ClickFocus);
         le->installEventFilter(this);
         le->setCursor(Qt::SizeHorCursor);
     }
 }
 
+void ScrubSpinBox::enterTextEditMode() {
+    m_textEditMode = true;
+    if (QLineEdit* le = lineEdit()) {
+        le->setReadOnly(false);
+        le->setCursor(Qt::IBeamCursor);
+        le->setFocus(Qt::MouseFocusReason);
+        le->selectAll();
+    }
+}
+
+void ScrubSpinBox::exitTextEditMode() {
+    if (!m_textEditMode) {
+        return;
+    }
+    interpretText();
+    m_textEditMode = false;
+    if (QLineEdit* le = lineEdit()) {
+        le->deselect();
+        le->setReadOnly(true);
+        le->setCursor(Qt::SizeHorCursor);
+    }
+}
+
 void ScrubSpinBox::enterEvent(QEnterEvent* event) {
-    if (QLineEdit* le = lineEdit(); le && !hasFocus()) {
+    if (QLineEdit* le = lineEdit(); le && !m_textEditMode) {
         le->setCursor(Qt::SizeHorCursor);
     }
     QSpinBox::enterEvent(event);
 }
 
-void ScrubSpinBox::focusInEvent(QFocusEvent* event) {
-    if (QLineEdit* le = lineEdit()) {
-        le->setCursor(Qt::IBeamCursor);
-    }
-    QSpinBox::focusInEvent(event);
+void ScrubSpinBox::focusOutEvent(QFocusEvent* event) {
+    exitTextEditMode();
+    QSpinBox::focusOutEvent(event);
 }
 
-void ScrubSpinBox::focusOutEvent(QFocusEvent* event) {
-    if (QLineEdit* le = lineEdit()) {
-        le->setCursor(Qt::SizeHorCursor);
+void ScrubSpinBox::keyPressEvent(QKeyEvent* event) {
+    if (m_textEditMode && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        QSpinBox::keyPressEvent(event);
+        exitTextEditMode();
+        clearFocus();
+        return;
     }
-    QSpinBox::focusOutEvent(event);
+    if (m_textEditMode && event->key() == Qt::Key_Escape) {
+        exitTextEditMode();
+        clearFocus();
+        return;
+    }
+    QSpinBox::keyPressEvent(event);
+}
+
+void ScrubSpinBox::wheelEvent(QWheelEvent* event) {
+    if (!m_textEditMode) {
+        event->ignore();
+        return;
+    }
+    QSpinBox::wheelEvent(event);
+}
+
+void ScrubSpinBox::mousePressEvent(QMouseEvent* event) {
+    if (!m_textEditMode && event->button() == Qt::LeftButton) {
+        m_pressed = true;
+        m_scrubbing = false;
+        m_pressGlobalPos = event->globalPosition().toPoint();
+        m_startValue = value();
+        grabMouse(Qt::SizeHorCursor);
+        event->accept();
+        return;
+    }
+    QSpinBox::mousePressEvent(event);
+}
+
+void ScrubSpinBox::mouseMoveEvent(QMouseEvent* event) {
+    if (m_pressed && !m_textEditMode) {
+        const QPoint gp = event->globalPosition().toPoint();
+        const int dx = gp.x() - m_pressGlobalPos.x();
+        if (!m_scrubbing && std::abs(dx) >= 3) {
+            m_scrubbing = true;
+            if (!specialValueText().isEmpty()) {
+                setSpecialValueText(QString());
+            }
+        }
+        if (m_scrubbing) {
+            double scale = m_sensitivity;
+            if ((event->modifiers() & Qt::ShiftModifier) != 0) scale *= 0.25;
+            if ((event->modifiers() & Qt::ControlModifier) != 0) scale *= 5.0;
+            const int nextVal = std::clamp(
+                m_startValue + static_cast<int>(std::lround(static_cast<double>(dx) * scale)),
+                minimum(),
+                maximum()
+            );
+            setValue(nextVal);
+        }
+        event->accept();
+        return;
+    }
+    QSpinBox::mouseMoveEvent(event);
+}
+
+void ScrubSpinBox::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_pressed && event->button() == Qt::LeftButton) {
+        const bool wasScrub = m_scrubbing;
+        m_pressed = false;
+        m_scrubbing = false;
+        releaseMouse();
+        if (!wasScrub) {
+            enterTextEditMode();
+        }
+        event->accept();
+        return;
+    }
+    QSpinBox::mouseReleaseEvent(event);
 }
 
 bool ScrubSpinBox::eventFilter(QObject* watched, QEvent* event) {
     if (watched == lineEdit()) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto* me = static_cast<QMouseEvent*>(event);
-            if (me->button() == Qt::LeftButton && !hasFocus()) {
-                m_pressed = true;
-                m_scrubbing = false;
-                m_pressGlobalPos = me->globalPosition().toPoint();
-                m_startValue = value();
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseMove && m_pressed) {
-            auto* me = static_cast<QMouseEvent*>(event);
-            const QPoint gp = me->globalPosition().toPoint();
-            const int dx = gp.x() - m_pressGlobalPos.x();
-            if (!m_scrubbing && std::abs(dx) >= 4) {
-                m_scrubbing = true;
-                if (!specialValueText().isEmpty()) {
-                    setSpecialValueText(QString());
-                }
-            }
-            if (m_scrubbing) {
-                double scale = m_sensitivity;
-                if ((me->modifiers() & Qt::ShiftModifier) != 0) scale *= 0.25;
-                if ((me->modifiers() & Qt::ControlModifier) != 0) scale *= 5.0;
-                const int nextVal = std::clamp(
-                    m_startValue + static_cast<int>(std::lround(static_cast<double>(dx) * scale)),
-                    minimum(),
-                    maximum()
-                );
-                setValue(nextVal);
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease && m_pressed) {
-            const bool wasScrub = m_scrubbing;
-            m_pressed = false;
-            m_scrubbing = false;
-            if (!wasScrub) {
-                setFocus(Qt::MouseFocusReason);
-                if (QLineEdit* le = lineEdit()) {
-                    le->selectAll();
-                }
-            }
+        if (event->type() == QEvent::Wheel && !m_textEditMode) {
+            event->ignore();
             return true;
+        }
+        if (!m_textEditMode) {
+            if (event->type() == QEvent::MouseButtonPress) {
+                auto* me = static_cast<QMouseEvent*>(event);
+                if (me->button() == Qt::LeftButton) {
+                    mousePressEvent(me);
+                    return true;
+                }
+            } else if (event->type() == QEvent::MouseMove && m_pressed) {
+                mouseMoveEvent(static_cast<QMouseEvent*>(event));
+                return true;
+            } else if (event->type() == QEvent::MouseButtonRelease && m_pressed) {
+                mouseReleaseEvent(static_cast<QMouseEvent*>(event));
+                return true;
+            } else if (event->type() == QEvent::MouseButtonDblClick) {
+                enterTextEditMode();
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            exitTextEditMode();
         }
     }
     return QSpinBox::eventFilter(watched, event);

@@ -147,10 +147,17 @@ QDockWidget[panelFocused="true"] {
     border: 1px solid #3b8eea;
 }
 
+QTabWidget::pane {
+    border: 1px solid #262933;
+    background-color: #17181d;
+    top: -1px;
+}
+
 QTabBar::tab {
     background-color: #14151a;
     color: #858a98;
     padding: 4px 12px;
+    min-width: 72px;
     border: 1px solid #22252d;
     border-bottom: none;
     font-size: 11px;
@@ -477,9 +484,9 @@ QPushButton:hover {
 }
 
 QPushButton:pressed, QPushButton:checked {
-    background-color: #3b8eea;
+    background-color: #1f334d;
     border-color: #3b8eea;
-    color: #ffffff;
+    color: #e9f3ff;
 }
 
 QPushButton:disabled {
@@ -538,14 +545,34 @@ QPushButton[alignCell="true"] {
     font-size: 10px;
 }
 
-/* Tables & Subtitle Grid */
-QTableView {
+/* Tables, Lists & Subtitle Grid (Explicit item:selected prevents OS orange accent bleed) */
+QTableView, QListWidget {
     background-color: #14151a;
     alternate-background-color: #181a20;
     gridline-color: #21242d;
     border: none;
-    selection-background-color: #234b7e;
+    outline: 0px;
+    selection-background-color: #214575;
     selection-color: #ffffff;
+}
+
+QTableView::item, QListWidget::item {
+    padding: 2px 4px;
+    border: none;
+}
+
+QTableView::item:selected, QListWidget::item:selected {
+    background-color: #214575;
+    color: #f4f7fc;
+}
+
+QTableView::item:selected:!active, QListWidget::item:selected:!active {
+    background-color: #1c3454;
+    color: #d8e2f0;
+}
+
+QTableView::item:hover:!selected, QListWidget::item:hover:!selected {
+    background-color: #1e212a;
 }
 
 QHeaderView::section {

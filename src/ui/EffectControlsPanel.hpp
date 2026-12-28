@@ -53,6 +53,10 @@ public:
     void setActiveRow(int row);
     void setSelectedRows(const std::vector<int>& rows, int primaryRow);
     void refreshFromModel();
+    void refreshStyleOptions();
+
+signals:
+    void styleManagerRequested();
 
     // Accessors for headless Qt widget tests
     [[nodiscard]] QLabel* multiClipBanner() const noexcept { return m_multiClipBanner; }
@@ -86,8 +90,9 @@ public:
     [[nodiscard]] QPushButton* alignmentButton(int an) const noexcept;
 
 private:
-    void refreshStyleOptions();
     void applyAssignedStyleChange(const QString& styleName);
+    void saveCurrentLookAsStyle();
+    void applySelectedAnimationPreset();
     void applyFontFamilyChange(const QFont& font);
     void applyFontSizeChange();
     void applyBoldChange(bool checked);
@@ -123,6 +128,7 @@ private:
 
     QLabel* m_multiClipBanner{nullptr};
     QComboBox* m_styleCombo{nullptr};
+    QComboBox* m_animPresetCombo{nullptr};
 
     CollapsibleSection* m_typoSection{nullptr};
     CollapsibleSection* m_appearanceSection{nullptr};

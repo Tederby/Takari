@@ -677,4 +677,12 @@ void MpvVideoWidget::setPlaybackSpeed(double speed) {
     emit playbackSpeedChanged(m_speed);
 }
 
+void MpvVideoWidget::setVideoZoom(double log2Zoom) {
+    const double clamped = std::clamp(log2Zoom, -2.0, 3.0);
+    if (m_mpv) {
+        double val = clamped;
+        mpv_set_property_async(m_mpv, 0, "video-zoom", MPV_FORMAT_DOUBLE, &val);
+    }
+}
+
 } // namespace aegicut::media

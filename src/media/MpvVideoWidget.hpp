@@ -61,6 +61,7 @@ public:
     void seekToFrame(size_t frameIndex);
     void stepFrames(int frameDelta);
     void setPlaybackSpeed(double speed);
+    void setVideoZoom(double log2Zoom);
 
 signals:
     void mediaLoadedChanged(bool loaded, const QString& filePath);

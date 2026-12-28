@@ -80,6 +80,11 @@ add_library(aegicut_core STATIC
     src/core/AssDocument.cpp
     src/core/TimelineOps.cpp
     src/core/KaraokeEngine.cpp
+    src/core/KaraokeFxEngine.cpp
+    src/core/TimingProcessor.cpp
+    src/core/ResampleEngine.cpp
+    src/core/QcAnalyzer.cpp
+    src/core/SubtitleFormats.cpp
     src/core/FrameTimeIndex.cpp
 )
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -115,6 +120,11 @@ add_library(aegicut_ui STATIC
     src/ui/TimelinePanel.cpp
     src/ui/EffectControlsPanel.cpp
     src/ui/RawAssEditorPanel.cpp
+    src/ui/StyleManagerDialog.cpp
+    src/ui/TimingToolsDialog.cpp
+    src/ui/FindReplaceDialog.cpp
+    src/ui/ScriptPropertiesDialog.cpp
+    src/ui/ReviewExportPanels.cpp
     src/ui/MainWindow.cpp
     resources/resources.qrc
 )
@@ -186,6 +196,15 @@ if(AEGICUT_BUILD_TESTS)
             aegicut_warnings
     )
     gtest_discover_tests(test_karaoke_timeline)
+
+    add_executable(test_phase_b_core tests/test_phase_b_core.cpp)
+    target_link_libraries(test_phase_b_core
+        PRIVATE
+            aegicut_core
+            GTest::gtest_main
+            aegicut_warnings
+    )
+    gtest_discover_tests(test_phase_b_core)
 
     add_executable(test_ui_shell tests/test_ui_shell.cpp)
     target_link_libraries(test_ui_shell

@@ -1,6 +1,7 @@
 #include "ui/RawAssEditorPanel.hpp"
 
 #include "core/KaraokeEngine.hpp"
+#include "core/KaraokeFxEngine.hpp"
 #include "core/OverrideTag.hpp"
 #include "ui/UndoCommands.hpp"
 
@@ -180,7 +181,7 @@ RawAssEditorPanel::RawAssEditorPanel(
     topBar->addWidget(m_validationLabel);
     topBar->addWidget(m_cpsLabel);
 
-    // Row 2: Timing & Style/Actor metadata (clean breathable proportions)
+    // Row 2a: Timing strip (generous 98px monospace Start/End so 0:00:05.74 never clips!)
     auto* timingBar = new QHBoxLayout();
     timingBar->setSpacing(4);
 
@@ -193,7 +194,8 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_startEdit = new QLineEdit(this);
     m_startEdit->setPlaceholderText(QStringLiteral("0:00:00.00"));
-    m_startEdit->setFixedWidth(82);
+    m_startEdit->setFixedWidth(98);
+    m_startEdit->setAlignment(Qt::AlignCenter);
     m_startEdit->setProperty("mono", true);
 
     auto* arrowLbl = new QLabel(QStringLiteral("→"), this);
@@ -201,13 +203,28 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_endEdit = new QLineEdit(this);
     m_endEdit->setPlaceholderText(QStringLiteral("0:00:05.00"));
-    m_endEdit->setFixedWidth(82);
+    m_endEdit->setFixedWidth(98);
+    m_endEdit->setAlignment(Qt::AlignCenter);
     m_endEdit->setProperty("mono", true);
 
     m_durationLabel = new QLabel(QStringLiteral("0.00s"), this);
     m_durationLabel->setObjectName(QStringLiteral("subtleLabel"));
-    m_durationLabel->setFixedWidth(48);
+    m_durationLabel->setFixedWidth(52);
     m_durationLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+    timingBar->addWidget(m_layerSpin);
+    timingBar->addWidget(m_startEdit);
+    timingBar->addWidget(arrowLbl);
+    timingBar->addWidget(m_endEdit);
+    timingBar->addWidget(m_durationLabel);
+    timingBar->addStretch();
+
+    // Row 2b: Style + Edit Style + Actor metadata (plenty of breathing room, zero overlap)
+    auto* styleActorBar = new QHBoxLayout();
+    styleActorBar->setSpacing(4);
+
+    auto* styleLbl = new QLabel(QStringLiteral("Style"), this);
+    styleLbl->setObjectName(QStringLiteral("subtleLabel"));
 
     m_styleCombo = new QComboBox(this);
     m_styleCombo->setEditable(true);
@@ -217,18 +234,24 @@ RawAssEditorPanel::RawAssEditorPanel(
         m_styleCombo->lineEdit()->setPlaceholderText(QStringLiteral("Style"));
     }
 
-    m_actorEdit = new QLineEdit(this);
-    m_actorEdit->setPlaceholderText(QStringLiteral("Actor"));
-    m_actorEdit->setMinimumWidth(52);
+    auto* editStyleBtn = new QPushButton(QStringLiteral("Styles..."), this);
+    editStyleBtn->setProperty("compact", true);
+    editStyleBtn->setToolTip(QStringLiteral("Open Style Manager to edit fonts, colors, outline, and shadow globally"));
+    connect(editStyleBtn, &QPushButton::clicked, this, &RawAssEditorPanel::styleManagerRequested);
 
-    timingBar->addWidget(m_layerSpin);
-    timingBar->addWidget(m_startEdit);
-    timingBar->addWidget(arrowLbl);
-    timingBar->addWidget(m_endEdit);
-    timingBar->addWidget(m_durationLabel);
-    timingBar->addSpacing(4);
-    timingBar->addWidget(m_styleCombo, 1);
-    timingBar->addWidget(m_actorEdit, 1);
+    auto* actorLbl = new QLabel(QStringLiteral("Actor"), this);
+    actorLbl->setObjectName(QStringLiteral("subtleLabel"));
+
+    m_actorEdit = new QLineEdit(this);
+    m_actorEdit->setPlaceholderText(QStringLiteral("Speaker / Tag"));
+    m_actorEdit->setMinimumWidth(64);
+
+    styleActorBar->addWidget(styleLbl);
+    styleActorBar->addWidget(m_styleCombo, 1);
+    styleActorBar->addWidget(editStyleBtn);
+    styleActorBar->addSpacing(4);
+    styleActorBar->addWidget(actorLbl);
+    styleActorBar->addWidget(m_actorEdit, 1);
 
     // Optional Translation Reference bar (hidden by default; visible when Ref toggled or in Review workspace)
     m_refLabel = new QLabel(this);
@@ -238,9 +261,21 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_refLabel->setFixedHeight(32);
     m_refLabel->setVisible(false);
 
+    // Subtle fixed-height karaoke protection bar (shown only when viewing a \k-timed line in Clean Text mode)
+    m_karaokeGuardLabel = new QLabel(
+        QStringLiteral("Karaoke \\k timing active — switch to Karaoke tab or Raw ASS to edit syllables without losing timing."),
+        this
+    );
+    m_karaokeGuardLabel->setObjectName(QStringLiteral("translationRefBar"));
+    m_karaokeGuardLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_karaokeGuardLabel->setFixedHeight(22);
+    m_karaokeGuardLabel->setVisible(false);
+
     root->addLayout(topBar);
     root->addLayout(timingBar);
+    root->addLayout(styleActorBar);
     root->addWidget(m_refLabel);
+    root->addWidget(m_karaokeGuardLabel);
 
     // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
     m_editorStack = new QStackedWidget(this);
@@ -367,6 +402,12 @@ void RawAssEditorPanel::setEditorMode(SubtitleEditorMode mode) {
     if (m_editorStack) {
         m_editorStack->setCurrentIndex(mode == SubtitleEditorMode::CleanText ? 0 : 1);
     }
+    if (m_karaokeGuardLabel && m_model) {
+        const auto* ev = m_model->eventAt(m_activeRow);
+        m_karaokeGuardLabel->setVisible(
+            ev && mode == SubtitleEditorMode::CleanText && core::eventHasKaraokeTags(ev->text)
+        );
+    }
 }
 
 void RawAssEditorPanel::focusTextEditor(bool selectAll) {
@@ -432,7 +473,16 @@ void RawAssEditorPanel::refreshFromModel() {
         m_textEdit->setTextCursor(cursor);
     }
 
-    // Clean text view displays visible dialogue (converts \N to real line breaks for natural editing)
+    // Clean text view displays visible dialogue (converts \N to real line breaks for natural editing).
+    // Protect timed \k lines from accidental tag wiping in Clean Text mode!
+    const bool hasKaraoke = core::eventHasKaraokeTags(ev->text);
+    if (m_cleanTextEdit) {
+        m_cleanTextEdit->setReadOnly(hasKaraoke);
+    }
+    if (m_karaokeGuardLabel) {
+        m_karaokeGuardLabel->setVisible(hasKaraoke && m_mode == SubtitleEditorMode::CleanText);
+    }
+
     QString newClean = QString::fromStdString(ev->visibleText());
     newClean.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
     if (m_cleanTextEdit->toPlainText() != newClean) {
@@ -453,7 +503,7 @@ void RawAssEditorPanel::commitCleanTextChange() {
         return;
     }
     const auto* current = m_model->eventAt(m_activeRow);
-    if (!current) {
+    if (!current || core::eventHasKaraokeTags(current->text)) {
         return;
     }
 
@@ -492,7 +542,7 @@ void RawAssEditorPanel::commitTextChange() {
         return;
     }
     const auto* current = m_model->eventAt(m_activeRow);
-    if (!current) {
+    if (!current || core::eventHasKaraokeTags(current->text)) {
         return;
     }
 
@@ -552,7 +602,7 @@ void RawAssEditorPanel::commitMetadataChange() {
         return;
     }
     const auto* current = m_model->eventAt(m_activeRow);
-    if (!current) {
+    if (!current || core::eventHasKaraokeTags(current->text)) {
         return;
     }
 

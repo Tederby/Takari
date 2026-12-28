@@ -11,9 +11,48 @@
 
 namespace aegicut::ui {
 
+namespace {
+
+QString formatGridTextForDisplay(const core::AssEvent& ev, GridTagDisplayMode mode) {
+    if (mode == GridTagDisplayMode::Raw) {
+        return QString::fromStdString(ev.text);
+    }
+    if (mode == GridTagDisplayMode::Clean) {
+        return QString::fromStdString(ev.visibleText());
+    }
+    // Icon mode (Aegisub-style): collapse each {...} block into a single subtle ◆ marker (UTF-8 safe)
+    const std::string& raw = ev.text;
+    std::string utf8Out;
+    utf8Out.reserve(raw.size());
+    bool inBrace = false;
+    for (const char ch : raw) {
+        if (ch == '{' && !inBrace) {
+            inBrace = true;
+            utf8Out += "\xE2\x97\x86"; // UTF-8 ◆
+        } else if (ch == '}' && inBrace) {
+            inBrace = false;
+        } else if (!inBrace) {
+            utf8Out.push_back(ch);
+        }
+    }
+    return QString::fromUtf8(utf8Out.data(), static_cast<qsizetype>(utf8Out.size()));
+}
+
+} // namespace
+
 SubtitleTableModel::SubtitleTableModel(QObject* parent)
     : QAbstractTableModel(parent),
       m_document(core::AssDocument::createDefault()) {}
+
+void SubtitleTableModel::setTagDisplayMode(GridTagDisplayMode mode) {
+    if (m_tagDisplayMode == mode) {
+        return;
+    }
+    m_tagDisplayMode = mode;
+    if (rowCount() > 0) {
+        emit dataChanged(index(0, ColText), index(rowCount() - 1, ColText), {Qt::DisplayRole});
+    }
+}
 
 void SubtitleTableModel::setDocument(core::AssDocument document) {
     beginResetModel();
@@ -65,7 +104,9 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
             case ColCps:
                 return QString::number(ev.charactersPerSecond(), 'f', 1);
             case ColText:
-                return QString::fromStdString(ev.text);
+                return (role == Qt::EditRole)
+                           ? QString::fromStdString(ev.text)
+                           : formatGridTextForDisplay(ev, m_tagDisplayMode);
             default:
                 return {};
         }

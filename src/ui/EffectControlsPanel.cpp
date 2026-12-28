@@ -1,5 +1,6 @@
 #include "ui/EffectControlsPanel.hpp"
 
+#include "core/KaraokeFxEngine.hpp"
 #include "core/OverrideTag.hpp"
 #include "ui/UndoCommands.hpp"
 
@@ -8,6 +9,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QPainter>
 #include <QScrollArea>
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace aegicut::ui {
 
@@ -113,6 +116,15 @@ EffectControlsPanel::EffectControlsPanel(
     m_styleCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_styleCombo->setMinimumContentsLength(8);
     m_styleCombo->setToolTip(QStringLiteral("Assigned [V4+ Styles] definition for selected clip(s)"));
+    installWheelScrollGuard(m_styleCombo);
+
+    auto* editStyleBtn = new QPushButton(QStringLiteral("Edit..."), topArea);
+    editStyleBtn->setProperty("compact", true);
+    editStyleBtn->setToolTip(QStringLiteral("Open Style Manager"));
+
+    auto* saveStyleBtn = new QPushButton(QStringLiteral("+Style"), topArea);
+    saveStyleBtn->setProperty("compact", true);
+    saveStyleBtn->setToolTip(QStringLiteral("Save current clip appearance as a new reusable ASS Style"));
 
     auto* resetBtn = new QPushButton(QStringLiteral("Reset"), topArea);
     resetBtn->setProperty("compact", true);
@@ -120,9 +132,14 @@ EffectControlsPanel::EffectControlsPanel(
 
     styleRow->addWidget(styleLbl);
     styleRow->addWidget(m_styleCombo, 1);
+    styleRow->addWidget(editStyleBtn);
+    styleRow->addWidget(saveStyleBtn);
     styleRow->addWidget(resetBtn);
     topLayout->addLayout(styleRow);
     root->addWidget(topArea);
+
+    connect(editStyleBtn, &QPushButton::clicked, this, &EffectControlsPanel::styleManagerRequested);
+    connect(saveStyleBtn, &QPushButton::clicked, this, &EffectControlsPanel::saveCurrentLookAsStyle);
 
     // 1. Typography Section (Collapsible NLE disclosure)
     m_typoSection = new CollapsibleSection(QStringLiteral("Typography"), true, container);
@@ -138,6 +155,7 @@ EffectControlsPanel::EffectControlsPanel(
     m_fontCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_fontCombo->setMinimumContentsLength(10);
     m_fontCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    installWheelScrollGuard(m_fontCombo);
     typoForm->addRow(QStringLiteral("Font"), m_fontCombo);
 
     auto* sizeStyleRow = new QHBoxLayout();
@@ -218,6 +236,7 @@ EffectControlsPanel::EffectControlsPanel(
     m_opacitySlider = new QSlider(Qt::Horizontal, appBody);
     m_opacitySlider->setRange(0, 100);
     m_opacitySlider->setValue(100);
+    installWheelScrollGuard(m_opacitySlider);
     auto* opacityScrub = new ScrubSpinBox(appBody);
     opacityScrub->setScrubSensitivity(0.5);
     m_opacitySpin = opacityScrub;
@@ -375,14 +394,34 @@ EffectControlsPanel::EffectControlsPanel(
     m_transformSection->setContentWidget(transformBody);
     root->addWidget(m_transformSection);
 
-    // 4. 3D Tilt & Fade Section (Collapsed by default — shows Amber indicator dot when active)
-    m_motionFadeSection = new CollapsibleSection(QStringLiteral("Fade & 3D Tilt"), false, container);
+    // 4. Motion FX, Fade & 3D Tilt Section (Collapsed by default — shows Amber indicator dot when active)
+    m_motionFadeSection = new CollapsibleSection(QStringLiteral("Animation, Fade & 3D"), false, container);
     auto* mfBody = new QWidget(m_motionFadeSection);
     auto* mfForm = new QFormLayout(mfBody);
     mfForm->setContentsMargins(8, 6, 8, 8);
     mfForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     mfForm->setHorizontalSpacing(8);
     mfForm->setVerticalSpacing(5);
+
+    auto* animRow = new QHBoxLayout();
+    animRow->setSpacing(4);
+    m_animPresetCombo = new QComboBox(mfBody);
+    m_animPresetCombo->addItem(QStringLiteral("Smooth Fade"), static_cast<int>(core::SignAnimationPreset::SmoothFade));
+    m_animPresetCombo->addItem(QStringLiteral("Pop-In Bounce"), static_cast<int>(core::SignAnimationPreset::PopIn));
+    m_animPresetCombo->addItem(QStringLiteral("Slide Up + Fade"), static_cast<int>(core::SignAnimationPreset::SlideUpFade));
+    m_animPresetCombo->addItem(QStringLiteral("Blur Focus Reveal"), static_cast<int>(core::SignAnimationPreset::BlurReveal));
+    m_animPresetCombo->addItem(QStringLiteral("Glow Pulse"), static_cast<int>(core::SignAnimationPreset::GlowPulse));
+    m_animPresetCombo->addItem(QStringLiteral("Cinematic Zoom"), static_cast<int>(core::SignAnimationPreset::ZoomBreath));
+    installWheelScrollGuard(m_animPresetCombo);
+
+    auto* applyAnimBtn = new QPushButton(QStringLiteral("Apply"), mfBody);
+    applyAnimBtn->setProperty("compact", true);
+    applyAnimBtn->setToolTip(QStringLiteral("Generate real ASS \\t(...) / \\move / \\fad animation tags on selected clip(s)"));
+    connect(applyAnimBtn, &QPushButton::clicked, this, &EffectControlsPanel::applySelectedAnimationPreset);
+
+    animRow->addWidget(m_animPresetCombo, 1);
+    animRow->addWidget(applyAnimBtn);
+    mfForm->addRow(QStringLiteral("FX Preset"), animRow);
 
     auto* fadeRow = new QHBoxLayout();
     fadeRow->setSpacing(4);
@@ -952,6 +991,135 @@ void EffectControlsPanel::commitRichTextMutation(
         std::move(after),
         QStringLiteral("%1 (%2 clips)").arg(description).arg(targets.size())
     ));
+}
+
+void EffectControlsPanel::saveCurrentLookAsStyle() {
+    if (!m_model || !m_undoStack) {
+        return;
+    }
+    const auto* ev = m_model->eventAt(m_activeRow);
+    if (!ev) {
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this,
+        QStringLiteral("Save Look as Style"),
+        QStringLiteral("New ASS Style name:"),
+        QLineEdit::Normal,
+        QStringLiteral("CustomStyle"),
+        &ok
+    ).trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+
+    core::AssStyle newStyle;
+    if (const auto* base = after.findStyle(ev->style)) {
+        newStyle = *base;
+    }
+    newStyle.name = name.toStdString();
+    newStyle.fontName = m_fontCombo->currentText().trimmed().isEmpty()
+                            ? newStyle.fontName
+                            : m_fontCombo->currentText().trimmed().toStdString();
+    newStyle.fontSize = m_fontSize->value();
+    newStyle.bold = m_boldBtn->isChecked();
+    newStyle.italic = m_italicBtn->isChecked();
+    newStyle.underline = m_underlineBtn->isChecked();
+    newStyle.strikeOut = m_strikeBtn->isChecked();
+    newStyle.spacing = m_spacing->value();
+    newStyle.primaryColor = qColorToAssColor(m_primaryColorBtn->swatchColor());
+    newStyle.secondaryColor = qColorToAssColor(m_secondaryColorBtn->swatchColor());
+    newStyle.outlineColor = qColorToAssColor(m_outlineColorBtn->swatchColor());
+    newStyle.backColor = qColorToAssColor(m_shadowColorBtn->swatchColor());
+    newStyle.outline = m_border->value();
+    newStyle.shadow = m_shadow->value();
+    newStyle.scaleX = m_scaleX->value();
+    newStyle.scaleY = m_scaleY->value();
+    newStyle.angle = m_rotZ->value();
+    const int checkedAn = m_alignGroup->checkedId();
+    if (checkedAn >= 1 && checkedAn <= 9) {
+        newStyle.alignment = checkedAn;
+    }
+
+    const int existingIdx = after.findStyleIndex(newStyle.name);
+    if (existingIdx >= 0) {
+        after.setStyle(static_cast<size_t>(existingIdx), newStyle);
+    } else {
+        after.addStyle(newStyle);
+    }
+
+    // Assign the newly saved style to all selected clips
+    std::vector<int> targets = m_selectedRows;
+    if (targets.empty() && m_activeRow >= 0) {
+        targets.push_back(m_activeRow);
+    }
+    for (const int r : targets) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            core::AssEvent updated = after.eventAt(static_cast<size_t>(r));
+            updated.style = newStyle.name;
+            after.setEvent(static_cast<size_t>(r), std::move(updated));
+        }
+    }
+
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Save Style \"%1\"").arg(name)
+    ));
+}
+
+void EffectControlsPanel::applySelectedAnimationPreset() {
+    if (!m_model || !m_undoStack || !m_animPresetCombo) {
+        return;
+    }
+    const auto preset = static_cast<core::SignAnimationPreset>(m_animPresetCombo->currentData().toInt());
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) targets.push_back(r);
+    }
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
+        return;
+    }
+
+    int rx = 1920;
+    int ry = 1080;
+    if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+        const int v = std::atoi(sx->c_str());
+        if (v > 0) rx = v;
+    }
+    if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+        const int v = std::atoi(sy->c_str());
+        if (v > 0) ry = v;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool anyChanged = false;
+    for (const int r : targets) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            core::AssEvent ev = after.eventAt(static_cast<size_t>(r));
+            if (core::applySignAnimationPreset(ev, preset, rx, ry)) {
+                after.setEvent(static_cast<size_t>(r), std::move(ev));
+                anyChanged = true;
+            }
+        }
+    }
+    if (anyChanged) {
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model,
+            std::move(before),
+            std::move(after),
+            QStringLiteral("Apply Animation FX (%1)").arg(m_animPresetCombo->currentText())
+        ));
+    }
 }
 
 void EffectControlsPanel::applyFontFamilyChange(const QFont& font) {

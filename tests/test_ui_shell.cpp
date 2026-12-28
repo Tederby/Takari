@@ -759,14 +759,15 @@ private slots:
         win.setWorkspacePreset(WorkspacePreset::Karaoke, false);
         QCOMPARE(win.activeWorkspace(), WorkspacePreset::Karaoke);
         QVERIFY(win.timeline()->canvas()->audioLaneHeight() >= 100);
+        QVERIFY(win.karaokeWorkbench()->zoomedAudio() != nullptr);
 
         win.setWorkspacePreset(WorkspacePreset::Review, false);
         QCOMPARE(win.activeWorkspace(), WorkspacePreset::Review);
-        QVERIFY(win.rawAssEditor()->isTranslationReferenceVisible());
+        QVERIFY(win.qcPanel() != nullptr);
+        QVERIFY(win.exportPanel() != nullptr);
 
         win.setWorkspacePreset(WorkspacePreset::Typesetting, false);
         QCOMPARE(win.activeWorkspace(), WorkspacePreset::Typesetting);
-        QVERIFY(!win.rawAssEditor()->isTranslationReferenceVisible());
 
         win.setWorkspacePreset(WorkspacePreset::Subtitling, false);
         QCOMPARE(win.activeWorkspace(), WorkspacePreset::Subtitling);
@@ -795,6 +796,17 @@ private slots:
         QCOMPARE(QString::fromStdString(win.model()->eventAt(1)->text), QStringLiteral("Second part"));
         QCOMPARE(QString::fromStdString(win.model()->eventAt(2)->text), QStringLiteral("Later line"));
 
+        // Follow mode boundary-crossing guarantee: manual selection during playback within same clip is NOT yanked back
+        win.setSelectionFollowsPlayhead(true);
+        win.setPlayheadMs(1500); // inside row 0 [1..3s]
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 0);
+        win.selectRow(2); // user manually clicks row 2 while playhead is still inside row 0
+        win.setPlayheadMs(2200); // still inside row 0 -> Follow MUST NOT yank back to row 0!
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 2);
+        win.setPlayheadMs(3500); // playhead crosses into row 1 [3..5s] -> Follow advances cleanly!
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
+        win.setSelectionFollowsPlayhead(false);
+
         // Filter grid by text -> proxy shows 1 matching row, source row still resolves to row 2
         win.gridPanel()->searchEdit()->setText(QStringLiteral("Later"));
         QCOMPARE(win.gridPanel()->proxyModel()->rowCount(), 1);
@@ -813,10 +825,30 @@ private slots:
         win.undoStack()->undo();
         QCOMPARE(win.model()->rowCount(), 3);
 
-        // Style assignment via Effect Controls dropdown updates event style cleanly
+        // Style assignment updates event style cleanly
         win.selectRow(0);
         win.assignStyleToSelected(QStringLiteral("Signs"));
         QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->style), QStringLiteral("Signs"));
+
+        // Non-destructive Karaoke Fansub FX generation + Clean Text karaoke tag protection + Revert FX
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\kf30}Fu{\\kf30}ke{\\kf40}ba"));
+        QVERIFY(win.rawAssEditor()->cleanTextEdit()->isReadOnly());
+        // Grid Clean mode hides {\kf} clutter by default
+        QCOMPARE(
+            win.model()->data(win.model()->index(0, SubtitleTableModel::ColText), Qt::DisplayRole).toString(),
+            QStringLiteral("Fukeba")
+        );
+
+        KaraokeFxConfig fxCfg;
+        fxCfg.preset = KaraokeFxPreset::FansubPopBounce;
+        win.applyKaraokeFx(true, fxCfg);
+        QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Comment);
+        QVERIFY(win.model()->rowCount() > 3);
+
+        win.revertKaraokeFx();
+        QCOMPARE(win.model()->rowCount(), 3);
+        QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Dialogue);
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\kf30}Fu{\\kf30}ke{\\kf40}ba"));
     }
 };
 

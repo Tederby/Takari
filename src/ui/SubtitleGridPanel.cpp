@@ -149,6 +149,19 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     m_kindFilter->addItem(QStringLiteral("High CPS (>18)"), static_cast<int>(GridFilterKind::HighCps));
     m_kindFilter->setToolTip(QStringLiteral("Filter rows by line type or reading speed"));
 
+    auto* tagModeCombo = new QComboBox(filterBar);
+    tagModeCombo->setFixedHeight(22);
+    tagModeCombo->setFixedWidth(92);
+    tagModeCombo->addItem(QStringLiteral("Tags: Hide"), static_cast<int>(GridTagDisplayMode::Clean));
+    tagModeCombo->addItem(QStringLiteral("Tags: ◆"), static_cast<int>(GridTagDisplayMode::Icon));
+    tagModeCombo->addItem(QStringLiteral("Tags: Raw"), static_cast<int>(GridTagDisplayMode::Raw));
+    tagModeCombo->setToolTip(QStringLiteral("Control how {\\override} and {\\k} tags display in the Grid Text column (editing always preserves raw tags)"));
+    connect(tagModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, tagModeCombo](int idx) {
+        if (m_model && idx >= 0) {
+            m_model->setTagDisplayMode(static_cast<GridTagDisplayMode>(tagModeCombo->itemData(idx).toInt()));
+        }
+    });
+
     m_countLabel = new QLabel(QStringLiteral("0 lines"), filterBar);
     m_countLabel->setObjectName(QStringLiteral("subtleLabel"));
     m_countLabel->setFixedWidth(74);
@@ -157,6 +170,7 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     barLayout->addWidget(m_searchEdit, 1);
     barLayout->addWidget(m_styleFilter);
     barLayout->addWidget(m_kindFilter);
+    barLayout->addWidget(tagModeCombo);
     barLayout->addWidget(m_countLabel);
 
     m_proxy = new SubtitleFilterProxyModel(m_model, this);

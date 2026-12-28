@@ -71,6 +71,9 @@ public:
     void setTranslationReferenceVisible(bool visible);
     [[nodiscard]] bool isTranslationReferenceVisible() const noexcept { return m_showRef; }
 
+signals:
+    void styleManagerRequested();
+
     // Accessors for headless Qt widget tests
     [[nodiscard]] QPlainTextEdit* textEdit() const noexcept { return m_textEdit; }
     [[nodiscard]] QPlainTextEdit* cleanTextEdit() const noexcept { return m_cleanTextEdit; }
@@ -115,6 +118,7 @@ private:
     QComboBox* m_styleCombo{nullptr};
     QLineEdit* m_actorEdit{nullptr};
     QLabel* m_refLabel{nullptr};
+    QLabel* m_karaokeGuardLabel{nullptr};
     FixedBadgeLabel* m_cpsLabel{nullptr};
     FixedBadgeLabel* m_validationLabel{nullptr};
     QPlainTextEdit* m_cleanTextEdit{nullptr};

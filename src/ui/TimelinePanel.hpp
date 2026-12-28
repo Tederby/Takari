@@ -227,7 +227,8 @@ private:
         TrimRight,
         RollingEdit,
         DragKaraokeDivider,
-        ResizeAudioLane
+        ResizeAudioLane,
+        ScrollVertical
     };
 
     struct ClipHit {
@@ -246,6 +247,7 @@ private:
     [[nodiscard]] int64_t xToTime(int x) const noexcept;
     [[nodiscard]] int subtitleViewportHeight() const noexcept;
     [[nodiscard]] int maxVerticalScrollPx() const noexcept;
+    [[nodiscard]] QRect verticalScrollThumbRect() const noexcept;
     [[nodiscard]] int audioLaneTopY() const noexcept;
     [[nodiscard]] ClipHit hitTestClip(const QPoint& pos) const;
     [[nodiscard]] RollingHit hitTestRollingBoundary(const QPoint& pos) const;
@@ -276,6 +278,8 @@ private:
     int m_audioResizeOriginY{0};
     int m_audioResizeOriginH{58};
     int m_verticalScrollPx{0};
+    int m_vScrollDragOriginY{0};
+    int m_vScrollDragOriginPx{0};
 
     TimelineTool m_tool{TimelineTool::Select};
     bool m_snapEnabled{true};

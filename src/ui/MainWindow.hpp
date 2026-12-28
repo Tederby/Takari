@@ -2,16 +2,20 @@
 
 #include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
+#include "core/KaraokeFxEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/EffectControlsPanel.hpp"
+#include "ui/FindReplaceDialog.hpp"
 #include "ui/KaraokeWorkbenchPanel.hpp"
 #include "ui/KeymapRegistry.hpp"
 #include "ui/NleWidgets.hpp"
 #include "ui/ProgramMonitorPanel.hpp"
 #include "ui/RawAssEditorPanel.hpp"
+#include "ui/ReviewExportPanels.hpp"
 #include "ui/SubtitleGridPanel.hpp"
 #include "ui/SubtitleTableModel.hpp"
 #include "ui/TimelinePanel.hpp"
+#include "ui/TimingToolsDialog.hpp"
 
 #include <QAction>
 #include <QCloseEvent>
@@ -106,6 +110,21 @@ public:
     void deleteTrackLayer(int assLayer);
     void deleteMarkerAtPlayhead();
 
+    // Phase B Production Dialogs, Multi-Format I/O & Non-Destructive Karaoke FX
+    void openStyleManagerDialog();
+    void openTimingToolsDialog(TimingToolsDialog::ModeTab initialTab);
+    void openFindReplaceDialog();
+    void openScriptPropertiesDialog();
+    void runSafeQcCleanups();
+    void applyKaraokeFx(bool allKaraokeLines, const core::KaraokeFxConfig& config);
+    void revertKaraokeFx();
+    void importSrtFileDialog();
+    void importPlainTextDialog();
+    void exportSrtFileDialog();
+    void exportVttFileDialog();
+    void exportYttFileDialog();
+    void exportTxtFileDialog();
+
     // Workspace management
     void setWorkspacePreset(WorkspacePreset preset, bool restoreSavedState = true);
     [[nodiscard]] WorkspacePreset activeWorkspace() const noexcept { return m_workspace; }
@@ -154,6 +173,8 @@ public:
     [[nodiscard]] TimelinePanel* timeline() const noexcept { return m_timeline; }
     [[nodiscard]] SubtitleGridPanel* gridPanel() const noexcept { return m_gridPanel; }
     [[nodiscard]] KaraokeWorkbenchPanel* karaokeWorkbench() const noexcept { return m_karaokeWorkbench; }
+    [[nodiscard]] QcAuditorPanel* qcPanel() const noexcept { return m_qcPanel; }
+    [[nodiscard]] ExportHubPanel* exportPanel() const noexcept { return m_exportPanel; }
     [[nodiscard]] WorkspaceSwitcherBar* workspaceSwitcher() const noexcept { return m_workspaceBar; }
     [[nodiscard]] QTableView* subtitleGrid() const noexcept { return m_subtitleGrid; }
     [[nodiscard]] const QString& currentFilePath() const noexcept { return m_currentFilePath; }
@@ -177,6 +198,9 @@ private:
     void rebuildRecentFilesMenu();
     void openSubtitleFileDialog();
     void openMediaFileDialog();
+    void handleFindNext(const FindReplaceRequest& req);
+    void handleReplaceCurrent(const FindReplaceRequest& req);
+    void handleReplaceAll(const FindReplaceRequest& req);
     [[nodiscard]] int currentGridSourceRow() const;
     void updateWindowTitle();
     void updateActivePanelFocus(QWidget* newFocusWidget);
@@ -224,9 +248,15 @@ private:
     bool m_preMaxRawVisible{true};
     bool m_preMaxTimelineVisible{true};
     bool m_preMaxKaraokeVisible{false};
+    bool m_preMaxQcVisible{false};
+    bool m_preMaxExportVisible{false};
     int m_lastActiveRow{0};
+    int m_lastFollowMatchedRow{-2};
+    int m_lastVideoWidth{1920};
+    int m_lastVideoHeight{1080};
     WorkspacePreset m_workspace{WorkspacePreset::Subtitling};
     QStringList m_recentFiles;
+    std::vector<int64_t> m_keyframeTimesMs;
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};
@@ -243,6 +273,9 @@ private:
     TimelinePanel* m_timeline{nullptr};
     SubtitleGridPanel* m_gridPanel{nullptr};
     KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};
+    QcAuditorPanel* m_qcPanel{nullptr};
+    ExportHubPanel* m_exportPanel{nullptr};
+    FindReplaceDialog* m_findReplaceDialog{nullptr};
     WorkspaceSwitcherBar* m_workspaceBar{nullptr};
     QTableView* m_subtitleGrid{nullptr};
 
@@ -256,11 +289,15 @@ private:
     QDockWidget* m_rawEditorDock{nullptr};
     QDockWidget* m_timelineDock{nullptr};
     QDockWidget* m_karaokeDock{nullptr};
+    QDockWidget* m_qcDock{nullptr};
+    QDockWidget* m_exportDock{nullptr};
     TakariDockTitleBar* m_effectTitleBar{nullptr};
     TakariDockTitleBar* m_gridTitleBar{nullptr};
     TakariDockTitleBar* m_rawEditorTitleBar{nullptr};
     TakariDockTitleBar* m_timelineTitleBar{nullptr};
     TakariDockTitleBar* m_karaokeTitleBar{nullptr};
+    TakariDockTitleBar* m_qcTitleBar{nullptr};
+    TakariDockTitleBar* m_exportTitleBar{nullptr};
 };
 
 } // namespace aegicut::ui

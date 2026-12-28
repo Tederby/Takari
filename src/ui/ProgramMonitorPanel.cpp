@@ -360,7 +360,17 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_audioTrackCombo->setVisible(false);
 
     auto* zoomCombo = new QComboBox(this);
-    zoomCombo->addItems({QStringLiteral("Fit"), QStringLiteral("50%"), QStringLiteral("100%"), QStringLiteral("200%")});
+    zoomCombo->addItem(QStringLiteral("Fit"), 0.0);
+    zoomCombo->addItem(QStringLiteral("50%"), -1.0);
+    zoomCombo->addItem(QStringLiteral("125%"), 0.322);
+    zoomCombo->addItem(QStringLiteral("150%"), 0.585);
+    zoomCombo->addItem(QStringLiteral("200%"), 1.0);
+    zoomCombo->setToolTip(QStringLiteral("Viewport video zoom level"));
+    connect(zoomCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, zoomCombo](int idx) {
+        if (m_videoWidget && idx >= 0) {
+            m_videoWidget->setVideoZoom(zoomCombo->itemData(idx).toDouble());
+        }
+    });
 
     transportBar->addWidget(m_timecodeEdit);
     transportBar->addStretch();

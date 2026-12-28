@@ -1,6 +1,11 @@
 #include "ui/MainWindow.hpp"
 
+#include "core/QcAnalyzer.hpp"
+#include "core/SubtitleFormats.hpp"
 #include "core/TimelineOps.hpp"
+#include "core/TimingProcessor.hpp"
+#include "ui/ScriptPropertiesDialog.hpp"
+#include "ui/StyleManagerDialog.hpp"
 #include "ui/UndoCommands.hpp"
 
 #include <QAbstractSpinBox>
@@ -26,6 +31,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -230,6 +236,7 @@ MainWindow::MainWindow(QWidget* parent)
                 const int fontCount = data ? static_cast<int>(data->embeddedFonts.size()) : 0;
 
                 if (data) {
+                    m_keyframeTimesMs = data->keyframeTimesMs;
                     core::FrameTimeIndex frameIdx(data->frameTimesMs, data->keyframeTimesMs);
                     const bool isVfr = frameIdx.isVfr();
                     m_programMonitor->setFrameTimeIndex(std::move(frameIdx));
@@ -247,6 +254,9 @@ MainWindow::MainWindow(QWidget* parent)
                     if (data->durationMs > 0) {
                         m_programMonitor->setTimelineDurationMs(data->durationMs);
                     }
+                    if (m_karaokeWorkbench) {
+                        m_karaokeWorkbench->setAudioAnalysis(data);
+                    }
                     m_timeline->setAudioAnalysis(std::move(data));
 
                     QString msg = QStringLiteral("Media ready: %1 frames (%2), %3 keyframes")
@@ -260,6 +270,10 @@ MainWindow::MainWindow(QWidget* parent)
                     }
                     statusBar()->showMessage(msg, 5000);
                 } else {
+                    m_keyframeTimesMs.clear();
+                    if (m_karaokeWorkbench) {
+                        m_karaokeWorkbench->setAudioAnalysis(nullptr);
+                    }
                     m_timeline->setAudioAnalysis(nullptr);
                 }
             });
@@ -356,14 +370,31 @@ void MainWindow::setupDockWorkspace() {
     m_rawEditorDock->setWidget(m_rawAssEditor);
     m_rawEditorDock->setMinimumWidth(280);
 
-    // Dedicated Karaoke Workbench Dock (decoupled from Timeline tracks)
+    // Dedicated Karaoke Studio Dock (auto-zoomed audio + Fansub FX generator)
     m_karaokeWorkbench = new KaraokeWorkbenchPanel(this);
-    m_karaokeDock = new QDockWidget(QStringLiteral("Karaoke Workbench"), this);
+    m_karaokeDock = new QDockWidget(QStringLiteral("Karaoke Studio"), this);
     m_karaokeDock->setObjectName(QStringLiteral("KaraokeWorkbenchDock"));
-    m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Karaoke Workbench"), m_karaokeDock);
+    m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Karaoke Studio"), m_karaokeDock);
     m_karaokeDock->setTitleBarWidget(m_karaokeTitleBar);
     m_karaokeDock->setWidget(m_karaokeWorkbench);
-    m_karaokeDock->setMinimumWidth(300);
+    m_karaokeDock->setMinimumWidth(340);
+
+    // Review & Export Workspace Docks (QC Auditor + Multi-Format Export Hub)
+    m_qcPanel = new QcAuditorPanel(m_model, this);
+    m_qcDock = new QDockWidget(QStringLiteral("QC Auditor"), this);
+    m_qcDock->setObjectName(QStringLiteral("QcAuditorDock"));
+    m_qcTitleBar = new TakariDockTitleBar(QStringLiteral("QC Auditor"), m_qcDock);
+    m_qcDock->setTitleBarWidget(m_qcTitleBar);
+    m_qcDock->setWidget(m_qcPanel);
+    m_qcDock->setMinimumWidth(290);
+
+    m_exportPanel = new ExportHubPanel(m_model, this);
+    m_exportDock = new QDockWidget(QStringLiteral("Export & Deliver"), this);
+    m_exportDock->setObjectName(QStringLiteral("ExportHubDock"));
+    m_exportTitleBar = new TakariDockTitleBar(QStringLiteral("Export & Deliver"), m_exportDock);
+    m_exportDock->setTitleBarWidget(m_exportTitleBar);
+    m_exportDock->setWidget(m_exportPanel);
+    m_exportDock->setMinimumWidth(270);
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
@@ -373,6 +404,63 @@ void MainWindow::setupDockWorkspace() {
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
     m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
     m_timelineDock->setWidget(m_timeline);
+
+    // Style Manager hooks from Properties & Subtitle Editor
+    connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
+    connect(m_rawAssEditor, &RawAssEditorPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
+
+    // Karaoke Studio zoomed audio & Fansub FX hooks
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::seekRequested, this, &MainWindow::setPlayheadMs);
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::boundaryDragged, this, &MainWindow::handleKaraokeBoundaryDragged);
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToCurrentLineRequested, this,
+            [this](const core::KaraokeFxConfig& cfg) { applyKaraokeFx(false, cfg); });
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToAllLinesRequested, this,
+            [this](const core::KaraokeFxConfig& cfg) { applyKaraokeFx(true, cfg); });
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::revertFxRequested, this, &MainWindow::revertKaraokeFx);
+
+    // Review & Export QC / Deliver hooks
+    connect(m_qcPanel, &QcAuditorPanel::issueSelected, this, [this](int row, int64_t ts) {
+        selectRow(row);
+        setPlayheadMs(ts);
+        if (m_timeline) m_timeline->ensureTimeVisible(ts);
+    });
+    connect(m_qcPanel, &QcAuditorPanel::safeCleanupRequested, this, &MainWindow::runSafeQcCleanups);
+    connect(m_qcPanel, &QcAuditorPanel::timingPostProcessRequested, this, [this]() {
+        openTimingToolsDialog(TimingToolsDialog::ModeTab::PostProcessor);
+    });
+    connect(m_qcPanel, &QcAuditorPanel::shiftTimesRequested, this, [this]() {
+        openTimingToolsDialog(TimingToolsDialog::ModeTab::ShiftTimes);
+    });
+
+    connect(m_exportPanel, &ExportHubPanel::saveAssRequested, this, [this]() {
+        if (m_currentFilePath.isEmpty()) {
+            const QString path = QFileDialog::getSaveFileName(
+                this, QStringLiteral("Save Subtitle Script"), QStringLiteral("untitled.ass"),
+                QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+            );
+            if (!path.isEmpty()) saveFile(path);
+        } else {
+            saveFile(m_currentFilePath);
+        }
+    });
+    connect(m_exportPanel, &ExportHubPanel::exportSrtRequested, this, &MainWindow::exportSrtFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::exportVttRequested, this, &MainWindow::exportVttFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::exportYttRequested, this, &MainWindow::exportYttFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::exportTxtRequested, this, &MainWindow::exportTxtFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::importSrtRequested, this, &MainWindow::importSrtFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::importTxtRequested, this, &MainWindow::importPlainTextDialog);
+    connect(m_exportPanel, &ExportHubPanel::scriptPropertiesRequested, this, &MainWindow::openScriptPropertiesDialog);
+    connect(m_exportPanel, &ExportHubPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
+
+    if (m_programMonitor && m_programMonitor->videoWidget()) {
+        connect(m_programMonitor->videoWidget(), &media::MpvVideoWidget::videoResolutionChanged, this,
+                [this](int w, int h) {
+                    if (w > 0 && h > 0) {
+                        m_lastVideoWidth = w;
+                        m_lastVideoHeight = h;
+                    }
+                });
+    }
 
     connect(m_gridPanel, &SubtitleGridPanel::activeSourceRowChanged, this, [this](int sourceRow) {
         if (!m_syncingSelection) {
@@ -403,6 +491,9 @@ void MainWindow::setupDockWorkspace() {
     connect(m_programMonitor, &ProgramMonitorPanel::positionChanged, this, [this](int64_t ms) {
         m_playheadMs = ms;
         m_timeline->setPlayheadMs(ms);
+        if (m_karaokeWorkbench) {
+            m_karaokeWorkbench->setPlayheadMs(ms);
+        }
         if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs && ms >= m_loopOutMs && !m_programMonitor->isPaused()) {
             m_programMonitor->seekMs(m_loopInMs);
             return;
@@ -512,6 +603,12 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
     if (m_workspace != preset) {
         saveWorkspaceState();
     }
+    // Disarm intrusive Karaoke Tap Mode when leaving Karaoke workspace so shortcuts never leak
+    if (m_workspace == WorkspacePreset::Karaoke && preset != WorkspacePreset::Karaoke &&
+        m_timeline && m_timeline->isKaraokeTapMode()) {
+        setKaraokeTapMode(false);
+    }
+
     m_workspace = preset;
     if (m_workspaceBar) {
         m_workspaceBar->setActiveWorkspace(preset);
@@ -522,18 +619,25 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
         applyWorkspaceLayout(preset);
     }
 
-    // Apply workspace-specific ergonomic defaults (audio lane height & translation ref)
+    // Apply workspace-specific ergonomic defaults
     if (m_timeline && m_timeline->canvas()) {
         if (preset == WorkspacePreset::Karaoke) {
-            m_timeline->canvas()->setAudioLaneHeight(104);
+            m_timeline->canvas()->setAudioLaneHeight(100);
         } else if (preset == WorkspacePreset::Typesetting) {
             m_timeline->canvas()->setAudioLaneHeight(50);
         } else {
             m_timeline->canvas()->setAudioLaneHeight(58);
         }
     }
-    if (m_rawAssEditor) {
-        m_rawAssEditor->setTranslationReferenceVisible(preset == WorkspacePreset::Review);
+    if (preset == WorkspacePreset::Karaoke) {
+        const int cur = currentGridSourceRow();
+        if (cur >= 0) {
+            loadKaraokeRow(cur, false);
+        }
+    }
+    if (preset == WorkspacePreset::Review) {
+        if (m_qcPanel) m_qcPanel->refreshAudit();
+        if (m_exportPanel) m_exportPanel->refreshSummary();
     }
     statusBar()->showMessage(QStringLiteral("Workspace: %1").arg(workspacePresetName(preset)), 2000);
 }
@@ -545,12 +649,16 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
     removeDockWidget(m_rawEditorDock);
     removeDockWidget(m_timelineDock);
     removeDockWidget(m_karaokeDock);
+    removeDockWidget(m_qcDock);
+    removeDockWidget(m_exportDock);
 
     m_effectDock->setFloating(false);
     m_gridDock->setFloating(false);
     m_rawEditorDock->setFloating(false);
     m_timelineDock->setFloating(false);
     m_karaokeDock->setFloating(false);
+    m_qcDock->setFloating(false);
+    m_exportDock->setFloating(false);
 
     switch (preset) {
         case WorkspacePreset::Subtitling: {
@@ -562,6 +670,8 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
             splitDockWidget(m_gridDock, m_timelineDock, Qt::Vertical);
 
             m_effectDock->show();
@@ -569,19 +679,23 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_gridDock->show();
             m_timelineDock->show();
             m_karaokeDock->hide();
+            m_qcDock->hide();
+            m_exportDock->hide();
 
-            resizeDocks({m_effectDock, m_rawEditorDock}, {268, 390}, Qt::Horizontal);
+            resizeDocks({m_effectDock, m_rawEditorDock}, {272, 410}, Qt::Horizontal);
             resizeDocks({m_gridDock, m_timelineDock}, {190, 220}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Typesetting: {
             // Visual Typesetting workspace:
-            // Maximize Program Monitor; right side has Properties + Editor; slim tabbed bottom
+            // Large Program Monitor; right side has Properties + Editor; slim tabbed bottom
             addDockWidget(Qt::RightDockWidgetArea, m_effectDock);
             addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
             splitDockWidget(m_effectDock, m_rawEditorDock, Qt::Vertical);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
@@ -590,55 +704,67 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_timelineDock->show();
             m_gridDock->show();
             m_karaokeDock->hide();
+            m_qcDock->hide();
+            m_exportDock->hide();
             m_timelineDock->raise();
 
-            resizeDocks({m_effectDock}, {320}, Qt::Horizontal);
-            resizeDocks({m_effectDock, m_rawEditorDock}, {360, 180}, Qt::Vertical);
-            resizeDocks({m_timelineDock}, {205}, Qt::Vertical);
+            resizeDocks({m_effectDock}, {330}, Qt::Horizontal);
+            resizeDocks({m_effectDock, m_rawEditorDock}, {380, 180}, Qt::Vertical);
+            resizeDocks({m_timelineDock}, {195}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Karaoke: {
-            // MV / OP-ED Karaoke workspace:
-            // Right side: dedicated Karaoke Workbench + Subtitle Editor; Bottom: tall Audio Timeline
+            // Rebuilt Karaoke Studio workspace:
+            // Right side: Spacious 2-tab Karaoke Studio (Auto-Zoomed Waveform + Fansub FX)
+            // Bottom: Full-width Timeline + tabbed Subtitle Grid
             addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
             addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
-            splitDockWidget(m_karaokeDock, m_rawEditorDock, Qt::Vertical);
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
+            tabifyDockWidget(m_karaokeDock, m_rawEditorDock);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
             m_effectDock->hide();
+            m_qcDock->hide();
+            m_exportDock->hide();
             m_karaokeDock->show();
             m_rawEditorDock->show();
             m_timelineDock->show();
             m_gridDock->show();
+            m_karaokeDock->raise();
             m_timelineDock->raise();
 
-            resizeDocks({m_karaokeDock}, {460}, Qt::Horizontal);
-            resizeDocks({m_karaokeDock, m_rawEditorDock}, {210, 175}, Qt::Vertical);
-            resizeDocks({m_timelineDock}, {285}, Qt::Vertical);
+            resizeDocks({m_karaokeDock}, {520}, Qt::Horizontal);
+            resizeDocks({m_timelineDock}, {245}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Review: {
-            // Translation & Full-Script Review workspace:
-            // Spacious Translation Editor on Right + Tall Full-Width Subtitle Grid at Bottom
-            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
-            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            // Purpose-built Final Finishing Workspace ("Review & Export"):
+            // Left: Live QC Issue Auditor + Timing Polish | Center: Clean Program Monitor | Right: Multi-Format Export Hub
+            // Bottom: Slim Full-Width Subtitle Grid to inspect/fix clicked QC issues immediately
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
             tabifyDockWidget(m_gridDock, m_timelineDock);
 
             m_effectDock->hide();
+            m_rawEditorDock->hide();
             m_karaokeDock->hide();
-            m_rawEditorDock->show();
+            m_qcDock->show();
+            m_exportDock->show();
             m_gridDock->show();
             m_timelineDock->show();
             m_gridDock->raise();
 
-            resizeDocks({m_rawEditorDock}, {450}, Qt::Horizontal);
-            resizeDocks({m_gridDock}, {340}, Qt::Vertical);
+            resizeDocks({m_qcDock, m_exportDock}, {340, 310}, Qt::Horizontal);
+            resizeDocks({m_gridDock}, {195}, Qt::Vertical);
             break;
         }
     }
@@ -824,6 +950,18 @@ void MainWindow::setupMenusAndToolbar() {
         }
     });
     fileMenu->addSeparator();
+    auto* importMenu = fileMenu->addMenu(QStringLiteral("&Import"));
+    importMenu->addAction(QStringLiteral("SubRip Subtitle (.srt)..."), this, &MainWindow::importSrtFileDialog);
+    importMenu->addAction(QStringLiteral("Plain Text Lyrics / Transcript (.txt)..."), this, &MainWindow::importPlainTextDialog);
+
+    auto* exportMenu = fileMenu->addMenu(QStringLiteral("&Export"));
+    exportMenu->addAction(QStringLiteral("YouTube Stylish (.ytt / .srv3)..."), this, &MainWindow::exportYttFileDialog);
+    exportMenu->addAction(QStringLiteral("SubRip (.srt)..."), this, &MainWindow::exportSrtFileDialog);
+    exportMenu->addAction(QStringLiteral("WebVTT (.vtt)..."), this, &MainWindow::exportVttFileDialog);
+    exportMenu->addAction(QStringLiteral("Plain Text Transcript (.txt)..."), this, &MainWindow::exportTxtFileDialog);
+
+    fileMenu->addAction(QStringLiteral("Script &Properties && Resample..."), this, &MainWindow::openScriptPropertiesDialog);
+    fileMenu->addSeparator();
     fileMenu->addAction(QStringLiteral("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
     // 2. &Edit (Premiere Pro Undo Ctrl+Z & Redo Ctrl+Shift+Z / Ctrl+Y)
@@ -849,6 +987,8 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::deselectAllLines);
     editMenu->addAction(QStringLiteral("&Filter Subtitle Grid..."), QKeySequence::Find,
                         this, &MainWindow::focusGridFilter);
+    editMenu->addAction(QStringLiteral("Find && &Replace..."), QKeySequence(Qt::CTRL | Qt::Key_H),
+                        this, &MainWindow::openFindReplaceDialog);
     editMenu->addSeparator();
 
     auto* insertAtPlayheadAct = editMenu->addAction(
@@ -919,6 +1059,14 @@ void MainWindow::setupMenusAndToolbar() {
                             this, [this]() { joinSelectedLines(QStringLiteral("\\N")); });
     subtitleMenu->addAction(QStringLiteral("&Sort Script by Start Time"), this, &MainWindow::sortScriptByStartTime);
     subtitleMenu->addAction(QStringLiteral("Copy &Plain Text"), this, &MainWindow::copySelectedPlainText);
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("&Style Manager..."), this, &MainWindow::openStyleManagerDialog);
+    subtitleMenu->addAction(QStringLiteral("S&hift Times..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this, [this]() {
+        openTimingToolsDialog(TimingToolsDialog::ModeTab::ShiftTimes);
+    });
+    subtitleMenu->addAction(QStringLiteral("Timing &Post-Processor..."), this, [this]() {
+        openTimingToolsDialog(TimingToolsDialog::ModeTab::PostProcessor);
+    });
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("Remove &Karaoke Tags (\\k/\\kf/\\ko)"), this, &MainWindow::stripKaraokeFromSelected);
 
@@ -1043,6 +1191,8 @@ void MainWindow::setupMenusAndToolbar() {
     windowMenu->addAction(m_gridDock->toggleViewAction());
     windowMenu->addAction(m_timelineDock->toggleViewAction());
     windowMenu->addAction(m_karaokeDock->toggleViewAction());
+    windowMenu->addAction(m_qcDock->toggleViewAction());
+    windowMenu->addAction(m_exportDock->toggleViewAction());
     windowMenu->addSeparator();
     windowMenu->addAction(QStringLiteral("&Maximize / Restore Panel Under Cursor\t`"), this, &MainWindow::toggleMaximizePanelUnderCursor);
     windowMenu->addAction(QStringLiteral("&Reset Current Workspace Layout"), this, &MainWindow::resetActiveWorkspaceLayout);
@@ -1827,6 +1977,8 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
         if (m_rawEditorDock) m_rawEditorDock->setVisible(m_preMaxRawVisible);
         if (m_timelineDock) m_timelineDock->setVisible(m_preMaxTimelineVisible);
         if (m_karaokeDock) m_karaokeDock->setVisible(m_preMaxKaraokeVisible);
+        if (m_qcDock) m_qcDock->setVisible(m_preMaxQcVisible);
+        if (m_exportDock) m_exportDock->setVisible(m_preMaxExportVisible);
         if (!m_preMaximizeState.isEmpty()) {
             restoreState(m_preMaximizeState);
         }
@@ -1865,12 +2017,16 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
     m_preMaxRawVisible = m_rawEditorDock && m_rawEditorDock->isVisible();
     m_preMaxTimelineVisible = m_timelineDock && m_timelineDock->isVisible();
     m_preMaxKaraokeVisible = m_karaokeDock && m_karaokeDock->isVisible();
+    m_preMaxQcVisible = m_qcDock && m_qcDock->isVisible();
+    m_preMaxExportVisible = m_exportDock && m_exportDock->isVisible();
 
     if (m_effectDock) m_effectDock->setVisible(target == m_effectDock);
     if (m_gridDock) m_gridDock->setVisible(target == m_gridDock);
     if (m_rawEditorDock) m_rawEditorDock->setVisible(target == m_rawEditorDock);
     if (m_timelineDock) m_timelineDock->setVisible(target == m_timelineDock);
     if (m_karaokeDock) m_karaokeDock->setVisible(target == m_karaokeDock);
+    if (m_qcDock) m_qcDock->setVisible(target == m_qcDock);
+    if (m_exportDock) m_exportDock->setVisible(target == m_exportDock);
     if (m_programMonitor) m_programMonitor->setVisible(target == m_programMonitor);
 
     m_panelMaximized = true;
@@ -2173,9 +2329,11 @@ void MainWindow::setSelectionFollowsPlayhead(bool enabled) {
         m_timeline->setSelectionFollowsPlayhead(enabled);
     }
     if (enabled) {
+        m_lastFollowMatchedRow = -2;
         syncSelectionToPlayhead();
         statusBar()->showMessage(QStringLiteral("Selection Follows Playhead: ON"), 2000);
     } else {
+        m_lastFollowMatchedRow = -2;
         statusBar()->showMessage(QStringLiteral("Selection Follows Playhead: OFF"), 2000);
     }
 }
@@ -2213,15 +2371,16 @@ void MainWindow::syncSelectionToPlayhead() {
         return;
     }
 
-    // Keep current selection if it still spans the playhead (avoids flickering on overlapping tracks)
-    const int cur = currentGridSourceRow();
-    if (const auto* ev = m_model->eventAt(cur)) {
-        if (ev->start.milliseconds() <= m_playheadMs && m_playheadMs < ev->end.milliseconds()) {
-            return;
-        }
-    }
-
     const int match = findSubtitleAtTimeMs(m_playheadMs);
+    // Boundary-crossing rule: only auto-select when the playhead genuinely enters a different clip
+    // or gap. If the user manually clicks another subtitle while playback stays inside the same clip,
+    // Follow NEVER fights or yanks selection back!
+    if (match == m_lastFollowMatchedRow) {
+        return;
+    }
+    m_lastFollowMatchedRow = match;
+
+    const int cur = currentGridSourceRow();
     if (match >= 0 && match != cur) {
         m_updatingFromPlayhead = true;
         selectRow(match);
@@ -2255,6 +2414,9 @@ void MainWindow::reconcileSelectionAfterModelChange() {
 void MainWindow::setPlayheadMs(int64_t ms) {
     m_playheadMs = std::max<int64_t>(0, ms);
     m_timeline->setPlayheadMs(m_playheadMs);
+    if (m_karaokeWorkbench) {
+        m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+    }
     m_programMonitor->seekMs(m_playheadMs);
     m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
     syncSelectionToPlayhead();
@@ -3213,7 +3375,8 @@ void MainWindow::onActiveRowChanged(int row) {
     }
     m_rawAssEditor->setActiveRow(row);
 
-    if (m_timeline && m_timeline->isKaraokeTapMode() && row >= 0 && row != m_karaokeTargetRow) {
+    if (((m_timeline && m_timeline->isKaraokeTapMode()) || m_workspace == WorkspacePreset::Karaoke) &&
+        row >= 0 && row != m_karaokeTargetRow) {
         loadKaraokeRow(row, false);
     }
 
@@ -3285,6 +3448,12 @@ void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
     if (m_karaokeTitleBar) {
         m_karaokeTitleBar->setFocused(containsWidget(m_karaokeDock, newFocusWidget));
     }
+    if (m_qcTitleBar) {
+        m_qcTitleBar->setFocused(containsWidget(m_qcDock, newFocusWidget));
+    }
+    if (m_exportTitleBar) {
+        m_exportTitleBar->setFocused(containsWidget(m_exportDock, newFocusWidget));
+    }
     if (m_programMonitor) {
         m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));
     }
@@ -3296,6 +3465,408 @@ void MainWindow::updateWindowTitle() {
                              : QFileInfo(m_currentFilePath).fileName();
     const QString dirtyMark = hasUnsavedChanges() ? QStringLiteral("*") : QString();
     setWindowTitle(QStringLiteral("%1%2 - Takari").arg(name, dirtyMark));
+}
+
+// ---------------- Phase B Dialogs, Multi-Format I/O & Non-Destructive Karaoke FX ----------------
+
+void MainWindow::openStyleManagerDialog() {
+    StyleManagerDialog dlg(m_model->document(), this);
+    if (dlg.exec() == QDialog::Accepted && dlg.hasChanges()) {
+        core::AssDocument before = m_model->document();
+        core::AssDocument after = dlg.resultDocument();
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model, std::move(before), std::move(after), QStringLiteral("Edit Script Styles")
+        ));
+        if (m_effectControls) m_effectControls->refreshStyleOptions();
+        if (m_gridPanel) m_gridPanel->refreshStyleOptions();
+        statusBar()->showMessage(QStringLiteral("Updated [V4+ Styles]"), 2500);
+    }
+}
+
+void MainWindow::openTimingToolsDialog(TimingToolsDialog::ModeTab initialTab) {
+    const auto sel = selectedRows();
+    TimingToolsDialog dlg(initialTab, sel.size(), m_keyframeTimesMs.size(), this);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::vector<size_t> selIndices;
+    selIndices.reserve(sel.size());
+    for (const int r : sel) {
+        if (r >= 0) selIndices.push_back(static_cast<size_t>(r));
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+
+    if (dlg.activeTab() == TimingToolsDialog::ModeTab::ShiftTimes) {
+        auto opt = dlg.shiftOptions();
+        opt.selectedRows = selIndices;
+        const core::FrameTimeIndex* fIdx = (m_programMonitor && m_programMonitor->videoWidget())
+                                               ? &m_programMonitor->videoWidget()->frameTimeIndex()
+                                               : nullptr;
+        const auto res = core::applyShiftTimes(after, opt, fIdx);
+        if (res.modifiedLines == 0) {
+            statusBar()->showMessage(QStringLiteral("Shift Times: no lines modified"), 2000);
+            return;
+        }
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model, std::move(before), std::move(after),
+            QStringLiteral("Shift Times (%1 lines)").arg(res.modifiedLines)
+        ));
+        statusBar()->showMessage(QStringLiteral("Shifted timing on %1 line(s)").arg(res.modifiedLines), 3000);
+    } else {
+        auto opt = dlg.postProcessOptions();
+        opt.selectedRows = selIndices;
+        const auto res = core::applyTimingPostProcess(after, opt, m_keyframeTimesMs);
+        if (res.modifiedLines == 0) {
+            statusBar()->showMessage(QStringLiteral("Timing Post-Processor: no adjustments needed"), 2500);
+            return;
+        }
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model, std::move(before), std::move(after),
+            QStringLiteral("Timing Post-Processor (%1 lines)").arg(res.modifiedLines)
+        ));
+        statusBar()->showMessage(
+            QStringLiteral("Timing Polish: %1 lines modified (%2 gaps closed, %3 KF snapped)")
+                .arg(res.modifiedLines)
+                .arg(res.gapsClosed)
+                .arg(res.keyframesSnapped),
+            4500
+        );
+    }
+}
+
+void MainWindow::openFindReplaceDialog() {
+    if (!m_findReplaceDialog) {
+        m_findReplaceDialog = new FindReplaceDialog(this);
+        connect(m_findReplaceDialog, &FindReplaceDialog::findNextRequested, this, &MainWindow::handleFindNext);
+        connect(m_findReplaceDialog, &FindReplaceDialog::replaceCurrentRequested, this, &MainWindow::handleReplaceCurrent);
+        connect(m_findReplaceDialog, &FindReplaceDialog::replaceAllRequested, this, &MainWindow::handleReplaceAll);
+    }
+    m_findReplaceDialog->show();
+    m_findReplaceDialog->raise();
+    m_findReplaceDialog->activateWindow();
+}
+
+void MainWindow::handleFindNext(const FindReplaceRequest& req) {
+    if (req.findText.isEmpty() || !m_model || m_model->rowCount() == 0) {
+        return;
+    }
+    const int n = m_model->rowCount();
+    const int startRow = (currentGridSourceRow() + 1) % n;
+    const auto cs = req.matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    QRegularExpression regex;
+    if (req.useRegex) {
+        regex = QRegularExpression(req.findText, req.matchCase ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
+        if (!regex.isValid()) {
+            if (m_findReplaceDialog) m_findReplaceDialog->setStatusMessage(QStringLiteral("Invalid regex pattern"));
+            return;
+        }
+    }
+
+    auto readField = [&](const core::AssEvent& ev) -> QString {
+        switch (req.field) {
+            case FindField::Actor:  return QString::fromStdString(ev.actor);
+            case FindField::Style:  return QString::fromStdString(ev.style);
+            case FindField::Effect: return QString::fromStdString(ev.effect);
+            case FindField::Text:
+            default:                return QString::fromStdString(ev.text);
+        }
+    };
+
+    for (int offset = 0; offset < n; ++offset) {
+        const int r = (startRow + offset) % n;
+        const auto* ev = m_model->eventAt(r);
+        if (!ev) continue;
+        const QString hay = readField(*ev);
+        const bool matched = req.useRegex ? regex.match(hay).hasMatch() : hay.contains(req.findText, cs);
+        if (matched) {
+            selectRow(r);
+            if (m_timeline) m_timeline->ensureTimeVisible(ev->start.milliseconds());
+            if (m_findReplaceDialog) {
+                m_findReplaceDialog->setStatusMessage(QStringLiteral("Matched on line #%1").arg(r + 1));
+            }
+            return;
+        }
+    }
+    if (m_findReplaceDialog) m_findReplaceDialog->setStatusMessage(QStringLiteral("No match found"));
+}
+
+void MainWindow::handleReplaceCurrent(const FindReplaceRequest& req) {
+    const int row = currentGridSourceRow();
+    const auto* cur = m_model ? m_model->eventAt(row) : nullptr;
+    if (!cur || req.findText.isEmpty()) {
+        return;
+    }
+    const auto cs = req.matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    auto applyToStr = [&](QString s) -> QString {
+        if (req.useRegex) {
+            QRegularExpression re(req.findText, req.matchCase ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
+            return re.isValid() ? s.replace(re, req.replaceText) : s;
+        }
+        return s.replace(req.findText, req.replaceText, cs);
+    };
+
+    core::AssEvent updated = *cur;
+    switch (req.field) {
+        case FindField::Actor:  updated.actor = applyToStr(QString::fromStdString(cur->actor)).toStdString(); break;
+        case FindField::Style:  updated.style = applyToStr(QString::fromStdString(cur->style)).toStdString(); break;
+        case FindField::Effect: updated.effect = applyToStr(QString::fromStdString(cur->effect)).toStdString(); break;
+        case FindField::Text:
+        default:                updated.text = applyToStr(QString::fromStdString(cur->text)).toStdString(); break;
+    }
+    if (updated.text != cur->text || updated.actor != cur->actor || updated.style != cur->style || updated.effect != cur->effect) {
+        m_undoStack->push(new EditEventCommand(m_model, row, *cur, updated, QStringLiteral("Replace")));
+    }
+    handleFindNext(req);
+}
+
+void MainWindow::handleReplaceAll(const FindReplaceRequest& req) {
+    if (req.findText.isEmpty() || !m_model || m_model->rowCount() == 0) {
+        return;
+    }
+    const auto cs = req.matchCase ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    QRegularExpression regex;
+    if (req.useRegex) {
+        regex = QRegularExpression(req.findText, req.matchCase ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
+        if (!regex.isValid()) {
+            if (m_findReplaceDialog) m_findReplaceDialog->setStatusMessage(QStringLiteral("Invalid regex pattern"));
+            return;
+        }
+    }
+
+    const auto selVec = selectedRows();
+    std::set<int> selSet(selVec.begin(), selVec.end());
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    size_t replacedRows = 0;
+
+    for (size_t i = 0; i < after.eventCount(); ++i) {
+        if (req.selectedOnly && !selSet.contains(static_cast<int>(i))) {
+            continue;
+        }
+        core::AssEvent ev = after.eventAt(i);
+        auto replaceIn = [&](std::string& field) -> bool {
+            QString s = QString::fromStdString(field);
+            QString next = req.useRegex ? QString(s).replace(regex, req.replaceText)
+                                        : QString(s).replace(req.findText, req.replaceText, cs);
+            if (next != s) {
+                field = next.toStdString();
+                return true;
+            }
+            return false;
+        };
+        bool hit = false;
+        switch (req.field) {
+            case FindField::Actor:  hit = replaceIn(ev.actor); break;
+            case FindField::Style:  hit = replaceIn(ev.style); break;
+            case FindField::Effect: hit = replaceIn(ev.effect); break;
+            case FindField::Text:
+            default:                hit = replaceIn(ev.text); break;
+        }
+        if (hit) {
+            after.setEvent(i, std::move(ev));
+            ++replacedRows;
+        }
+    }
+
+    if (replacedRows > 0) {
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model, std::move(before), std::move(after),
+            QStringLiteral("Replace All (%1 lines)").arg(replacedRows)
+        ));
+    }
+    if (m_findReplaceDialog) {
+        m_findReplaceDialog->setStatusMessage(QStringLiteral("Replaced in %1 line(s)").arg(replacedRows));
+    }
+}
+
+void MainWindow::openScriptPropertiesDialog() {
+    ScriptPropertiesDialog dlg(m_model->document(), m_lastVideoWidth, m_lastVideoHeight, this);
+    if (dlg.exec() == QDialog::Accepted && dlg.hasChanges()) {
+        core::AssDocument before = m_model->document();
+        core::AssDocument after = dlg.resultDocument();
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model, std::move(before), std::move(after), QStringLiteral("Script Properties / Resample")
+        ));
+        if (const auto rx = m_model->document().scriptInfo("PlayResX")) {
+            if (const auto ry = m_model->document().scriptInfo("PlayResY")) {
+                m_programMonitor->setResolution(std::atoi(rx->c_str()), std::atoi(ry->c_str()));
+            }
+        }
+        statusBar()->showMessage(QStringLiteral("Updated Script Properties & Resolution"), 3000);
+    }
+}
+
+void MainWindow::runSafeQcCleanups() {
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::applySafeQcCleanups(after, false);
+    if (!res.anyChanged()) {
+        statusBar()->showMessage(QStringLiteral("QC Auto-Clean: script already clean"), 2000);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after), QStringLiteral("QC Auto-Clean")
+    ));
+    if (m_qcPanel) m_qcPanel->refreshAudit();
+    if (m_exportPanel) m_exportPanel->refreshSummary();
+    statusBar()->showMessage(
+        QStringLiteral("QC Auto-Clean: trimmed %1 outer space(s), fixed %2 invalid duration(s)")
+            .arg(res.trimmedSpaces)
+            .arg(res.fixedDurations),
+        3500
+    );
+}
+
+void MainWindow::applyKaraokeFx(bool allKaraokeLines, const core::KaraokeFxConfig& config) {
+    std::vector<size_t> targets;
+    if (!allKaraokeLines) {
+        const auto sel = selectedRows();
+        for (const int r : sel) {
+            if (r >= 0) targets.push_back(static_cast<size_t>(r));
+        }
+        if (targets.empty()) {
+            statusBar()->showMessage(QStringLiteral("Select a timed karaoke (\\k/\\kf) line first"), 2500);
+            return;
+        }
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::generateKaraokeFx(after, targets, config);
+    if (!res.changed) {
+        statusBar()->showMessage(QStringLiteral("No timed \\k/\\kf karaoke lines found to apply FX"), 3000);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after),
+        QStringLiteral("Generate Karaoke Fansub FX (%1 lines)").arg(res.fxLinesGenerated)
+    ));
+    statusBar()->showMessage(
+        QStringLiteral("Generated %1 eye-candy FX layer line(s) from %2 karaoke line(s) (original \\k preserved as Comment)")
+            .arg(res.fxLinesGenerated)
+            .arg(res.sourceLinesProcessed),
+        4500
+    );
+}
+
+void MainWindow::revertKaraokeFx() {
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const size_t reverted = core::revertKaraokeFx(after);
+    if (reverted == 0) {
+        statusBar()->showMessage(QStringLiteral("No generated Takari karaoke FX lines to revert"), 2500);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after), QStringLiteral("Revert Karaoke FX")
+    ));
+    statusBar()->showMessage(QStringLiteral("Reverted generated karaoke FX and restored original timed \\k lines"), 3500);
+}
+
+void MainWindow::importSrtFileDialog() {
+    if (!maybeSaveBeforeDiscard()) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Import SubRip Subtitle (.srt)"), QString(),
+        QStringLiteral("SubRip Subtitles (*.srt);;All Files (*)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    const auto raw = core::readUtf8TextFile(path.toStdString(), &err);
+    if (!raw) {
+        QMessageBox::warning(this, QStringLiteral("Import Failed"), QString::fromStdString(err));
+        return;
+    }
+    m_model->setDocument(core::importFromSrt(*raw));
+    m_undoStack->clear();
+    m_currentFilePath.clear();
+    m_recoveredUnsaved = true;
+    selectRow(m_model->rowCount() > 0 ? 0 : -1);
+    updateWindowTitle();
+    scheduleLiveAssSync();
+    statusBar()->showMessage(QStringLiteral("Imported %1 lines from SRT").arg(m_model->rowCount()), 4000);
+}
+
+void MainWindow::importPlainTextDialog() {
+    if (!maybeSaveBeforeDiscard()) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Import Plain Text Lyrics / Script (.txt)"), QString(),
+        QStringLiteral("Text Files (*.txt);;All Files (*)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    const auto raw = core::readUtf8TextFile(path.toStdString(), &err);
+    if (!raw) {
+        QMessageBox::warning(this, QStringLiteral("Import Failed"), QString::fromStdString(err));
+        return;
+    }
+    m_model->setDocument(core::importFromPlainText(*raw, 3000, 0));
+    m_undoStack->clear();
+    m_currentFilePath.clear();
+    m_recoveredUnsaved = true;
+    selectRow(m_model->rowCount() > 0 ? 0 : -1);
+    updateWindowTitle();
+    scheduleLiveAssSync();
+    statusBar()->showMessage(QStringLiteral("Imported %1 lines from plain text").arg(m_model->rowCount()), 4000);
+}
+
+void MainWindow::exportSrtFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export SubRip (.srt)"), QStringLiteral("subtitles.srt"),
+        QStringLiteral("SubRip Subtitle (*.srt)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToSrt(m_model->document()), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported SRT: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
+}
+
+void MainWindow::exportVttFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export WebVTT (.vtt)"), QStringLiteral("subtitles.vtt"),
+        QStringLiteral("WebVTT Subtitle (*.vtt)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToVtt(m_model->document()), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported WebVTT: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
+}
+
+void MainWindow::exportYttFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export YouTube Stylish Subtitles (.ytt / .srv3)"), QStringLiteral("subtitles.ytt"),
+        QStringLiteral("YouTube TimedText (*.ytt *.srv3)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToYouTubeYtt(m_model->document()), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported YouTube YTT: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
+}
+
+void MainWindow::exportTxtFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export Plain Text Transcript (.txt)"), QStringLiteral("transcript.txt"),
+        QStringLiteral("Text File (*.txt)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToPlainText(m_model->document(), false), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported Transcript: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
 }
 
 } // namespace aegicut::ui

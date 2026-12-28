@@ -656,6 +656,21 @@ int TimelineCanvasWidget::maxVerticalScrollPx() const noexcept {
     return std::max(0, contentH - subtitleViewportHeight());
 }
 
+QRect TimelineCanvasWidget::verticalScrollThumbRect() const noexcept {
+    const int maxScroll = maxVerticalScrollPx();
+    if (maxScroll <= 0) {
+        return {};
+    }
+    const int trackTop = kRulerHeight + 2;
+    const int trackH = std::max(16, subtitleViewportHeight() - 4);
+    const int contentH = trackH + maxScroll;
+    const int thumbH = std::clamp((trackH * trackH) / std::max(1, contentH), 22, trackH);
+    const int travel = std::max(1, trackH - thumbH);
+    const double ratio = static_cast<double>(m_verticalScrollPx) / static_cast<double>(maxScroll);
+    const int thumbY = trackTop + static_cast<int>(std::lround(ratio * static_cast<double>(travel)));
+    return QRect(width() - 9, thumbY, 7, thumbH);
+}
+
 int TimelineCanvasWidget::audioLaneTopY() const noexcept {
     return kRulerHeight + subtitleViewportHeight() + kVideoLaneHeight;
 }
@@ -1323,6 +1338,13 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     }
     p.restore();
 
+    // Crisp vertical scrollbar on right edge of subtitle tracks whenever tracks overflow
+    const QRect vThumb = verticalScrollThumbRect();
+    if (!vThumb.isNull()) {
+        p.fillRect(width() - 10, kRulerHeight, 10, subViewportH, QColor(17, 18, 23, 180));
+        p.fillRect(vThumb, (m_dragMode == DragMode::ScrollVertical) ? QColor(96, 168, 245) : QColor(72, 78, 96));
+    }
+
     // Pinned V1 Video & Keyframes lane
     p.setPen(QColor(45, 49, 66));
     p.drawLine(0, videoLaneY, w, videoLaneY);
@@ -1377,29 +1399,8 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
-    // Draggable Karaoke Syllable Dividers overlaid on A1 audio track
-    for (size_t i = 0; i < m_karaokeTapMs.size(); ++i) {
-        const bool draggingThis = (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx == static_cast<int>(i));
-        const bool hoveredThis = (m_hoverKaraokeIdx == static_cast<int>(i));
-        const int64_t tMs = draggingThis ? m_dragKaraokePreviewMs : m_karaokeTapMs[i];
-        const int x = timeToX(tMs);
-        if (x <= kHeaderWidth || x >= w) {
-            continue;
-        }
-        const QColor divColor = (draggingThis || hoveredThis) ? QColor(255, 224, 120) : QColor(255, 178, 36);
-        p.setPen(QPen(divColor, (draggingThis || hoveredThis) ? 2 : 1));
-        p.drawLine(x, kRulerHeight, x, audioLaneY + m_audioLaneHeight);
-
-        // Top drag pill on A1 lane
-        p.setBrush(divColor);
-        p.setPen(Qt::NoPen);
-        p.drawRect(x - 3, audioLaneY, 7, 5);
-
-        if (i < m_karaokeSyllables.size()) {
-            p.setPen(QColor(255, 232, 164));
-            p.drawText(x + 4, audioLaneY + 15, QString::fromStdString(m_karaokeSyllables[i]));
-        }
-    }
+    // Note: Karaoke syllable dividers & zoomed labels are now rendered cleanly inside
+    // KaraokeStudioPanel's dedicated auto-zoomed waveform view (eliminates overlapping soup on full timeline).
 
     // Marquee Rubber-Band Selection Box
     if (m_dragMode == DragMode::MarqueeSelect) {
@@ -1460,6 +1461,16 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
 
     if (event->button() != Qt::LeftButton) {
         QWidget::mousePressEvent(event);
+        return;
+    }
+
+    // Vertical scrollbar drag on right edge of subtitle track area
+    const QRect vThumb = verticalScrollThumbRect();
+    if (!vThumb.isNull() && pos.x() >= width() - 12 && pos.y() > kRulerHeight && pos.y() < kRulerHeight + subtitleViewportHeight()) {
+        m_dragMode = DragMode::ScrollVertical;
+        m_vScrollDragOriginY = pos.y();
+        m_vScrollDragOriginPx = m_verticalScrollPx;
+        event->accept();
         return;
     }
 
@@ -1649,6 +1660,19 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
 void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     const QPoint pos = event->position().toPoint();
     m_hoverX = pos.x();
+
+    if (m_dragMode == DragMode::ScrollVertical) {
+        const int maxScroll = maxVerticalScrollPx();
+        const QRect vThumb = verticalScrollThumbRect();
+        const int travel = std::max(1, subtitleViewportHeight() - 4 - vThumb.height());
+        const int dy = pos.y() - m_vScrollDragOriginY;
+        const int nextPx = m_vScrollDragOriginPx +
+                           static_cast<int>(std::lround(static_cast<double>(dy) * static_cast<double>(maxScroll) / static_cast<double>(travel)));
+        m_verticalScrollPx = std::clamp(nextPx, 0, maxScroll);
+        update();
+        event->accept();
+        return;
+    }
 
     if (m_dragMode == DragMode::ResizeAudioLane) {
         const int dy = m_audioResizeOriginY - pos.y();
@@ -1867,7 +1891,8 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
-    if (m_dragMode == DragMode::ResizeAudioLane && event->button() == Qt::LeftButton) {
+    if ((m_dragMode == DragMode::ResizeAudioLane || m_dragMode == DragMode::ScrollVertical) &&
+        event->button() == Qt::LeftButton) {
         m_dragMode = DragMode::None;
         setTool(m_tool);
         event->accept();
@@ -2229,6 +2254,16 @@ void TimelineCanvasWidget::wheelEvent(QWheelEvent* event) {
         return;
     }
 
+    // Vertical track scrolling when wheeling over the left Track Header column (or with Shift+Alt)
+    if ((pos.x() <= kHeaderWidth || ((mods & (Qt::ShiftModifier | Qt::AltModifier)) == (Qt::ShiftModifier | Qt::AltModifier))) &&
+        maxVerticalScrollPx() > 0) {
+        const int delta = (deltaY != 0) ? deltaY : deltaX;
+        m_verticalScrollPx = std::clamp(m_verticalScrollPx + (delta > 0 ? -m_laneHeight : m_laneHeight), 0, maxVerticalScrollPx());
+        update();
+        event->accept();
+        return;
+    }
+
     // Horizontal scrolling: bare Wheel (Premiere Pro Windows default), Shift+Wheel (fast 3x), or touchpad horizontal wheel
     const int primaryDelta = (deltaX != 0 && deltaY == 0) ? deltaX : deltaY;
     const double speedMult = ((mods & Qt::ShiftModifier) != 0) ? 3.0 : 1.0;
@@ -2331,11 +2366,13 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(markerToolBtn);
     headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(m_audioModeBtn);
-    headerBar->addWidget(m_karaokeModeBtn);
     headerBar->addStretch();
     headerBar->addWidget(zoomOutBtn);
     headerBar->addWidget(zoomInBtn);
     headerBar->addWidget(zoomFitBtn);
+
+    // Keep m_karaokeModeBtn hidden (Karaoke Studio lives cleanly in the dedicated Karaoke workspace)
+    m_karaokeModeBtn->setVisible(false);
 
     // Body: Left Premiere Vertical Tools Palette + Right (Canvas + Zoom Scroll Bar)
     auto* bodyRow = new QHBoxLayout();

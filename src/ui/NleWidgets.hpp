@@ -58,8 +58,12 @@ private:
     mutable std::array<TabRect, 4> m_tabs;
 };
 
+// Installs a lightweight event filter that passes QWheelEvent through to parent QScrollArea
+// whenever `widget` does not explicitly have keyboard focus (fixes broken scroll inside inspectors).
+void installWheelScrollGuard(QWidget* widget);
+
 // Premiere Pro / After Effects-style horizontal drag-to-scrub double spinbox.
-// Drag horizontally to adjust smoothly (Shift = 0.1x precision, Ctrl = 5x coarse); click to type.
+// Drag horizontally to adjust smoothly (Shift = 0.1x precision, Ctrl = 5x coarse); click (<3px) to type.
 class ScrubDoubleSpinBox : public QDoubleSpinBox {
     Q_OBJECT
 
@@ -70,12 +74,20 @@ public:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
-    void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
+    void enterTextEditMode();
+    void exitTextEditMode();
+
     double m_sensitivity{0.25};
+    bool m_textEditMode{false};
     bool m_pressed{false};
     bool m_scrubbing{false};
     QPoint m_pressGlobalPos;
@@ -93,12 +105,20 @@ public:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
-    void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
+    void enterTextEditMode();
+    void exitTextEditMode();
+
     double m_sensitivity{1.0};
+    bool m_textEditMode{false};
     bool m_pressed{false};
     bool m_scrubbing{false};
     QPoint m_pressGlobalPos;
