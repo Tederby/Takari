@@ -3,6 +3,7 @@
 #include "core/KaraokeEngine.hpp"
 #include "core/TimelineOps.hpp"
 #include "media/AudioWaveformExtractor.hpp"
+#include "ui/KaraokeWorkbenchPanel.hpp"
 #include "ui/SubtitleTableModel.hpp"
 
 #include <QComboBox>
@@ -157,6 +158,8 @@ public:
 
     void setLaneHeight(int px);
     [[nodiscard]] int laneHeight() const noexcept { return m_laneHeight; }
+    void setAudioLaneHeight(int px);
+    [[nodiscard]] int audioLaneHeight() const noexcept { return m_audioLaneHeight; }
     [[nodiscard]] bool isDragging() const noexcept { return m_dragMode != DragMode::None; }
     [[nodiscard]] bool isDraggingClipsOrMarquee() const noexcept {
         return m_dragMode == DragMode::MoveClips ||
@@ -186,6 +189,7 @@ public:
 signals:
     void playheadScrubbed(int64_t ms);
     void rowSelected(int row);
+    void clipDoubleClicked(int row);
     void selectionChanged(const QVector<int>& rows, int primaryRow);
     void razorSplitRequested(int row, int64_t ms);
     void razorSplitAllRequested(int64_t ms);
@@ -222,7 +226,8 @@ private:
         TrimLeft,
         TrimRight,
         RollingEdit,
-        DragKaraokeDivider
+        DragKaraokeDivider,
+        ResizeAudioLane
     };
 
     struct ClipHit {
@@ -256,8 +261,7 @@ private:
 
     static constexpr int kHeaderWidth = 148;
     static constexpr int kRulerHeight = 28;
-    static constexpr int kVideoLaneHeight = 24;
-    static constexpr int kAudioLaneHeight = 58;
+    static constexpr int kVideoLaneHeight = 22;
     static constexpr int kEdgeGrabPx = 7;
 
     SubtitleTableModel* m_model{nullptr};
@@ -268,6 +272,9 @@ private:
     double m_pxPerSec{60.0};
     double m_viewStartSec{0.0};
     int m_laneHeight{28};
+    int m_audioLaneHeight{58};
+    int m_audioResizeOriginY{0};
+    int m_audioResizeOriginH{58};
     int m_verticalScrollPx{0};
 
     TimelineTool m_tool{TimelineTool::Select};
@@ -323,52 +330,14 @@ private:
     int m_hoverKaraokeIdx{-1};
 };
 
-// Interactive visual syllable chip strip for Karaoke Mode:
-// Displays clickable cards for Timed (duration pill), Singing (Takari Amber),
-// Next Tap (Steel Blue), and Pending syllables — replacing raw text HUD.
-class KaraokeSyllableStripWidget : public QWidget {
-    Q_OBJECT
-
-public:
-    explicit KaraokeSyllableStripWidget(QWidget* parent = nullptr);
-
-    void updateFromSession(const core::KaraokeTapSession& session);
-    void clearSession();
-    [[nodiscard]] size_t chipCount() const noexcept { return m_chips.size(); }
-
-signals:
-    void syllableClicked(int syllableIndex);
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-    void mousePressEvent(QMouseEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void leaveEvent(QEvent* event) override;
-
-private:
-    struct ChipInfo {
-        QString text;
-        QString timingText;
-        bool isTimed{false};
-        bool isSinging{false};
-        bool isNextTarget{false};
-        QRect rect;
-    };
-
-    void recomputeLayout() const;
-
-    mutable std::vector<ChipInfo> m_chips;
-    mutable int m_scrollOffsetX{0};
-    int m_hoverChipIdx{-1};
-    bool m_isComplete{false};
-    bool m_hasSession{false};
-};
-
 class TimelinePanel : public QWidget {
     Q_OBJECT
 
 public:
     TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
+
+    void setKaraokeWorkbench(KaraokeWorkbenchPanel* workbench);
+    [[nodiscard]] KaraokeWorkbenchPanel* karaokeWorkbench() const noexcept { return m_karaokeWorkbench; }
 
     void setSelectedRow(int row);
     void setSelectedRows(const std::set<int>& rows, int primaryRow);
@@ -405,8 +374,12 @@ public:
     void setKaraokeAnchorStartEnabled(bool enabled);
     [[nodiscard]] int karaokeLatencyOffsetMs() const noexcept;
     void setKaraokeLatencyOffsetMs(int offsetMs);
-    [[nodiscard]] QLineEdit* karaokeSplitEdit() const noexcept { return m_karaokeSplitEdit; }
-    [[nodiscard]] KaraokeSyllableStripWidget* karaokeStrip() const noexcept { return m_karaokeStrip; }
+    [[nodiscard]] QLineEdit* karaokeSplitEdit() const noexcept {
+        return m_karaokeWorkbench ? m_karaokeWorkbench->splitEdit() : nullptr;
+    }
+    [[nodiscard]] KaraokeSyllableStripWidget* karaokeStrip() const noexcept {
+        return m_karaokeWorkbench ? m_karaokeWorkbench->syllableStrip() : nullptr;
+    }
     [[nodiscard]] QPushButton* followPlayheadButton() const noexcept { return m_followPlayheadBtn; }
 
     void zoomIn();
@@ -423,6 +396,7 @@ public:
 signals:
     void playheadScrubbed(int64_t ms);
     void rowSelected(int row);
+    void clipDoubleClicked(int row);
     void selectionChanged(const QVector<int>& rows, int primaryRow);
     void razorSplitRequested(int row, int64_t ms);
     void razorSplitAllRequested(int64_t ms);
@@ -469,14 +443,8 @@ private:
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_karaokeModeBtn{nullptr};
 
-    // Overhauled Karaoke Mode Workbench
-    QWidget* m_karaokeBar{nullptr};
-    QComboBox* m_karaokeTagCombo{nullptr};
-    QPushButton* m_karaokeAnchorBtn{nullptr};
-    QSpinBox* m_karaokeOffsetSpin{nullptr};
-    QLineEdit* m_karaokeSplitEdit{nullptr};
-    KaraokeSyllableStripWidget* m_karaokeStrip{nullptr};
-    QLabel* m_karaokeStatusLabel{nullptr};
+    // External Dockable Karaoke Workbench (decoupled from Timeline layout)
+    KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};
 
     std::vector<TimelineMarker> m_markers;
     bool m_karaokeTapMode{false};

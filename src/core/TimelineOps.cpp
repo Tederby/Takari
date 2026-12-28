@@ -371,6 +371,110 @@ TimelineOpResult rippleDeleteEvents(
     return res;
 }
 
+TimelineOpResult joinEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows,
+    std::string_view separator
+) {
+    TimelineOpResult res;
+    if (rows.size() < 2 || doc.eventCount() < 2) {
+        return res;
+    }
+
+    std::set<size_t> uniqueRows;
+    for (const size_t r : rows) {
+        if (r < doc.eventCount()) {
+            uniqueRows.insert(r);
+        }
+    }
+    if (uniqueRows.size() < 2) {
+        return res;
+    }
+
+    const size_t anchorRow = *uniqueRows.begin();
+    AssEvent merged = doc.eventAt(anchorRow);
+    int64_t minStartMs = merged.start.milliseconds();
+    int64_t maxEndMs = merged.end.milliseconds();
+
+    std::string combinedText;
+    bool firstNonEmpty = true;
+    for (const size_t r : uniqueRows) {
+        const auto& ev = doc.eventAt(r);
+        minStartMs = std::min(minStartMs, ev.start.milliseconds());
+        maxEndMs = std::max(maxEndMs, ev.end.milliseconds());
+        if (!ev.text.empty()) {
+            if (!firstNonEmpty) {
+                combinedText.append(separator);
+            }
+            combinedText.append(ev.text);
+            firstNonEmpty = false;
+        }
+    }
+
+    merged.start = AssTime(minStartMs);
+    merged.end = AssTime(std::max(minStartMs, maxEndMs));
+    merged.text = std::move(combinedText);
+    doc.setEvent(anchorRow, std::move(merged));
+
+    // Remove the remaining joined rows back-to-front
+    for (auto it = uniqueRows.rbegin(); it != uniqueRows.rend(); ++it) {
+        if (*it != anchorRow) {
+            doc.removeEvent(*it);
+        }
+    }
+
+    res.changed = true;
+    res.activeRow = anchorRow;
+    res.affectedRows = {anchorRow};
+    return res;
+}
+
+TimelineOpResult sortEventsByStart(AssDocument& doc) {
+    TimelineOpResult res;
+    const size_t n = doc.eventCount();
+    if (n < 2) {
+        return res;
+    }
+
+    std::vector<size_t> order(n);
+    for (size_t i = 0; i < n; ++i) {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        const auto& ea = doc.eventAt(a);
+        const auto& eb = doc.eventAt(b);
+        if (ea.start != eb.start) {
+            return ea.start < eb.start;
+        }
+        return ea.end < eb.end;
+    });
+
+    bool alreadySorted = true;
+    for (size_t i = 0; i < n; ++i) {
+        if (order[i] != i) {
+            alreadySorted = false;
+            break;
+        }
+    }
+    if (alreadySorted) {
+        return res;
+    }
+
+    std::vector<AssEvent> sortedEvents;
+    sortedEvents.reserve(n);
+    for (const size_t idx : order) {
+        sortedEvents.push_back(doc.eventAt(idx));
+    }
+    for (size_t i = 0; i < n; ++i) {
+        doc.setEvent(i, std::move(sortedEvents[i]));
+        res.affectedRows.push_back(i);
+    }
+
+    res.changed = true;
+    res.activeRow = 0;
+    return res;
+}
+
 OverlapLaneLayout computeOverlapSubLanes(const AssDocument& doc) {
     OverlapLaneLayout layout;
     const size_t n = doc.eventCount();

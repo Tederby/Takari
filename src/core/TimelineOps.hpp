@@ -4,6 +4,7 @@
 #include "core/AssTime.hpp"
 
 #include <cstddef>
+#include <string_view>
 #include <vector>
 
 namespace aegicut::core {
@@ -90,6 +91,17 @@ struct TimelineOpResult {
     AssDocument& doc,
     const std::vector<size_t>& rows
 );
+
+// Joins 2+ selected events into a single event spanning [minStart..maxEnd], concatenating text with `separator`
+// (default "\\N" for multi-line dialogue, or " " for single-line merge). Preserves metadata from the first row.
+[[nodiscard]] TimelineOpResult joinEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows,
+    std::string_view separator = "\\N"
+);
+
+// Stably sorts all events in `doc` chronologically by Start time (then End time, preserving original order on ties).
+[[nodiscard]] TimelineOpResult sortEventsByStart(AssDocument& doc);
 
 // Greedy interval-partitioning sub-lane layout for overlapping clips on the same ASS Layer.
 struct OverlapLaneLayout {

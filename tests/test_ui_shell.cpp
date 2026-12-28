@@ -743,6 +743,81 @@ private slots:
         QCOMPARE(win.subtitleGrid()->geometry(), gridRectBefore);
         QCOMPARE(win.timeline()->geometry(), timelineRectBefore);
     }
+
+    void testPhaseAWorkspacesGridFilterJoinSortAndDetachedKaraoke() {
+        MainWindow win;
+        win.resize(1440, 900);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. Default workspace is Subtitling; switching presets updates switcher, audio lane & translation ref
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Subtitling);
+        QVERIFY(win.workspaceSwitcher() != nullptr);
+        QVERIFY(win.karaokeWorkbench() != nullptr);
+        QVERIFY(win.gridPanel() != nullptr);
+
+        win.setWorkspacePreset(WorkspacePreset::Karaoke, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Karaoke);
+        QVERIFY(win.timeline()->canvas()->audioLaneHeight() >= 100);
+
+        win.setWorkspacePreset(WorkspacePreset::Review, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Review);
+        QVERIFY(win.rawAssEditor()->isTranslationReferenceVisible());
+
+        win.setWorkspacePreset(WorkspacePreset::Typesetting, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Typesetting);
+        QVERIFY(!win.rawAssEditor()->isTranslationReferenceVisible());
+
+        win.setWorkspacePreset(WorkspacePreset::Subtitling, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Subtitling);
+
+        // 2. Populate out-of-order lines -> Sort -> Filter -> Join -> Undo
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:05.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:08.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Later line"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:01.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:03.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Opening line"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:03.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:05.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Second part"));
+
+        win.sortScriptByStartTime();
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("Opening line"));
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(1)->text), QStringLiteral("Second part"));
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(2)->text), QStringLiteral("Later line"));
+
+        // Filter grid by text -> proxy shows 1 matching row, source row still resolves to row 2
+        win.gridPanel()->searchEdit()->setText(QStringLiteral("Later"));
+        QCOMPARE(win.gridPanel()->proxyModel()->rowCount(), 1);
+        QCOMPARE(win.gridPanel()->proxyModel()->mapProxyToSourceRow(0), 2);
+        win.gridPanel()->clearFilters();
+        QCOMPARE(win.gridPanel()->proxyModel()->rowCount(), 3);
+
+        // Join rows 0 & 1 atomically and verify Undo restores both
+        win.selectRows({0, 1}, 0);
+        win.joinSelectedLines(QStringLiteral("\\N"));
+        QCOMPARE(win.model()->rowCount(), 2);
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("Opening line\\NSecond part"));
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1000});
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{5000});
+
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->rowCount(), 3);
+
+        // Style assignment via Effect Controls dropdown updates event style cleanly
+        win.selectRow(0);
+        win.assignStyleToSelected(QStringLiteral("Signs"));
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->style), QStringLiteral("Signs"));
+    }
 };
 
 QTEST_MAIN(TestUiShell)

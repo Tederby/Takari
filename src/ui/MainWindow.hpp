@@ -4,9 +4,12 @@
 #include "core/KaraokeEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/EffectControlsPanel.hpp"
+#include "ui/KaraokeWorkbenchPanel.hpp"
 #include "ui/KeymapRegistry.hpp"
+#include "ui/NleWidgets.hpp"
 #include "ui/ProgramMonitorPanel.hpp"
 #include "ui/RawAssEditorPanel.hpp"
+#include "ui/SubtitleGridPanel.hpp"
 #include "ui/SubtitleTableModel.hpp"
 #include "ui/TimelinePanel.hpp"
 
@@ -16,6 +19,8 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMainWindow>
+#include <QMenu>
+#include <QStringList>
 #include <QTableView>
 #include <QTimer>
 #include <QUndoStack>
@@ -88,6 +93,11 @@ public:
     void insertLineAfterSelected();
     void insertLineForLoopRange();
     void duplicateSelectedLines();
+    void joinSelectedLines(const QString& separator = QStringLiteral("\\N"));
+    void sortScriptByStartTime();
+    void assignStyleToSelected(const QString& styleName);
+    void copySelectedPlainText();
+    void focusGridFilter();
     void deleteSelectedLine();
     void rippleDeleteSelectedLines();
     void toggleSelectedComment();
@@ -95,6 +105,11 @@ public:
     void changeSelectedLayer(int deltaLayer);
     void deleteTrackLayer(int assLayer);
     void deleteMarkerAtPlayhead();
+
+    // Workspace management
+    void setWorkspacePreset(WorkspacePreset preset, bool restoreSavedState = true);
+    [[nodiscard]] WorkspacePreset activeWorkspace() const noexcept { return m_workspace; }
+    void resetActiveWorkspaceLayout();
 
     // Premiere <-> Aegisub UX bridge actions
     void toggleMaximizePanelUnderCursor();
@@ -137,6 +152,9 @@ public:
     [[nodiscard]] EffectControlsPanel* effectControls() const noexcept { return m_effectControls; }
     [[nodiscard]] RawAssEditorPanel* rawAssEditor() const noexcept { return m_rawAssEditor; }
     [[nodiscard]] TimelinePanel* timeline() const noexcept { return m_timeline; }
+    [[nodiscard]] SubtitleGridPanel* gridPanel() const noexcept { return m_gridPanel; }
+    [[nodiscard]] KaraokeWorkbenchPanel* karaokeWorkbench() const noexcept { return m_karaokeWorkbench; }
+    [[nodiscard]] WorkspaceSwitcherBar* workspaceSwitcher() const noexcept { return m_workspaceBar; }
     [[nodiscard]] QTableView* subtitleGrid() const noexcept { return m_subtitleGrid; }
     [[nodiscard]] const QString& currentFilePath() const noexcept { return m_currentFilePath; }
 
@@ -150,6 +168,16 @@ private:
     void setupDockWorkspace();
     void setupMenusAndToolbar();
     void resetPremiereLayout();
+    void applyWorkspaceLayout(WorkspacePreset preset);
+    void saveWorkspaceState() const;
+    bool restoreWorkspaceState(WorkspacePreset preset);
+    void loadSessionSettings();
+    void saveSessionSettings() const;
+    void addRecentFile(const QString& filePath);
+    void rebuildRecentFilesMenu();
+    void openSubtitleFileDialog();
+    void openMediaFileDialog();
+    [[nodiscard]] int currentGridSourceRow() const;
     void updateWindowTitle();
     void updateActivePanelFocus(QWidget* newFocusWidget);
     void onActiveRowChanged(int row);
@@ -195,7 +223,10 @@ private:
     bool m_preMaxGridVisible{true};
     bool m_preMaxRawVisible{true};
     bool m_preMaxTimelineVisible{true};
+    bool m_preMaxKaraokeVisible{false};
     int m_lastActiveRow{0};
+    WorkspacePreset m_workspace{WorkspacePreset::Subtitling};
+    QStringList m_recentFiles;
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};
@@ -210,8 +241,12 @@ private:
     EffectControlsPanel* m_effectControls{nullptr};
     RawAssEditorPanel* m_rawAssEditor{nullptr};
     TimelinePanel* m_timeline{nullptr};
+    SubtitleGridPanel* m_gridPanel{nullptr};
+    KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};
+    WorkspaceSwitcherBar* m_workspaceBar{nullptr};
     QTableView* m_subtitleGrid{nullptr};
 
+    QMenu* m_recentFilesMenu{nullptr};
     QAction* m_followPlayheadAction{nullptr};
     QAction* m_premiereProfileAction{nullptr};
     QAction* m_aegisubProfileAction{nullptr};
@@ -220,10 +255,12 @@ private:
     QDockWidget* m_gridDock{nullptr};
     QDockWidget* m_rawEditorDock{nullptr};
     QDockWidget* m_timelineDock{nullptr};
+    QDockWidget* m_karaokeDock{nullptr};
     TakariDockTitleBar* m_effectTitleBar{nullptr};
     TakariDockTitleBar* m_gridTitleBar{nullptr};
     TakariDockTitleBar* m_rawEditorTitleBar{nullptr};
     TakariDockTitleBar* m_timelineTitleBar{nullptr};
+    TakariDockTitleBar* m_karaokeTitleBar{nullptr};
 };
 
 } // namespace aegicut::ui

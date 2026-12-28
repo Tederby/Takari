@@ -4,6 +4,7 @@
 
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -67,6 +68,8 @@ public:
     void focusTextEditor(bool selectAll = false);
     void setEditorMode(SubtitleEditorMode mode);
     [[nodiscard]] SubtitleEditorMode editorMode() const noexcept { return m_mode; }
+    void setTranslationReferenceVisible(bool visible);
+    [[nodiscard]] bool isTranslationReferenceVisible() const noexcept { return m_showRef; }
 
     // Accessors for headless Qt widget tests
     [[nodiscard]] QPlainTextEdit* textEdit() const noexcept { return m_textEdit; }
@@ -76,7 +79,8 @@ public:
     }
     [[nodiscard]] QLineEdit* startEdit() const noexcept { return m_startEdit; }
     [[nodiscard]] QLineEdit* endEdit() const noexcept { return m_endEdit; }
-    [[nodiscard]] QLineEdit* styleEdit() const noexcept { return m_styleEdit; }
+    [[nodiscard]] QComboBox* styleCombo() const noexcept { return m_styleCombo; }
+    [[nodiscard]] QLineEdit* styleEdit() const noexcept { return m_styleCombo ? m_styleCombo->lineEdit() : nullptr; }
     [[nodiscard]] QLineEdit* actorEdit() const noexcept { return m_actorEdit; }
     [[nodiscard]] QSpinBox* layerSpin() const noexcept { return m_layerSpin; }
     [[nodiscard]] QCheckBox* commentCheck() const noexcept { return m_commentCheck; }
@@ -84,26 +88,33 @@ public:
     [[nodiscard]] QLabel* validationLabel() const noexcept { return m_validationLabel; }
 
 private:
+    void refreshStyleOptions();
+    void insertLineBreak();
     void commitTextChange();
     void commitCleanTextChange();
     void commitMetadataChange();
     void updateStatusIndicators(const core::AssEvent& ev);
+    void updateTranslationReference();
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
     int m_activeRow{-1};
     bool m_syncing{false};
+    bool m_showRef{false};
     SubtitleEditorMode m_mode{SubtitleEditorMode::CleanText};
 
     QPushButton* m_cleanModeBtn{nullptr};
     QPushButton* m_rawModeBtn{nullptr};
+    QPushButton* m_refToggleBtn{nullptr};
     QStackedWidget* m_editorStack{nullptr};
     QCheckBox* m_commentCheck{nullptr};
     QSpinBox* m_layerSpin{nullptr};
     QLineEdit* m_startEdit{nullptr};
     QLineEdit* m_endEdit{nullptr};
-    QLineEdit* m_styleEdit{nullptr};
+    QLabel* m_durationLabel{nullptr};
+    QComboBox* m_styleCombo{nullptr};
     QLineEdit* m_actorEdit{nullptr};
+    QLabel* m_refLabel{nullptr};
     FixedBadgeLabel* m_cpsLabel{nullptr};
     FixedBadgeLabel* m_validationLabel{nullptr};
     QPlainTextEdit* m_cleanTextEdit{nullptr};

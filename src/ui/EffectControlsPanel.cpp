@@ -90,33 +90,50 @@ EffectControlsPanel::EffectControlsPanel(
 
     auto* container = new QWidget(scrollArea);
     auto* root = new QVBoxLayout(container);
-    root->setContentsMargins(10, 10, 10, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(0, 0, 0, 8);
+    root->setSpacing(0);
 
-    m_multiClipBanner = new QLabel(QString(), container);
+    // Top Style Assignment Bar (separates Style choice from per-line overrides)
+    auto* topArea = new QWidget(container);
+    auto* topLayout = new QVBoxLayout(topArea);
+    topLayout->setContentsMargins(8, 6, 8, 6);
+    topLayout->setSpacing(5);
+
+    m_multiClipBanner = new QLabel(QString(), topArea);
     m_multiClipBanner->setProperty("badge", QStringLiteral("accent"));
     m_multiClipBanner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_multiClipBanner->setVisible(false);
-    root->addWidget(m_multiClipBanner);
+    topLayout->addWidget(m_multiClipBanner);
 
-    auto addSectionHeader = [&](const QString& title) {
-        auto* hdr = new QLabel(title.toUpper(), container);
-        hdr->setProperty("sectionHeader", true);
-        root->addWidget(hdr);
-        auto* line = new QFrame(container);
-        line->setObjectName(QStringLiteral("sectionDivider"));
-        line->setFrameShape(QFrame::HLine);
-        root->addWidget(line);
-    };
+    auto* styleRow = new QHBoxLayout();
+    styleRow->setSpacing(5);
+    auto* styleLbl = new QLabel(QStringLiteral("Style"), topArea);
+    styleLbl->setObjectName(QStringLiteral("subtleLabel"));
+    m_styleCombo = new QComboBox(topArea);
+    m_styleCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_styleCombo->setMinimumContentsLength(8);
+    m_styleCombo->setToolTip(QStringLiteral("Assigned [V4+ Styles] definition for selected clip(s)"));
 
-    // 1. Typography Section
-    addSectionHeader(QStringLiteral("Typography"));
-    auto* typoForm = new QFormLayout();
+    auto* resetBtn = new QPushButton(QStringLiteral("Reset"), topArea);
+    resetBtn->setProperty("compact", true);
+    resetBtn->setToolTip(QStringLiteral("Clear local override tags back to assigned ASS Style (preserves karaoke \\k tags)"));
+
+    styleRow->addWidget(styleLbl);
+    styleRow->addWidget(m_styleCombo, 1);
+    styleRow->addWidget(resetBtn);
+    topLayout->addLayout(styleRow);
+    root->addWidget(topArea);
+
+    // 1. Typography Section (Collapsible NLE disclosure)
+    m_typoSection = new CollapsibleSection(QStringLiteral("Typography"), true, container);
+    auto* typoBody = new QWidget(m_typoSection);
+    auto* typoForm = new QFormLayout(typoBody);
+    typoForm->setContentsMargins(8, 6, 8, 8);
     typoForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    typoForm->setHorizontalSpacing(10);
-    typoForm->setVerticalSpacing(6);
+    typoForm->setHorizontalSpacing(8);
+    typoForm->setVerticalSpacing(5);
 
-    m_fontCombo = new QFontComboBox(container);
+    m_fontCombo = new QFontComboBox(typoBody);
     m_fontCombo->setEditable(true);
     m_fontCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_fontCombo->setMinimumContentsLength(10);
@@ -124,18 +141,20 @@ EffectControlsPanel::EffectControlsPanel(
     typoForm->addRow(QStringLiteral("Font"), m_fontCombo);
 
     auto* sizeStyleRow = new QHBoxLayout();
-    sizeStyleRow->setSpacing(4);
-    m_fontSize = new QDoubleSpinBox(container);
+    sizeStyleRow->setSpacing(3);
+    auto* fontSizeScrub = new ScrubDoubleSpinBox(typoBody);
+    fontSizeScrub->setScrubSensitivity(0.4);
+    m_fontSize = fontSizeScrub;
     m_fontSize->setRange(4.0, 400.0);
     m_fontSize->setDecimals(1);
     m_fontSize->setValue(48.0);
-    m_fontSize->setToolTip(QStringLiteral("Font Size (\\fs)"));
+    m_fontSize->setToolTip(QStringLiteral("Font Size (\\fs) — drag horizontally to scrub, click to type"));
 
     auto makeFmtBtn = [&](const QString& text, const QString& tip) {
-        auto* b = new QPushButton(text, container);
+        auto* b = new QPushButton(text, typoBody);
         b->setCheckable(true);
         b->setProperty("compact", true);
-        b->setFixedSize(26, 24);
+        b->setFixedSize(24, 22);
         b->setToolTip(tip);
         return b;
     };
@@ -149,126 +168,132 @@ EffectControlsPanel::EffectControlsPanel(
     sizeStyleRow->addWidget(m_italicBtn);
     sizeStyleRow->addWidget(m_underlineBtn);
     sizeStyleRow->addWidget(m_strikeBtn);
-    typoForm->addRow(QStringLiteral("Size / Style"), sizeStyleRow);
+    typoForm->addRow(QStringLiteral("Size"), sizeStyleRow);
 
-    m_spacing = new QDoubleSpinBox(container);
+    auto* spacingScrub = new ScrubDoubleSpinBox(typoBody);
+    spacingScrub->setScrubSensitivity(0.2);
+    m_spacing = spacingScrub;
     m_spacing->setRange(-20.0, 100.0);
     m_spacing->setDecimals(1);
     m_spacing->setSuffix(QStringLiteral(" px"));
     m_spacing->setValue(0.0);
-    m_spacing->setToolTip(QStringLiteral("Letter Tracking / Spacing (\\fsp)"));
-    typoForm->addRow(QStringLiteral("Tracking"), m_spacing);
+    m_spacing->setToolTip(QStringLiteral("Letter Tracking / Spacing (\\fsp) — drag to scrub"));
+    typoForm->addRow(QStringLiteral("Track"), m_spacing);
 
-    root->addLayout(typoForm);
+    m_typoSection->setContentWidget(typoBody);
+    root->addWidget(m_typoSection);
 
     // 2. Appearance, Colors & Opacity Section
-    addSectionHeader(QStringLiteral("Appearance & Colors"));
-    auto* colorGrid = new QGridLayout();
-    colorGrid->setSpacing(5);
+    m_appearanceSection = new CollapsibleSection(QStringLiteral("Appearance"), true, container);
+    auto* appBody = new QWidget(m_appearanceSection);
+    auto* appVBox = new QVBoxLayout(appBody);
+    appVBox->setContentsMargins(8, 6, 8, 8);
+    appVBox->setSpacing(6);
 
-    m_primaryColorBtn = new ColorSwatchButton(QStringLiteral("Fill (\\1c)"), container);
-    m_secondaryColorBtn = new ColorSwatchButton(QStringLiteral("Karaoke (\\2c)"), container);
-    m_outlineColorBtn = new ColorSwatchButton(QStringLiteral("Stroke (\\3c)"), container);
-    m_shadowColorBtn = new ColorSwatchButton(QStringLiteral("Shadow (\\4c)"), container);
+    auto* colorGrid = new QGridLayout();
+    colorGrid->setSpacing(4);
+
+    m_primaryColorBtn = new ColorSwatchButton(QStringLiteral("Fill"), appBody);
+    m_primaryColorBtn->setToolTip(QStringLiteral("Primary / Fill Color (\\1c)"));
+    m_secondaryColorBtn = new ColorSwatchButton(QStringLiteral("Karaoke"), appBody);
+    m_secondaryColorBtn->setToolTip(QStringLiteral("Secondary / Karaoke Fill Color (\\2c)"));
+    m_outlineColorBtn = new ColorSwatchButton(QStringLiteral("Stroke"), appBody);
+    m_outlineColorBtn->setToolTip(QStringLiteral("Outline / Border Color (\\3c)"));
+    m_shadowColorBtn = new ColorSwatchButton(QStringLiteral("Shadow"), appBody);
+    m_shadowColorBtn->setToolTip(QStringLiteral("Shadow Color (\\4c)"));
 
     colorGrid->addWidget(m_primaryColorBtn, 0, 0);
     colorGrid->addWidget(m_secondaryColorBtn, 0, 1);
     colorGrid->addWidget(m_outlineColorBtn, 1, 0);
     colorGrid->addWidget(m_shadowColorBtn, 1, 1);
-    root->addLayout(colorGrid);
+    appVBox->addLayout(colorGrid);
 
     auto* appearanceForm = new QFormLayout();
     appearanceForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    appearanceForm->setHorizontalSpacing(10);
-    appearanceForm->setVerticalSpacing(6);
+    appearanceForm->setHorizontalSpacing(8);
+    appearanceForm->setVerticalSpacing(5);
 
     auto* opacityRow = new QHBoxLayout();
-    opacityRow->setSpacing(6);
-    m_opacitySlider = new QSlider(Qt::Horizontal, container);
+    opacityRow->setSpacing(5);
+    m_opacitySlider = new QSlider(Qt::Horizontal, appBody);
     m_opacitySlider->setRange(0, 100);
     m_opacitySlider->setValue(100);
-    m_opacitySpin = new QSpinBox(container);
+    auto* opacityScrub = new ScrubSpinBox(appBody);
+    opacityScrub->setScrubSensitivity(0.5);
+    m_opacitySpin = opacityScrub;
     m_opacitySpin->setRange(0, 100);
     m_opacitySpin->setSuffix(QStringLiteral("%"));
     m_opacitySpin->setValue(100);
-    m_opacitySpin->setFixedWidth(64);
+    m_opacitySpin->setFixedWidth(54);
     m_opacitySpin->setToolTip(QStringLiteral("Overall Opacity mapped to ASS \\alpha"));
     opacityRow->addWidget(m_opacitySlider, 1);
     opacityRow->addWidget(m_opacitySpin);
     appearanceForm->addRow(QStringLiteral("Opacity"), opacityRow);
 
     auto* strokeShadowRow = new QHBoxLayout();
-    strokeShadowRow->setSpacing(6);
-    m_border = new QDoubleSpinBox(container);
+    strokeShadowRow->setSpacing(4);
+    auto* borderScrub = new ScrubDoubleSpinBox(appBody);
+    borderScrub->setScrubSensitivity(0.1);
+    m_border = borderScrub;
     m_border->setRange(0.0, 50.0);
     m_border->setDecimals(2);
     m_border->setPrefix(QStringLiteral("B "));
     m_border->setValue(2.0);
-    m_border->setToolTip(QStringLiteral("Outline / Stroke Width (\\bord)"));
+    m_border->setToolTip(QStringLiteral("Outline / Stroke Width (\\bord) — drag to scrub"));
 
-    m_shadow = new QDoubleSpinBox(container);
+    auto* shadowScrub = new ScrubDoubleSpinBox(appBody);
+    shadowScrub->setScrubSensitivity(0.1);
+    m_shadow = shadowScrub;
     m_shadow->setRange(0.0, 50.0);
     m_shadow->setDecimals(2);
     m_shadow->setPrefix(QStringLiteral("S "));
     m_shadow->setValue(2.0);
-    m_shadow->setToolTip(QStringLiteral("Drop Shadow Depth (\\shad)"));
+    m_shadow->setToolTip(QStringLiteral("Drop Shadow Depth (\\shad) — drag to scrub"));
     strokeShadowRow->addWidget(m_border);
     strokeShadowRow->addWidget(m_shadow);
-    appearanceForm->addRow(QStringLiteral("Stroke / Shad"), strokeShadowRow);
+    appearanceForm->addRow(QStringLiteral("Edge"), strokeShadowRow);
 
-    m_blur = new QDoubleSpinBox(container);
+    auto* blurScrub = new ScrubDoubleSpinBox(appBody);
+    blurScrub->setScrubSensitivity(0.1);
+    m_blur = blurScrub;
     m_blur->setRange(0.0, 30.0);
     m_blur->setDecimals(2);
     m_blur->setSingleStep(0.5);
     m_blur->setValue(0.0);
-    m_blur->setToolTip(QStringLiteral("Gaussian Edge Blur (\\blur)"));
+    m_blur->setToolTip(QStringLiteral("Gaussian Edge Blur (\\blur) — drag to scrub"));
     appearanceForm->addRow(QStringLiteral("Blur"), m_blur);
 
-    root->addLayout(appearanceForm);
+    appVBox->addLayout(appearanceForm);
+    m_appearanceSection->setContentWidget(appBody);
+    root->addWidget(m_appearanceSection);
 
-    // 3. Fade Transition Section (\fad)
-    addSectionHeader(QStringLiteral("Fade Transition (\\fad)"));
-    auto* fadeForm = new QFormLayout();
-    fadeForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    fadeForm->setHorizontalSpacing(10);
-    fadeForm->setVerticalSpacing(6);
+    // 3. Transform & Alignment Section
+    m_transformSection = new CollapsibleSection(QStringLiteral("Transform & Anchor"), true, container);
+    auto* transformBody = new QWidget(m_transformSection);
+    auto* transformVBox = new QVBoxLayout(transformBody);
+    transformVBox->setContentsMargins(8, 6, 8, 8);
+    transformVBox->setSpacing(6);
 
-    auto* fadeRow = new QHBoxLayout();
-    fadeRow->setSpacing(6);
-    m_fadeInSpin = new QSpinBox(container);
-    m_fadeInSpin->setRange(0, 10000);
-    m_fadeInSpin->setSingleStep(50);
-    m_fadeInSpin->setPrefix(QStringLiteral("In "));
-    m_fadeInSpin->setSuffix(QStringLiteral(" ms"));
-
-    m_fadeOutSpin = new QSpinBox(container);
-    m_fadeOutSpin->setRange(0, 10000);
-    m_fadeOutSpin->setSingleStep(50);
-    m_fadeOutSpin->setPrefix(QStringLiteral("Out "));
-    m_fadeOutSpin->setSuffix(QStringLiteral(" ms"));
-    fadeRow->addWidget(m_fadeInSpin);
-    fadeRow->addWidget(m_fadeOutSpin);
-    fadeForm->addRow(QStringLiteral("Fade"), fadeRow);
-    root->addLayout(fadeForm);
-
-    // 4. Transform Section
-    addSectionHeader(QStringLiteral("Transform"));
     auto* transformForm = new QFormLayout();
     transformForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    transformForm->setHorizontalSpacing(10);
-    transformForm->setVerticalSpacing(6);
+    transformForm->setHorizontalSpacing(8);
+    transformForm->setVerticalSpacing(5);
 
-    m_posEnabled = new QCheckBox(QStringLiteral("Override \\pos"), container);
+    m_posEnabled = new QCheckBox(QStringLiteral("Override \\pos"), transformBody);
     transformForm->addRow(QString(), m_posEnabled);
 
     auto* posRow = new QHBoxLayout();
-    posRow->setSpacing(6);
-    m_posX = new QDoubleSpinBox(container);
+    posRow->setSpacing(4);
+    auto* posXScrub = new ScrubDoubleSpinBox(transformBody);
+    posXScrub->setScrubSensitivity(1.0);
+    m_posX = posXScrub;
     m_posX->setRange(-4096.0, 8192.0);
     m_posX->setDecimals(1);
     m_posX->setPrefix(QStringLiteral("X "));
 
-    m_posY = new QDoubleSpinBox(container);
+    auto* posYScrub = new ScrubDoubleSpinBox(transformBody);
+    posYScrub->setScrubSensitivity(1.0);
+    m_posY = posYScrub;
     m_posY->setRange(-4096.0, 8192.0);
     m_posY->setDecimals(1);
     m_posY->setPrefix(QStringLiteral("Y "));
@@ -278,61 +303,49 @@ EffectControlsPanel::EffectControlsPanel(
 
     auto* scaleRow = new QHBoxLayout();
     scaleRow->setSpacing(4);
-    m_scaleX = new QDoubleSpinBox(container);
+    auto* scaleXScrub = new ScrubDoubleSpinBox(transformBody);
+    scaleXScrub->setScrubSensitivity(0.5);
+    m_scaleX = scaleXScrub;
     m_scaleX->setRange(1.0, 1000.0);
     m_scaleX->setDecimals(1);
     m_scaleX->setSuffix(QStringLiteral("%"));
     m_scaleX->setValue(100.0);
 
-    m_scaleY = new QDoubleSpinBox(container);
+    auto* scaleYScrub = new ScrubDoubleSpinBox(transformBody);
+    scaleYScrub->setScrubSensitivity(0.5);
+    m_scaleY = scaleYScrub;
     m_scaleY->setRange(1.0, 1000.0);
     m_scaleY->setDecimals(1);
     m_scaleY->setSuffix(QStringLiteral("%"));
     m_scaleY->setValue(100.0);
 
-    m_uniformScaleBtn = new QPushButton(QStringLiteral("Link"), container);
+    m_uniformScaleBtn = new QPushButton(QStringLiteral("Link"), transformBody);
     m_uniformScaleBtn->setCheckable(true);
     m_uniformScaleBtn->setChecked(false);
     m_uniformScaleBtn->setProperty("compact", true);
-    m_uniformScaleBtn->setToolTip(QStringLiteral("Uniform Scale — lock Scale X & Y together like Premiere Pro"));
+    m_uniformScaleBtn->setToolTip(QStringLiteral("Uniform Scale — lock Scale X & Y together"));
 
     scaleRow->addWidget(m_scaleX, 1);
     scaleRow->addWidget(m_scaleY, 1);
     scaleRow->addWidget(m_uniformScaleBtn);
-    transformForm->addRow(QStringLiteral("Scale X / Y"), scaleRow);
+    transformForm->addRow(QStringLiteral("Scale"), scaleRow);
 
-    m_rotZ = new QDoubleSpinBox(container);
+    auto* rotZScrub = new ScrubDoubleSpinBox(transformBody);
+    rotZScrub->setScrubSensitivity(0.5);
+    m_rotZ = rotZScrub;
     m_rotZ->setRange(-360.0, 360.0);
     m_rotZ->setDecimals(1);
     m_rotZ->setSuffix(QStringLiteral("°"));
-    transformForm->addRow(QStringLiteral("Rotation Z"), m_rotZ);
+    transformForm->addRow(QStringLiteral("Rotate Z"), m_rotZ);
 
-    auto* tiltRow = new QHBoxLayout();
-    tiltRow->setSpacing(6);
-    m_rotX = new QDoubleSpinBox(container);
-    m_rotX->setRange(-180.0, 180.0);
-    m_rotX->setDecimals(1);
-    m_rotX->setPrefix(QStringLiteral("X "));
-    m_rotX->setSuffix(QStringLiteral("°"));
-    m_rotX->setToolTip(QStringLiteral("3D Perspective Tilt X (\\frx)"));
+    transformVBox->addLayout(transformForm);
 
-    m_rotY = new QDoubleSpinBox(container);
-    m_rotY->setRange(-180.0, 180.0);
-    m_rotY->setDecimals(1);
-    m_rotY->setPrefix(QStringLiteral("Y "));
-    m_rotY->setSuffix(QStringLiteral("°"));
-    m_rotY->setToolTip(QStringLiteral("3D Perspective Tilt Y (\\fry)"));
-    tiltRow->addWidget(m_rotX);
-    tiltRow->addWidget(m_rotY);
-    transformForm->addRow(QStringLiteral("3D Tilt X / Y"), tiltRow);
-
-    root->addLayout(transformForm);
-
-    // 5. Compact 3x3 Alignment (\an1 .. \an9) + Reset Overrides
-    addSectionHeader(QStringLiteral("Alignment (\\an1–9)"));
+    // Compact 3x3 Alignment (\an1 .. \an9)
     auto* alignWrap = new QHBoxLayout();
+    auto* alignLbl = new QLabel(QStringLiteral("Anchor"), transformBody);
+    alignLbl->setObjectName(QStringLiteral("subtleLabel"));
     auto* alignGrid = new QGridLayout();
-    alignGrid->setSpacing(4);
+    alignGrid->setSpacing(2);
     m_alignGroup = new QButtonGroup(this);
     m_alignGroup->setExclusive(true);
 
@@ -344,30 +357,93 @@ EffectControlsPanel::EffectControlsPanel(
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
             const int an = numpad[r][c];
-            auto* btn = new QPushButton(QString::number(an), container);
+            auto* btn = new QPushButton(QString::number(an), transformBody);
             btn->setProperty("alignCell", true);
             btn->setCheckable(true);
-            btn->setFixedSize(32, 26);
+            btn->setFixedSize(28, 22);
             m_alignGroup->addButton(btn, an);
             m_alignButtons[static_cast<size_t>(an - 1)] = btn;
             alignGrid->addWidget(btn, r, c);
         }
     }
-    alignWrap->addStretch();
+    alignWrap->addWidget(alignLbl);
+    alignWrap->addSpacing(8);
     alignWrap->addLayout(alignGrid);
     alignWrap->addStretch();
-    root->addLayout(alignWrap);
+    transformVBox->addLayout(alignWrap);
 
-    auto* resetBtn = new QPushButton(QStringLiteral("Reset Style Overrides"), container);
-    resetBtn->setProperty("compact", true);
-    resetBtn->setToolTip(QStringLiteral("Clear leading transform/color/typography overrides back to the assigned ASS Style (preserves karaoke \\k tags)"));
-    root->addWidget(resetBtn);
+    m_transformSection->setContentWidget(transformBody);
+    root->addWidget(m_transformSection);
+
+    // 4. 3D Tilt & Fade Section (Collapsed by default — shows Amber indicator dot when active)
+    m_motionFadeSection = new CollapsibleSection(QStringLiteral("Fade & 3D Tilt"), false, container);
+    auto* mfBody = new QWidget(m_motionFadeSection);
+    auto* mfForm = new QFormLayout(mfBody);
+    mfForm->setContentsMargins(8, 6, 8, 8);
+    mfForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    mfForm->setHorizontalSpacing(8);
+    mfForm->setVerticalSpacing(5);
+
+    auto* fadeRow = new QHBoxLayout();
+    fadeRow->setSpacing(4);
+    auto* fadeInScrub = new ScrubSpinBox(mfBody);
+    fadeInScrub->setScrubSensitivity(5.0);
+    m_fadeInSpin = fadeInScrub;
+    m_fadeInSpin->setRange(0, 10000);
+    m_fadeInSpin->setSingleStep(50);
+    m_fadeInSpin->setPrefix(QStringLiteral("In "));
+    m_fadeInSpin->setSuffix(QStringLiteral(" ms"));
+
+    auto* fadeOutScrub = new ScrubSpinBox(mfBody);
+    fadeOutScrub->setScrubSensitivity(5.0);
+    m_fadeOutSpin = fadeOutScrub;
+    m_fadeOutSpin->setRange(0, 10000);
+    m_fadeOutSpin->setSingleStep(50);
+    m_fadeOutSpin->setPrefix(QStringLiteral("Out "));
+    m_fadeOutSpin->setSuffix(QStringLiteral(" ms"));
+    fadeRow->addWidget(m_fadeInSpin);
+    fadeRow->addWidget(m_fadeOutSpin);
+    mfForm->addRow(QStringLiteral("Fade"), fadeRow);
+
+    auto* tiltRow = new QHBoxLayout();
+    tiltRow->setSpacing(4);
+    auto* rotXScrub = new ScrubDoubleSpinBox(mfBody);
+    rotXScrub->setScrubSensitivity(0.5);
+    m_rotX = rotXScrub;
+    m_rotX->setRange(-180.0, 180.0);
+    m_rotX->setDecimals(1);
+    m_rotX->setPrefix(QStringLiteral("X "));
+    m_rotX->setSuffix(QStringLiteral("°"));
+    m_rotX->setToolTip(QStringLiteral("3D Perspective Tilt X (\\frx)"));
+
+    auto* rotYScrub = new ScrubDoubleSpinBox(mfBody);
+    rotYScrub->setScrubSensitivity(0.5);
+    m_rotY = rotYScrub;
+    m_rotY->setRange(-180.0, 180.0);
+    m_rotY->setDecimals(1);
+    m_rotY->setPrefix(QStringLiteral("Y "));
+    m_rotY->setSuffix(QStringLiteral("°"));
+    m_rotY->setToolTip(QStringLiteral("3D Perspective Tilt Y (\\fry)"));
+    tiltRow->addWidget(m_rotX);
+    tiltRow->addWidget(m_rotY);
+    mfForm->addRow(QStringLiteral("3D Tilt"), tiltRow);
+
+    m_motionFadeSection->setContentWidget(mfBody);
+    root->addWidget(m_motionFadeSection);
+
     root->addStretch();
 
     scrollArea->setWidget(container);
     outerLayout->addWidget(scrollArea);
 
+    refreshStyleOptions();
+
     // Signal connections
+    connect(m_styleCombo, &QComboBox::currentTextChanged, this, [this](const QString& text) {
+        if (!m_syncing && !text.isEmpty() && text != QLatin1String("—")) {
+            applyAssignedStyleChange(text);
+        }
+    });
     connect(m_fontCombo, &QFontComboBox::currentFontChanged, this, &EffectControlsPanel::applyFontFamilyChange);
     connect(m_fontSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyFontSizeChange(); });
     connect(m_boldBtn, &QPushButton::toggled, this, &EffectControlsPanel::applyBoldChange);
@@ -433,8 +509,77 @@ EffectControlsPanel::EffectControlsPanel(
             }
         });
         connect(m_model, &SubtitleTableModel::documentReset, this, [this]() {
+            refreshStyleOptions();
             refreshFromModel();
         });
+    }
+}
+
+void EffectControlsPanel::refreshStyleOptions() {
+    if (!m_styleCombo || !m_model) {
+        return;
+    }
+    const QSignalBlocker b(m_styleCombo);
+    m_styleCombo->clear();
+    for (const auto& s : m_model->document().styles()) {
+        m_styleCombo->addItem(QString::fromStdString(s.name));
+    }
+    if (m_styleCombo->count() == 0) {
+        m_styleCombo->addItem(QStringLiteral("Default"));
+    }
+}
+
+void EffectControlsPanel::applyAssignedStyleChange(const QString& styleName) {
+    if (m_syncing || !m_model || !m_undoStack || styleName.trimmed().isEmpty()) {
+        return;
+    }
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) {
+            targets.push_back(r);
+        }
+    }
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
+        return;
+    }
+    const std::string targetStyle = styleName.trimmed().toStdString();
+    if (targets.size() == 1) {
+        const int r = targets.front();
+        const auto* cur = m_model->eventAt(r);
+        if (!cur || cur->style == targetStyle) {
+            return;
+        }
+        core::AssEvent updated = *cur;
+        updated.style = targetStyle;
+        m_undoStack->push(new EditEventCommand(
+            m_model, r, *cur, updated, QStringLiteral("Assign Style"), EditMergeGroup::Metadata
+        ));
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool changed = false;
+    for (const int r : targets) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            core::AssEvent ev = after.eventAt(static_cast<size_t>(r));
+            if (ev.style != targetStyle) {
+                ev.style = targetStyle;
+                after.setEvent(static_cast<size_t>(r), std::move(ev));
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model,
+            std::move(before),
+            std::move(after),
+            QStringLiteral("Assign Style \"%1\" (%2 clips)").arg(styleName).arg(targets.size())
+        ));
     }
 }
 
@@ -465,6 +610,7 @@ QPushButton* EffectControlsPanel::alignmentButton(int an) const noexcept {
 
 void EffectControlsPanel::refreshFromModel() {
     m_syncing = true;
+    const QSignalBlocker bStyle(m_styleCombo);
     const QSignalBlocker bFont(m_fontCombo);
     const QSignalBlocker bBold(m_boldBtn);
     const QSignalBlocker bItalic(m_italicBtn);
@@ -536,6 +682,12 @@ void EffectControlsPanel::refreshFromModel() {
     };
 
     bool firstInit = false;
+    QString styleFirst;
+    bool styleMixed = false;
+    bool hasTypoOv = false;
+    bool hasAppOv = false;
+    bool hasTransOv = false;
+    bool hasMfOv = false;
     QString fontFirst;
     bool fontMixed = false;
     bool boldFirst = false, italicFirst = false, underFirst = false, strikeFirst = false;
@@ -564,6 +716,21 @@ void EffectControlsPanel::refreshFromModel() {
         const auto* style = m_model->document().findStyle(ev->style);
         const auto rt = ev->richText();
 
+        if (rt.fontName() || rt.fontSize() || rt.bold() || rt.italic() || rt.underline() || rt.strikeout() || rt.spacing()) {
+            hasTypoOv = true;
+        }
+        if (rt.primaryColor() || rt.secondaryColor() || rt.outlineColor() || rt.shadowColor() ||
+            rt.overallAlpha() || rt.border() || rt.shadow() || rt.blur()) {
+            hasAppOv = true;
+        }
+        if (rt.pos() || rt.scaleX() || rt.scaleY() || rt.rotationZ() || rt.alignment()) {
+            hasTransOv = true;
+        }
+        if (rt.fade() || rt.rotationX() || rt.rotationY()) {
+            hasMfOv = true;
+        }
+
+        const QString evStyleName = QString::fromStdString(ev->style);
         const QString fn = QString::fromStdString(rt.fontName().value_or(style ? style->fontName : std::string("Arial")));
         const bool bVal = rt.bold().value_or(style ? style->bold : false);
         const bool iVal = rt.italic().value_or(style ? style->italic : false);
@@ -599,6 +766,7 @@ void EffectControlsPanel::refreshFromModel() {
         const int an = rt.alignment().value_or(style ? style->alignment : 2);
 
         if (!firstInit) {
+            styleFirst = evStyleName;
             fontFirst = fn;
             boldFirst = bVal; italicFirst = iVal; underFirst = uVal; strikeFirst = sVal;
             spacingFirst = sp; blurFirst = bl;
@@ -610,6 +778,7 @@ void EffectControlsPanel::refreshFromModel() {
             fsFirst = fs; bordFirst = bd; shadFirst = sh; anFirst = an;
             firstInit = true;
         } else {
+            if (evStyleName != styleFirst) styleMixed = true;
             if (fn != fontFirst) fontMixed = true;
             if (std::abs(sp - spacingFirst) > 0.05) spacingMixed = true;
             if (std::abs(bl - blurFirst) > 0.01) blurMixed = true;
@@ -634,6 +803,28 @@ void EffectControlsPanel::refreshFromModel() {
             if (an != anFirst) anMixed = true;
         }
     }
+
+    if (m_styleCombo) {
+        if (styleMixed) {
+            if (m_styleCombo->findText(QStringLiteral("—")) < 0) {
+                m_styleCombo->addItem(QStringLiteral("—"));
+            }
+            m_styleCombo->setCurrentText(QStringLiteral("—"));
+        } else {
+            const int dashIdx = m_styleCombo->findText(QStringLiteral("—"));
+            if (dashIdx >= 0) {
+                m_styleCombo->removeItem(dashIdx);
+            }
+            if (!styleFirst.isEmpty() && m_styleCombo->findText(styleFirst) < 0) {
+                m_styleCombo->addItem(styleFirst);
+            }
+            m_styleCombo->setCurrentText(styleFirst);
+        }
+    }
+    if (m_typoSection) m_typoSection->setActiveIndicator(hasTypoOv);
+    if (m_appearanceSection) m_appearanceSection->setActiveIndicator(hasAppOv);
+    if (m_transformSection) m_transformSection->setActiveIndicator(hasTransOv);
+    if (m_motionFadeSection) m_motionFadeSection->setActiveIndicator(hasMfOv);
 
     if (fontMixed) {
         m_fontCombo->setEditText(QStringLiteral("—"));

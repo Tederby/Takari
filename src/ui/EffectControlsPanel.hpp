@@ -1,12 +1,14 @@
 #pragma once
 
 #include "core/AssColor.hpp"
+#include "ui/NleWidgets.hpp"
 #include "ui/SubtitleTableModel.hpp"
 #include "ui/UndoCommands.hpp"
 
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFontComboBox>
 #include <QLabel>
@@ -54,6 +56,7 @@ public:
 
     // Accessors for headless Qt widget tests
     [[nodiscard]] QLabel* multiClipBanner() const noexcept { return m_multiClipBanner; }
+    [[nodiscard]] QComboBox* styleCombo() const noexcept { return m_styleCombo; }
     [[nodiscard]] QFontComboBox* fontCombo() const noexcept { return m_fontCombo; }
     [[nodiscard]] QDoubleSpinBox* fontSizeSpin() const noexcept { return m_fontSize; }
     [[nodiscard]] QPushButton* boldButton() const noexcept { return m_boldBtn; }
@@ -83,6 +86,8 @@ public:
     [[nodiscard]] QPushButton* alignmentButton(int an) const noexcept;
 
 private:
+    void refreshStyleOptions();
+    void applyAssignedStyleChange(const QString& styleName);
     void applyFontFamilyChange(const QFont& font);
     void applyFontSizeChange();
     void applyBoldChange(bool checked);
@@ -117,6 +122,12 @@ private:
     bool m_syncing{false};
 
     QLabel* m_multiClipBanner{nullptr};
+    QComboBox* m_styleCombo{nullptr};
+
+    CollapsibleSection* m_typoSection{nullptr};
+    CollapsibleSection* m_appearanceSection{nullptr};
+    CollapsibleSection* m_transformSection{nullptr};
+    CollapsibleSection* m_motionFadeSection{nullptr};
 
     // Typography
     QFontComboBox* m_fontCombo{nullptr};

@@ -157,64 +157,102 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_commentCheck = new QCheckBox(QStringLiteral("Comment"), this);
 
-    m_validationLabel = new FixedBadgeLabel(QStringLiteral("Tags OK"), 86, 22, this);
-    m_cpsLabel = new FixedBadgeLabel(QStringLiteral("0.0 CPS"), 76, 22, this);
+    m_refToggleBtn = new QPushButton(QStringLiteral("Ref"), this);
+    m_refToggleBtn->setCheckable(true);
+    m_refToggleBtn->setProperty("compact", true);
+    m_refToggleBtn->setToolTip(QStringLiteral("Toggle Translation Reference — shows previous line above editor for context/translation"));
+
+    auto* lineBreakBtn = new QPushButton(QStringLiteral("\\N"), this);
+    lineBreakBtn->setProperty("compact", true);
+    lineBreakBtn->setFixedWidth(28);
+    lineBreakBtn->setToolTip(QStringLiteral("Insert ASS hard line break (\\N) at cursor"));
+
+    m_validationLabel = new FixedBadgeLabel(QStringLiteral("Tags OK"), 78, 20, this);
+    m_cpsLabel = new FixedBadgeLabel(QStringLiteral("0.0 CPS"), 68, 20, this);
 
     topBar->addWidget(m_cleanModeBtn);
     topBar->addWidget(m_rawModeBtn);
-    topBar->addSpacing(4);
+    topBar->addSpacing(2);
     topBar->addWidget(m_commentCheck);
+    topBar->addWidget(m_refToggleBtn);
+    topBar->addWidget(lineBreakBtn);
     topBar->addStretch();
     topBar->addWidget(m_validationLabel);
     topBar->addWidget(m_cpsLabel);
 
-    // Row 2: Compact Timing & Metadata fields (fits cleanly inside narrow right dock without forcing resize)
-    auto* metaBar = new QHBoxLayout();
-    metaBar->setSpacing(5);
+    // Row 2: Timing & Style/Actor metadata (clean breathable proportions)
+    auto* timingBar = new QHBoxLayout();
+    timingBar->setSpacing(4);
 
     m_layerSpin = new QSpinBox(this);
     m_layerSpin->setRange(0, 999);
-    m_layerSpin->setPrefix(QStringLiteral("L:"));
-    m_layerSpin->setFixedWidth(56);
+    m_layerSpin->setPrefix(QStringLiteral("L"));
+    m_layerSpin->setFixedWidth(48);
+    m_layerSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_layerSpin->setToolTip(QStringLiteral("ASS Layer (higher layers render on top)"));
 
     m_startEdit = new QLineEdit(this);
     m_startEdit->setPlaceholderText(QStringLiteral("0:00:00.00"));
-    m_startEdit->setFixedWidth(84);
+    m_startEdit->setFixedWidth(82);
+    m_startEdit->setProperty("mono", true);
+
+    auto* arrowLbl = new QLabel(QStringLiteral("→"), this);
+    arrowLbl->setObjectName(QStringLiteral("subtleLabel"));
 
     m_endEdit = new QLineEdit(this);
     m_endEdit->setPlaceholderText(QStringLiteral("0:00:05.00"));
-    m_endEdit->setFixedWidth(84);
+    m_endEdit->setFixedWidth(82);
+    m_endEdit->setProperty("mono", true);
 
-    m_styleEdit = new QLineEdit(this);
-    m_styleEdit->setPlaceholderText(QStringLiteral("Style"));
-    m_styleEdit->setMinimumWidth(48);
+    m_durationLabel = new QLabel(QStringLiteral("0.00s"), this);
+    m_durationLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_durationLabel->setFixedWidth(48);
+    m_durationLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+    m_styleCombo = new QComboBox(this);
+    m_styleCombo->setEditable(true);
+    m_styleCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_styleCombo->setMinimumContentsLength(6);
+    if (m_styleCombo->lineEdit()) {
+        m_styleCombo->lineEdit()->setPlaceholderText(QStringLiteral("Style"));
+    }
 
     m_actorEdit = new QLineEdit(this);
     m_actorEdit->setPlaceholderText(QStringLiteral("Actor"));
-    m_actorEdit->setMinimumWidth(48);
+    m_actorEdit->setMinimumWidth(52);
 
-    metaBar->addWidget(m_layerSpin);
-    metaBar->addWidget(m_startEdit);
-    metaBar->addWidget(m_endEdit);
-    metaBar->addWidget(m_styleEdit, 1);
-    metaBar->addWidget(m_actorEdit, 1);
+    timingBar->addWidget(m_layerSpin);
+    timingBar->addWidget(m_startEdit);
+    timingBar->addWidget(arrowLbl);
+    timingBar->addWidget(m_endEdit);
+    timingBar->addWidget(m_durationLabel);
+    timingBar->addSpacing(4);
+    timingBar->addWidget(m_styleCombo, 1);
+    timingBar->addWidget(m_actorEdit, 1);
+
+    // Optional Translation Reference bar (hidden by default; visible when Ref toggled or in Review workspace)
+    m_refLabel = new QLabel(this);
+    m_refLabel->setObjectName(QStringLiteral("translationRefBar"));
+    m_refLabel->setWordWrap(true);
+    m_refLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_refLabel->setFixedHeight(32);
+    m_refLabel->setVisible(false);
 
     root->addLayout(topBar);
-    root->addLayout(metaBar);
+    root->addLayout(timingBar);
+    root->addWidget(m_refLabel);
 
     // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
     m_editorStack = new QStackedWidget(this);
 
     m_cleanTextEdit = new QPlainTextEdit(m_editorStack);
-    m_cleanTextEdit->setPlaceholderText(QStringLiteral("Type clean subtitle dialogue... (Shift+Enter/Enter = \\N • Tab: Next Line • Esc: Timeline)"));
-    m_cleanTextEdit->setMinimumHeight(64);
-    m_cleanTextEdit->setMaximumHeight(120);
+    m_cleanTextEdit->setPlaceholderText(QStringLiteral("Type subtitle dialogue... (Enter = \\N • Tab: Next Line • Ctrl+Enter: Commit & Next • Esc: Timeline)"));
+    m_cleanTextEdit->setMinimumHeight(56);
     m_cleanTextEdit->setUndoRedoEnabled(false);
 
     m_textEdit = new QPlainTextEdit(m_editorStack);
-    m_textEdit->setPlaceholderText(QStringLiteral("Enter raw ASS dialogue and {\\override} tags... (Tab: Next Line • Esc: Timeline)"));
-    m_textEdit->setMinimumHeight(64);
-    m_textEdit->setMaximumHeight(120);
+    m_textEdit->setPlaceholderText(QStringLiteral("Raw ASS dialogue and {\\override} tags... (Tab: Next Line • Esc: Timeline)"));
+    m_textEdit->setMinimumHeight(56);
     // Let application QUndoStack own Undo/Redo so Ctrl+Z / Ctrl+Shift+Z stay 100% consistent
     m_textEdit->setUndoRedoEnabled(false);
     m_highlighter = new AssSyntaxHighlighter(m_textEdit->document());
@@ -225,26 +263,91 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     root->addWidget(m_editorStack, 1);
 
+    refreshStyleOptions();
+
     connect(m_cleanModeBtn, &QPushButton::clicked, this, [this]() { setEditorMode(SubtitleEditorMode::CleanText); });
     connect(m_rawModeBtn, &QPushButton::clicked, this, [this]() { setEditorMode(SubtitleEditorMode::RawAss); });
+    connect(m_refToggleBtn, &QPushButton::toggled, this, &RawAssEditorPanel::setTranslationReferenceVisible);
+    connect(lineBreakBtn, &QPushButton::clicked, this, &RawAssEditorPanel::insertLineBreak);
     connect(m_cleanTextEdit, &QPlainTextEdit::textChanged, this, &RawAssEditorPanel::commitCleanTextChange);
     connect(m_textEdit, &QPlainTextEdit::textChanged, this, &RawAssEditorPanel::commitTextChange);
     connect(m_commentCheck, &QCheckBox::toggled, this, [this](bool) { commitMetadataChange(); });
     connect(m_layerSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { commitMetadataChange(); });
     connect(m_startEdit, &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
     connect(m_endEdit, &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
-    connect(m_styleEdit, &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
+    connect(m_styleCombo, &QComboBox::currentTextChanged, this, [this](const QString&) { commitMetadataChange(); });
+    if (m_styleCombo->lineEdit()) {
+        connect(m_styleCombo->lineEdit(), &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
+    }
     connect(m_actorEdit, &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
-            if (row == m_activeRow) {
+            if (row == m_activeRow || (m_showRef && row == m_activeRow - 1)) {
                 refreshFromModel();
             }
         });
         connect(m_model, &SubtitleTableModel::documentReset, this, [this]() {
+            refreshStyleOptions();
             refreshFromModel();
         });
+    }
+}
+
+void RawAssEditorPanel::refreshStyleOptions() {
+    if (!m_styleCombo || !m_model) {
+        return;
+    }
+    const QString prev = m_styleCombo->currentText();
+    const QSignalBlocker b(m_styleCombo);
+    m_styleCombo->clear();
+    for (const auto& s : m_model->document().styles()) {
+        m_styleCombo->addItem(QString::fromStdString(s.name));
+    }
+    if (m_styleCombo->count() == 0) {
+        m_styleCombo->addItem(QStringLiteral("Default"));
+    }
+    if (!prev.isEmpty()) {
+        m_styleCombo->setCurrentText(prev);
+    }
+}
+
+void RawAssEditorPanel::setTranslationReferenceVisible(bool visible) {
+    m_showRef = visible;
+    if (m_refToggleBtn) {
+        const QSignalBlocker b(m_refToggleBtn);
+        m_refToggleBtn->setChecked(visible);
+    }
+    if (m_refLabel) {
+        m_refLabel->setVisible(visible);
+        if (visible) {
+            updateTranslationReference();
+        }
+    }
+}
+
+void RawAssEditorPanel::insertLineBreak() {
+    QPlainTextEdit* editor = activeTextEdit();
+    if (!editor || !isEnabled()) {
+        return;
+    }
+    editor->insertPlainText(m_mode == SubtitleEditorMode::CleanText ? QStringLiteral("\n") : QStringLiteral("\\N"));
+    editor->setFocus();
+}
+
+void RawAssEditorPanel::updateTranslationReference() {
+    if (!m_refLabel || !m_showRef) {
+        return;
+    }
+    if (!m_model || m_activeRow <= 0) {
+        m_refLabel->setText(QStringLiteral("Prev: —"));
+        return;
+    }
+    if (const auto* prev = m_model->eventAt(m_activeRow - 1)) {
+        const QString prevText = QString::fromStdString(prev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral(" / "));
+        m_refLabel->setText(QStringLiteral("Prev #%1: %2").arg(m_activeRow).arg(prevText.isEmpty() ? QStringLiteral("(empty)") : prevText));
+    } else {
+        m_refLabel->setText(QStringLiteral("Prev: —"));
     }
 }
 
@@ -287,7 +390,7 @@ void RawAssEditorPanel::refreshFromModel() {
     const QSignalBlocker b2(m_layerSpin);
     const QSignalBlocker b3(m_startEdit);
     const QSignalBlocker b4(m_endEdit);
-    const QSignalBlocker b5(m_styleEdit);
+    const QSignalBlocker b5(m_styleCombo);
     const QSignalBlocker b6(m_actorEdit);
     const QSignalBlocker b7(m_textEdit);
     const QSignalBlocker b8(m_cleanTextEdit);
@@ -297,6 +400,8 @@ void RawAssEditorPanel::refreshFromModel() {
     if (!ev) {
         m_textEdit->clear();
         m_cleanTextEdit->clear();
+        if (m_durationLabel) m_durationLabel->setText(QStringLiteral("0.00s"));
+        updateTranslationReference();
         m_syncing = false;
         return;
     }
@@ -305,7 +410,17 @@ void RawAssEditorPanel::refreshFromModel() {
     m_layerSpin->setValue(ev->layer);
     m_startEdit->setText(QString::fromStdString(ev->start.toString()));
     m_endEdit->setText(QString::fromStdString(ev->end.toString()));
-    m_styleEdit->setText(QString::fromStdString(ev->style));
+    if (m_durationLabel) {
+        const double durSec = static_cast<double>(std::max<int64_t>(0, ev->durationMs())) / 1000.0;
+        m_durationLabel->setText(QStringLiteral("%1s").arg(durSec, 0, 'f', 2));
+    }
+    const QString evStyle = QString::fromStdString(ev->style);
+    if (m_styleCombo) {
+        if (!evStyle.isEmpty() && m_styleCombo->findText(evStyle) < 0) {
+            m_styleCombo->addItem(evStyle);
+        }
+        m_styleCombo->setCurrentText(evStyle);
+    }
     m_actorEdit->setText(QString::fromStdString(ev->actor));
 
     const QString newRaw = QString::fromStdString(ev->text);
@@ -329,6 +444,7 @@ void RawAssEditorPanel::refreshFromModel() {
     }
 
     updateStatusIndicators(*ev);
+    updateTranslationReference();
     m_syncing = false;
 }
 
@@ -458,7 +574,7 @@ void RawAssEditorPanel::commitMetadataChange() {
     if (updated.end < updated.start) {
         updated.end = updated.start;
     }
-    updated.style = m_styleEdit->text().toStdString();
+    updated.style = m_styleCombo ? m_styleCombo->currentText().trimmed().toStdString() : std::string();
     updated.actor = m_actorEdit->text().toStdString();
 
     // Revert malformed or clamped timestamps in the line edits immediately

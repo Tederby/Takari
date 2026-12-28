@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
 #include <QCursor>
 #include <QDir>
 #include <QFile>
@@ -26,7 +27,9 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QSaveFile>
+#include <QSettings>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringList>
@@ -115,7 +118,7 @@ void TakariDockTitleBar::setTitle(const QString& title) {
 
 void TakariDockTitleBar::paintEvent(QPaintEvent* /*event*/) {
     QPainter p(this);
-    p.fillRect(rect(), m_focused ? QColor(34, 38, 54) : QColor(31, 34, 45));
+    p.fillRect(rect(), m_focused ? QColor(32, 35, 44) : QColor(25, 27, 33));
 
     // Top 2px Steel Blue focus indicator (zero layout reflow; pure repaint)
     if (m_focused) {
@@ -123,14 +126,15 @@ void TakariDockTitleBar::paintEvent(QPaintEvent* /*event*/) {
     }
 
     // Bottom hairline
-    p.setPen(QColor(42, 46, 62));
+    p.setPen(QColor(38, 41, 50));
     p.drawLine(0, height() - 1, width(), height() - 1);
 
     QFont f = font();
+    f.setPointSizeF(8.5);
     f.setWeight(QFont::DemiBold);
     p.setFont(f);
-    p.setPen(m_focused ? QColor(233, 234, 240) : QColor(155, 162, 184));
-    p.drawText(rect().adjusted(10, 2, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, m_title);
+    p.setPen(m_focused ? QColor(232, 234, 240) : QColor(142, 147, 162));
+    p.drawText(rect().adjusted(9, 2, -9, 0), Qt::AlignVCenter | Qt::AlignLeft, m_title);
 }
 
 MainWindow::MainWindow(QWidget* parent)
@@ -143,6 +147,8 @@ MainWindow::MainWindow(QWidget* parent)
     QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
 
     setDockNestingEnabled(true);
+    setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
     setAcceptDrops(true);
     setWindowIcon(QIcon(QStringLiteral(":/icons/takari.svg")));
     resize(1440, 900);
@@ -177,7 +183,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     setupDockWorkspace();
     setupMenusAndToolbar();
-    resetPremiereLayout();
+    loadSessionSettings();
 
     connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool) {
         updateWindowTitle();
@@ -192,7 +198,7 @@ MainWindow::MainWindow(QWidget* parent)
                 static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0))
             );
         }
-        if (m_subtitleGrid && m_subtitleGrid->currentIndex().row() == row) {
+        if (currentGridSourceRow() == row) {
             if (const auto* ev = m_model->eventAt(row)) {
                 m_programMonitor->setPreviewSubtitleText(QString::fromStdString(ev->visibleText()));
             }
@@ -309,6 +315,9 @@ MainWindow::~MainWindow() {
     if (m_model) {
         m_model->disconnect(this);
     }
+    if (m_gridPanel) {
+        m_gridPanel->disconnect(this);
+    }
     if (m_subtitleGrid && m_subtitleGrid->selectionModel()) {
         m_subtitleGrid->selectionModel()->disconnect(this);
     }
@@ -319,72 +328,77 @@ void MainWindow::setupDockWorkspace() {
     m_programMonitor = new ProgramMonitorPanel(this);
     setCentralWidget(m_programMonitor);
 
-    // Left: Effect Controls (Inspector)
+    // Properties / Effect Controls (Collapsible NLE Inspector)
     m_effectControls = new EffectControlsPanel(m_model, m_undoStack, this);
-    m_effectDock = new QDockWidget(QStringLiteral("Effect Controls"), this);
+    m_effectDock = new QDockWidget(QStringLiteral("Properties"), this);
     m_effectDock->setObjectName(QStringLiteral("EffectControlsDock"));
-    m_effectTitleBar = new TakariDockTitleBar(QStringLiteral("Effect Controls"), m_effectDock);
+    m_effectTitleBar = new TakariDockTitleBar(QStringLiteral("Properties"), m_effectDock);
     m_effectDock->setTitleBarWidget(m_effectTitleBar);
     m_effectDock->setWidget(m_effectControls);
-    m_effectDock->setMinimumWidth(270);
+    m_effectDock->setMinimumWidth(250);
 
-    // Right: Subtitle Grid (virtualized QTableView with multi-select ExtendedSelection + inline editing)
-    m_subtitleGrid = new QTableView(this);
-    m_subtitleGrid->setModel(m_model);
-    m_subtitleGrid->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_subtitleGrid->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_subtitleGrid->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
-    m_subtitleGrid->setAlternatingRowColors(true);
-    m_subtitleGrid->verticalHeader()->setVisible(false);
-    m_subtitleGrid->verticalHeader()->setDefaultSectionSize(22);
-    m_subtitleGrid->horizontalHeader()->setStretchLastSection(true);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColIndex, 44);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColLayer, 32);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColStart, 88);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColEnd, 88);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColDuration, 56);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColStyle, 90);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColActor, 80);
-    m_subtitleGrid->setColumnWidth(SubtitleTableModel::ColCps, 48);
-
+    // Subtitle Grid (Virtualized QTableView + Instant Search/Filter + Context Menu)
+    m_gridPanel = new SubtitleGridPanel(m_model, this);
+    m_subtitleGrid = m_gridPanel->tableView();
     m_gridDock = new QDockWidget(QStringLiteral("Subtitle Grid"), this);
     m_gridDock->setObjectName(QStringLiteral("SubtitleGridDock"));
     m_gridTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Grid"), m_gridDock);
     m_gridDock->setTitleBarWidget(m_gridTitleBar);
-    m_gridDock->setWidget(m_subtitleGrid);
+    m_gridDock->setWidget(m_gridPanel);
     m_gridDock->setMinimumWidth(260);
 
-    // Subtitle Editor (Clean Text + Raw ASS dual mode)
+    // Subtitle Editor (Clean Text + Raw ASS dual mode + Translation Reference)
     m_rawAssEditor = new RawAssEditorPanel(m_model, m_undoStack, this);
     m_rawEditorDock = new QDockWidget(QStringLiteral("Subtitle Editor"), this);
     m_rawEditorDock->setObjectName(QStringLiteral("RawAssEditorDock"));
     m_rawEditorTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Editor"), m_rawEditorDock);
     m_rawEditorDock->setTitleBarWidget(m_rawEditorTitleBar);
     m_rawEditorDock->setWidget(m_rawAssEditor);
-    m_rawEditorDock->setMinimumWidth(260);
+    m_rawEditorDock->setMinimumWidth(280);
 
-    // Bottom: Multi-Track NLE Timeline
+    // Dedicated Karaoke Workbench Dock (decoupled from Timeline tracks)
+    m_karaokeWorkbench = new KaraokeWorkbenchPanel(this);
+    m_karaokeDock = new QDockWidget(QStringLiteral("Karaoke Workbench"), this);
+    m_karaokeDock->setObjectName(QStringLiteral("KaraokeWorkbenchDock"));
+    m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Karaoke Workbench"), m_karaokeDock);
+    m_karaokeDock->setTitleBarWidget(m_karaokeTitleBar);
+    m_karaokeDock->setWidget(m_karaokeWorkbench);
+    m_karaokeDock->setMinimumWidth(300);
+
+    // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
+    m_timeline->setKaraokeWorkbench(m_karaokeWorkbench);
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
     m_timelineDock->setObjectName(QStringLiteral("TimelineDock"));
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
     m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
     m_timelineDock->setWidget(m_timeline);
 
-    connect(m_subtitleGrid->selectionModel(), &QItemSelectionModel::currentRowChanged,
-            this, [this](const QModelIndex& current, const QModelIndex&) {
-                if (!m_syncingSelection) {
-                    onActiveRowChanged(current.isValid() ? current.row() : -1);
-                }
-            });
-    connect(m_subtitleGrid->selectionModel(), &QItemSelectionModel::selectionChanged,
-            this, [this](const QItemSelection&, const QItemSelection&) {
-                if (!m_syncingSelection) {
-                    onGridSelectionChanged();
-                }
-            });
+    connect(m_gridPanel, &SubtitleGridPanel::activeSourceRowChanged, this, [this](int sourceRow) {
+        if (!m_syncingSelection) {
+            onActiveRowChanged(sourceRow);
+        }
+    });
+    connect(m_gridPanel, &SubtitleGridPanel::sourceSelectionChanged, this, [this]() {
+        if (!m_syncingSelection) {
+            onGridSelectionChanged();
+        }
+    });
+    connect(m_gridPanel, &SubtitleGridPanel::insertAtPlayheadRequested, this, &MainWindow::insertLineAtPlayhead);
+    connect(m_gridPanel, &SubtitleGridPanel::insertAfterSelectedRequested, this, &MainWindow::insertLineAfterSelected);
+    connect(m_gridPanel, &SubtitleGridPanel::duplicateRequested, this, &MainWindow::duplicateSelectedLines);
+    connect(m_gridPanel, &SubtitleGridPanel::splitAtPlayheadRequested, this, &MainWindow::liveSplitAtPlayhead);
+    connect(m_gridPanel, &SubtitleGridPanel::joinSelectedRequested, this, &MainWindow::joinSelectedLines);
+    connect(m_gridPanel, &SubtitleGridPanel::toggleCommentRequested, this, &MainWindow::toggleSelectedComment);
+    connect(m_gridPanel, &SubtitleGridPanel::assignStyleRequested, this, &MainWindow::assignStyleToSelected);
+    connect(m_gridPanel, &SubtitleGridPanel::sortByStartRequested, this, &MainWindow::sortScriptByStartTime);
+    connect(m_gridPanel, &SubtitleGridPanel::copyPlainTextRequested, this, &MainWindow::copySelectedPlainText);
+    connect(m_gridPanel, &SubtitleGridPanel::deleteRequested, this, &MainWindow::deleteSelectedLine);
+    connect(m_gridPanel, &SubtitleGridPanel::rippleDeleteRequested, this, &MainWindow::rippleDeleteSelectedLines);
 
-    // Program Monitor <-> Timeline bidirectional sync
+    // Program Monitor <-> Timeline bidirectional sync + quick-start empty-state actions
+    connect(m_programMonitor, &ProgramMonitorPanel::openMediaRequested, this, &MainWindow::openMediaFileDialog);
+    connect(m_programMonitor, &ProgramMonitorPanel::openSubtitleRequested, this, &MainWindow::openSubtitleFileDialog);
     connect(m_programMonitor, &ProgramMonitorPanel::seekRequested, this, &MainWindow::setPlayheadMs);
     connect(m_programMonitor, &ProgramMonitorPanel::positionChanged, this, [this](int64_t ms) {
         m_playheadMs = ms;
@@ -418,6 +432,12 @@ void MainWindow::setupDockWorkspace() {
         setPlayheadMs(ms);
     });
     connect(m_timeline, &TimelinePanel::rowSelected, this, &MainWindow::selectRow);
+    connect(m_timeline, &TimelinePanel::clipDoubleClicked, this, [this](int row) {
+        selectRow(row);
+        if (m_rawAssEditor) {
+            m_rawAssEditor->focusTextEditor(false);
+        }
+    });
     connect(m_timeline, &TimelinePanel::selectionChanged, this, [this](const QVector<int>& rows, int primaryRow) {
         if (m_syncingSelection) {
             return;
@@ -435,6 +455,10 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::splitAtMarkersRequested, this, &MainWindow::splitSelectedAtMarkers);
     connect(m_timeline, &TimelinePanel::karaokeTapModeToggled, this, [this](bool enabled) {
         if (enabled) {
+            if (m_karaokeDock && !m_karaokeDock->isVisible()) {
+                m_karaokeDock->show();
+                m_karaokeDock->raise();
+            }
             startKaraokeAutoSyllabify(false);
         } else {
             m_karaokeSession.reset();
@@ -469,17 +493,290 @@ void MainWindow::setupDockWorkspace() {
 }
 
 void MainWindow::resetPremiereLayout() {
-    addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
-    addDockWidget(Qt::RightDockWidgetArea, m_gridDock);
-    addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
-    addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+    applyWorkspaceLayout(m_workspace);
+}
 
-    splitDockWidget(m_rawEditorDock, m_gridDock, Qt::Vertical);
+void MainWindow::resetActiveWorkspaceLayout() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.remove(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(m_workspace)));
+    }
+    applyWorkspaceLayout(m_workspace);
+    statusBar()->showMessage(QStringLiteral("Reset %1 workspace layout").arg(workspacePresetName(m_workspace)), 2000);
+}
 
-    m_effectDock->show();
-    m_gridDock->show();
-    m_rawEditorDock->show();
-    m_timelineDock->show();
+void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedState) {
+    if (m_panelMaximized) {
+        toggleMaximizePanelUnderCursor();
+    }
+    if (m_workspace != preset) {
+        saveWorkspaceState();
+    }
+    m_workspace = preset;
+    if (m_workspaceBar) {
+        m_workspaceBar->setActiveWorkspace(preset);
+    }
+
+    const bool restored = restoreSavedState && restoreWorkspaceState(preset);
+    if (!restored) {
+        applyWorkspaceLayout(preset);
+    }
+
+    // Apply workspace-specific ergonomic defaults (audio lane height & translation ref)
+    if (m_timeline && m_timeline->canvas()) {
+        if (preset == WorkspacePreset::Karaoke) {
+            m_timeline->canvas()->setAudioLaneHeight(104);
+        } else if (preset == WorkspacePreset::Typesetting) {
+            m_timeline->canvas()->setAudioLaneHeight(50);
+        } else {
+            m_timeline->canvas()->setAudioLaneHeight(58);
+        }
+    }
+    if (m_rawAssEditor) {
+        m_rawAssEditor->setTranslationReferenceVisible(preset == WorkspacePreset::Review);
+    }
+    statusBar()->showMessage(QStringLiteral("Workspace: %1").arg(workspacePresetName(preset)), 2000);
+}
+
+void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
+    // Detach and re-place docks deterministically with explicit NLE proportions
+    removeDockWidget(m_effectDock);
+    removeDockWidget(m_gridDock);
+    removeDockWidget(m_rawEditorDock);
+    removeDockWidget(m_timelineDock);
+    removeDockWidget(m_karaokeDock);
+
+    m_effectDock->setFloating(false);
+    m_gridDock->setFloating(false);
+    m_rawEditorDock->setFloating(false);
+    m_timelineDock->setFloating(false);
+    m_karaokeDock->setFloating(false);
+
+    switch (preset) {
+        case WorkspacePreset::Subtitling: {
+            // Default general-purpose workspace:
+            // Top: Properties (left) | Program Monitor (center) | Subtitle Editor (right)
+            // Bottom (100% width): Full-width Subtitle Grid stacked cleanly above Timeline
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            splitDockWidget(m_gridDock, m_timelineDock, Qt::Vertical);
+
+            m_effectDock->show();
+            m_rawEditorDock->show();
+            m_gridDock->show();
+            m_timelineDock->show();
+            m_karaokeDock->hide();
+
+            resizeDocks({m_effectDock, m_rawEditorDock}, {268, 390}, Qt::Horizontal);
+            resizeDocks({m_gridDock, m_timelineDock}, {190, 220}, Qt::Vertical);
+            break;
+        }
+        case WorkspacePreset::Typesetting: {
+            // Visual Typesetting workspace:
+            // Maximize Program Monitor; right side has Properties + Editor; slim tabbed bottom
+            addDockWidget(Qt::RightDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            splitDockWidget(m_effectDock, m_rawEditorDock, Qt::Vertical);
+            tabifyDockWidget(m_timelineDock, m_gridDock);
+
+            m_effectDock->show();
+            m_rawEditorDock->show();
+            m_timelineDock->show();
+            m_gridDock->show();
+            m_karaokeDock->hide();
+            m_timelineDock->raise();
+
+            resizeDocks({m_effectDock}, {320}, Qt::Horizontal);
+            resizeDocks({m_effectDock, m_rawEditorDock}, {360, 180}, Qt::Vertical);
+            resizeDocks({m_timelineDock}, {205}, Qt::Vertical);
+            break;
+        }
+        case WorkspacePreset::Karaoke: {
+            // MV / OP-ED Karaoke workspace:
+            // Right side: dedicated Karaoke Workbench + Subtitle Editor; Bottom: tall Audio Timeline
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            splitDockWidget(m_karaokeDock, m_rawEditorDock, Qt::Vertical);
+            tabifyDockWidget(m_timelineDock, m_gridDock);
+
+            m_effectDock->hide();
+            m_karaokeDock->show();
+            m_rawEditorDock->show();
+            m_timelineDock->show();
+            m_gridDock->show();
+            m_timelineDock->raise();
+
+            resizeDocks({m_karaokeDock}, {460}, Qt::Horizontal);
+            resizeDocks({m_karaokeDock, m_rawEditorDock}, {210, 175}, Qt::Vertical);
+            resizeDocks({m_timelineDock}, {285}, Qt::Vertical);
+            break;
+        }
+        case WorkspacePreset::Review: {
+            // Translation & Full-Script Review workspace:
+            // Spacious Translation Editor on Right + Tall Full-Width Subtitle Grid at Bottom
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            tabifyDockWidget(m_gridDock, m_timelineDock);
+
+            m_effectDock->hide();
+            m_karaokeDock->hide();
+            m_rawEditorDock->show();
+            m_gridDock->show();
+            m_timelineDock->show();
+            m_gridDock->raise();
+
+            resizeDocks({m_rawEditorDock}, {450}, Qt::Horizontal);
+            resizeDocks({m_gridDock}, {340}, Qt::Vertical);
+            break;
+        }
+    }
+}
+
+void MainWindow::saveWorkspaceState() const {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    settings.setValue(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
+}
+
+bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return false;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    const QByteArray state = settings.value(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(preset))).toByteArray();
+    if (state.isEmpty()) {
+        return false;
+    }
+    // Always ensure docks are attached before restoreState so Qt restores visibility & split ratios reliably
+    applyWorkspaceLayout(preset);
+    return restoreState(state);
+}
+
+void MainWindow::loadSessionSettings() {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        applyWorkspaceLayout(WorkspacePreset::Subtitling);
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    m_recentFiles = settings.value(QStringLiteral("files/recent")).toStringList();
+    rebuildRecentFilesMenu();
+
+    const QByteArray geom = settings.value(QStringLiteral("window/geometry")).toByteArray();
+    if (!geom.isEmpty()) {
+        restoreGeometry(geom);
+    }
+    const WorkspacePreset savedWs = workspacePresetFromKey(
+        settings.value(QStringLiteral("workspaces/active"), QStringLiteral("subtitling")).toString()
+    );
+    setWorkspacePreset(savedWs, true);
+}
+
+void MainWindow::saveSessionSettings() const {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("workspaces/active"), workspacePresetKey(m_workspace));
+    settings.setValue(QStringLiteral("files/recent"), m_recentFiles);
+    saveWorkspaceState();
+}
+
+void MainWindow::addRecentFile(const QString& filePath) {
+    const QString cleaned = QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath());
+    if (cleaned.isEmpty()) {
+        return;
+    }
+    m_recentFiles.removeAll(cleaned);
+    m_recentFiles.prepend(cleaned);
+    while (m_recentFiles.size() > 10) {
+        m_recentFiles.removeLast();
+    }
+    rebuildRecentFilesMenu();
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(QStringLiteral("files/recent"), m_recentFiles);
+    }
+}
+
+void MainWindow::rebuildRecentFilesMenu() {
+    if (!m_recentFilesMenu) {
+        return;
+    }
+    m_recentFilesMenu->clear();
+    if (m_recentFiles.isEmpty()) {
+        auto* emptyAct = m_recentFilesMenu->addAction(QStringLiteral("(No Recent Files)"));
+        emptyAct->setEnabled(false);
+        return;
+    }
+    for (const QString& path : m_recentFiles) {
+        const QFileInfo fi(path);
+        const QString label = QStringLiteral("%1  (%2)").arg(fi.fileName(), fi.path());
+        m_recentFilesMenu->addAction(label, this, [this, path]() {
+            const QString ext = QFileInfo(path).suffix().toLower();
+            if (isSubtitleExtension(ext)) {
+                if (maybeSaveBeforeDiscard()) {
+                    openFile(path);
+                }
+            } else if (isMediaExtension(ext)) {
+                openMediaFile(path);
+            }
+        });
+    }
+    m_recentFilesMenu->addSeparator();
+    m_recentFilesMenu->addAction(QStringLiteral("Clear Recent Files"), this, [this]() {
+        m_recentFiles.clear();
+        rebuildRecentFilesMenu();
+        if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+            QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+            settings.remove(QStringLiteral("files/recent"));
+        }
+    });
+}
+
+void MainWindow::openSubtitleFileDialog() {
+    if (!maybeSaveBeforeDiscard()) {
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("Open Subtitle Script"),
+        QString(),
+        QStringLiteral("ASS/SSA Subtitles (*.ass *.ssa);;All Files (*)")
+    );
+    if (!path.isEmpty() && !openFile(path)) {
+        QMessageBox::warning(this, QStringLiteral("Open Failed"), QStringLiteral("Could not open subtitle file."));
+    }
+}
+
+void MainWindow::openMediaFileDialog() {
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("Open Video or Audio Media"),
+        QString(),
+        QStringLiteral("Media Files (*.mkv *.mp4 *.webm *.mov *.avi *.ts *.m2ts *.mp3 *.flac *.wav *.ogg *.opus *.m4a);;All Files (*)")
+    );
+    if (!path.isEmpty() && !openMediaFile(path)) {
+        QMessageBox::warning(this, QStringLiteral("Media Failed"), QStringLiteral("Could not load media file."));
+    }
+}
+
+int MainWindow::currentGridSourceRow() const {
+    return m_gridPanel ? m_gridPanel->currentSourceRow() : -1;
 }
 
 void MainWindow::setupMenusAndToolbar() {
@@ -490,37 +787,16 @@ void MainWindow::setupMenusAndToolbar() {
             newDocument();
         }
     });
-    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, [this]() {
-        if (!maybeSaveBeforeDiscard()) {
-            return;
-        }
-        const QString path = QFileDialog::getOpenFileName(
-            this,
-            QStringLiteral("Open Subtitle Script"),
-            QString(),
-            QStringLiteral("ASS/SSA Subtitles (*.ass *.ssa);;All Files (*)")
-        );
-        if (!path.isEmpty() && !openFile(path)) {
-            QMessageBox::warning(this, QStringLiteral("Open Failed"), QStringLiteral("Could not open subtitle file."));
-        }
-    });
+    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, &MainWindow::openSubtitleFileDialog);
     auto* openMediaAct = fileMenu->addAction(
         QIcon(QStringLiteral(":/icons/open-media.svg")),
         QStringLiteral("Open &Video / Audio..."),
         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
         this,
-        [this]() {
-            const QString path = QFileDialog::getOpenFileName(
-                this,
-                QStringLiteral("Open Video or Audio Media"),
-                QString(),
-                QStringLiteral("Media Files (*.mkv *.mp4 *.webm *.mov *.avi *.ts *.m2ts *.mp3 *.flac *.wav *.ogg *.opus *.m4a);;All Files (*)")
-            );
-            if (!path.isEmpty() && !openMediaFile(path)) {
-                QMessageBox::warning(this, QStringLiteral("Media Failed"), QStringLiteral("Could not load media file."));
-            }
-        }
+        &MainWindow::openMediaFileDialog
     );
+    m_recentFilesMenu = fileMenu->addMenu(QStringLiteral("Open &Recent"));
+    rebuildRecentFilesMenu();
     auto* saveAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/save.svg")), QStringLiteral("&Save"), QKeySequence::Save, this, [this]() {
         if (m_currentFilePath.isEmpty()) {
             const QString path = QFileDialog::getSaveFileName(
@@ -571,6 +847,8 @@ void MainWindow::setupMenusAndToolbar() {
     editMenu->addAction(QStringLiteral("Select &All\tCtrl+A"), this, &MainWindow::selectAllLines);
     editMenu->addAction(QStringLiteral("Dese&lect All"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
                         this, &MainWindow::deselectAllLines);
+    editMenu->addAction(QStringLiteral("&Filter Subtitle Grid..."), QKeySequence::Find,
+                        this, &MainWindow::focusGridFilter);
     editMenu->addSeparator();
 
     auto* insertAtPlayheadAct = editMenu->addAction(
@@ -636,6 +914,11 @@ void MainWindow::setupMenusAndToolbar() {
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { snapLineBoundaryToPlayhead(false); });
     subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { snapLineBoundaryToPlayhead(true); });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("&Join Selected Lines (\\N)"), QKeySequence(Qt::CTRL | Qt::Key_J),
+                            this, [this]() { joinSelectedLines(QStringLiteral("\\N")); });
+    subtitleMenu->addAction(QStringLiteral("&Sort Script by Start Time"), this, &MainWindow::sortScriptByStartTime);
+    subtitleMenu->addAction(QStringLiteral("Copy &Plain Text"), this, &MainWindow::copySelectedPlainText);
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("Remove &Karaoke Tags (\\k/\\kf/\\ko)"), this, &MainWindow::stripKaraokeFromSelected);
 
@@ -749,16 +1032,24 @@ void MainWindow::setupMenusAndToolbar() {
 
     // 7. &Window
     auto* windowMenu = menuBar()->addMenu(QStringLiteral("&Window"));
+    auto* wsMenu = windowMenu->addMenu(QStringLiteral("&Workspaces"));
+    wsMenu->addAction(QStringLiteral("&Subtitling (Default)"), this, [this]() { setWorkspacePreset(WorkspacePreset::Subtitling); });
+    wsMenu->addAction(QStringLiteral("&Typesetting"), this, [this]() { setWorkspacePreset(WorkspacePreset::Typesetting); });
+    wsMenu->addAction(QStringLiteral("&Karaoke"), this, [this]() { setWorkspacePreset(WorkspacePreset::Karaoke); });
+    wsMenu->addAction(QStringLiteral("&Review && Translation"), this, [this]() { setWorkspacePreset(WorkspacePreset::Review); });
+    windowMenu->addSeparator();
     windowMenu->addAction(m_effectDock->toggleViewAction());
     windowMenu->addAction(m_rawEditorDock->toggleViewAction());
     windowMenu->addAction(m_gridDock->toggleViewAction());
     windowMenu->addAction(m_timelineDock->toggleViewAction());
+    windowMenu->addAction(m_karaokeDock->toggleViewAction());
     windowMenu->addSeparator();
     windowMenu->addAction(QStringLiteral("&Maximize / Restore Panel Under Cursor\t`"), this, &MainWindow::toggleMaximizePanelUnderCursor);
-    windowMenu->addAction(QStringLiteral("&Reset Premiere Layout"), this, &MainWindow::resetPremiereLayout);
+    windowMenu->addAction(QStringLiteral("&Reset Current Workspace Layout"), this, &MainWindow::resetActiveWorkspaceLayout);
 
-    // Main Toolbar — clean monochrome vector icons with text beside icon
+    // Main Toolbar — monochrome tool actions left, flat NLE Workspace Switcher centered
     auto* toolbar = addToolBar(QStringLiteral("Main"));
+    toolbar->setObjectName(QStringLiteral("MainToolBar"));
     toolbar->setMovable(false);
     toolbar->setIconSize(QSize(15, 15));
     toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -781,6 +1072,21 @@ void MainWindow::setupMenusAndToolbar() {
     toolbar->addWidget(insertToolBtn);
     toolbar->addAction(deleteAct);
     toolbar->addAction(addEditAct);
+
+    auto* leftSpacer = new QWidget(toolbar);
+    leftSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(leftSpacer);
+
+    m_workspaceBar = new WorkspaceSwitcherBar(toolbar);
+    m_workspaceBar->setActiveWorkspace(m_workspace);
+    connect(m_workspaceBar, &WorkspaceSwitcherBar::workspaceSelected, this, [this](WorkspacePreset preset) {
+        setWorkspacePreset(preset, true);
+    });
+    toolbar->addWidget(m_workspaceBar);
+
+    auto* rightSpacer = new QWidget(toolbar);
+    rightSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(rightSpacer);
 }
 
 bool MainWindow::hasUnsavedChanges() const noexcept {
@@ -989,6 +1295,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
+    saveSessionSettings();
     clearRecoveryFiles();
     event->accept();
 }
@@ -1519,6 +1826,7 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
         if (m_gridDock) m_gridDock->setVisible(m_preMaxGridVisible);
         if (m_rawEditorDock) m_rawEditorDock->setVisible(m_preMaxRawVisible);
         if (m_timelineDock) m_timelineDock->setVisible(m_preMaxTimelineVisible);
+        if (m_karaokeDock) m_karaokeDock->setVisible(m_preMaxKaraokeVisible);
         if (!m_preMaximizeState.isEmpty()) {
             restoreState(m_preMaximizeState);
         }
@@ -1537,6 +1845,7 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
     if (underCursor(m_timelineDock)) target = m_timelineDock;
     else if (underCursor(m_gridDock)) target = m_gridDock;
     else if (underCursor(m_rawEditorDock)) target = m_rawEditorDock;
+    else if (underCursor(m_karaokeDock)) target = m_karaokeDock;
     else if (underCursor(m_effectDock)) target = m_effectDock;
     else if (underCursor(m_programMonitor)) target = m_programMonitor;
     else {
@@ -1545,6 +1854,7 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
         if (fw && m_timelineDock && (fw == m_timelineDock || m_timelineDock->isAncestorOf(fw))) target = m_timelineDock;
         else if (fw && m_gridDock && (fw == m_gridDock || m_gridDock->isAncestorOf(fw))) target = m_gridDock;
         else if (fw && m_rawEditorDock && (fw == m_rawEditorDock || m_rawEditorDock->isAncestorOf(fw))) target = m_rawEditorDock;
+        else if (fw && m_karaokeDock && (fw == m_karaokeDock || m_karaokeDock->isAncestorOf(fw))) target = m_karaokeDock;
         else if (fw && m_effectDock && (fw == m_effectDock || m_effectDock->isAncestorOf(fw))) target = m_effectDock;
         else target = m_programMonitor;
     }
@@ -1554,11 +1864,13 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
     m_preMaxGridVisible = m_gridDock && m_gridDock->isVisible();
     m_preMaxRawVisible = m_rawEditorDock && m_rawEditorDock->isVisible();
     m_preMaxTimelineVisible = m_timelineDock && m_timelineDock->isVisible();
+    m_preMaxKaraokeVisible = m_karaokeDock && m_karaokeDock->isVisible();
 
     if (m_effectDock) m_effectDock->setVisible(target == m_effectDock);
     if (m_gridDock) m_gridDock->setVisible(target == m_gridDock);
     if (m_rawEditorDock) m_rawEditorDock->setVisible(target == m_rawEditorDock);
     if (m_timelineDock) m_timelineDock->setVisible(target == m_timelineDock);
+    if (m_karaokeDock) m_karaokeDock->setVisible(target == m_karaokeDock);
     if (m_programMonitor) m_programMonitor->setVisible(target == m_programMonitor);
 
     m_panelMaximized = true;
@@ -1566,7 +1878,7 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
 }
 
 void MainWindow::jumpVideoToLineBoundary(bool toEnd) {
-    const int row = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int row = currentGridSourceRow();
     const auto* ev = m_model ? m_model->eventAt(row) : nullptr;
     if (!ev) {
         return;
@@ -1583,7 +1895,7 @@ void MainWindow::jumpVideoToLineBoundary(bool toEnd) {
 }
 
 void MainWindow::snapLineBoundaryToPlayhead(bool snapEnd) {
-    const int row = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int row = currentGridSourceRow();
     const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
     if (!orig) {
         return;
@@ -1688,6 +2000,7 @@ bool MainWindow::openFile(const QString& filePath) {
     }
 
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
+    addRecentFile(filePath);
     updateWindowTitle();
     scheduleLiveAssSync();
     statusBar()->showMessage(QStringLiteral("Opened %1 (%2 lines)")
@@ -1706,6 +2019,7 @@ bool MainWindow::saveFile(const QString& filePath) {
     m_undoStack->setClean();
     m_recoveredUnsaved = false;
     clearRecoveryFiles();
+    addRecentFile(filePath);
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("Saved %1").arg(QFileInfo(filePath).fileName()), 3000);
     return true;
@@ -1716,6 +2030,7 @@ bool MainWindow::openMediaFile(const QString& filePath) {
         return false;
     }
     m_currentMediaPath = filePath;
+    addRecentFile(filePath);
     m_audioExtractor->analyzeFile(filePath);
     scheduleLiveAssSync();
     statusBar()->showMessage(QStringLiteral("Loaded media: %1").arg(QFileInfo(filePath).fileName()), 4000);
@@ -1750,23 +2065,8 @@ void MainWindow::selectRows(const std::set<int>& rows, int primaryRow) {
     if (resolvedPrimary >= 0) {
         m_lastActiveRow = resolvedPrimary;
     }
-    if (auto* selModel = m_subtitleGrid->selectionModel()) {
-        selModel->clearSelection();
-        QItemSelection selection;
-        const int lastCol = std::max(0, m_model->columnCount() - 1);
-        for (const int r : valid) {
-            selection.select(m_model->index(r, 0), m_model->index(r, lastCol));
-        }
-        if (!selection.isEmpty()) {
-            selModel->select(selection, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-        }
-        if (resolvedPrimary >= 0) {
-            const QModelIndex primaryIdx = m_model->index(resolvedPrimary, 0);
-            selModel->setCurrentIndex(primaryIdx, QItemSelectionModel::NoUpdate);
-            m_subtitleGrid->scrollTo(primaryIdx, QAbstractItemView::EnsureVisible);
-        } else {
-            selModel->setCurrentIndex(QModelIndex(), QItemSelectionModel::NoUpdate);
-        }
+    if (m_gridPanel) {
+        m_gridPanel->selectSourceRows(valid, resolvedPrimary);
     }
     m_timeline->setSelectedRows(valid, resolvedPrimary);
     m_syncingSelection = false;
@@ -1783,7 +2083,7 @@ void MainWindow::selectAllLines() {
     for (int i = 0; i < n; ++i) {
         all.insert(i);
     }
-    const int cur = m_subtitleGrid->currentIndex().row();
+    const int cur = currentGridSourceRow();
     selectRows(all, (cur >= 0 && cur < n) ? cur : 0);
     statusBar()->showMessage(QStringLiteral("Selected all %1 subtitle clips").arg(n), 1500);
 }
@@ -1791,9 +2091,8 @@ void MainWindow::selectAllLines() {
 void MainWindow::deselectAllLines() {
     m_syncingSelection = true;
     m_explicitlyDeselected = true;
-    if (auto* selModel = m_subtitleGrid->selectionModel()) {
-        selModel->clearSelection();
-        selModel->setCurrentIndex(QModelIndex(), QItemSelectionModel::NoUpdate);
+    if (m_gridPanel) {
+        m_gridPanel->clearSelection();
     }
     if (m_timeline) {
         m_timeline->setSelectedRows({}, -1);
@@ -1803,22 +2102,7 @@ void MainWindow::deselectAllLines() {
 }
 
 std::vector<int> MainWindow::selectedRows() const {
-    std::set<int> rows;
-    if (m_subtitleGrid && m_subtitleGrid->selectionModel()) {
-        const auto idxs = m_subtitleGrid->selectionModel()->selectedRows();
-        for (const auto& idx : idxs) {
-            if (idx.isValid() && idx.row() >= 0 && idx.row() < m_model->rowCount()) {
-                rows.insert(idx.row());
-            }
-        }
-        if (rows.empty()) {
-            const int cur = m_subtitleGrid->currentIndex().row();
-            if (cur >= 0 && cur < m_model->rowCount()) {
-                rows.insert(cur);
-            }
-        }
-    }
-    return std::vector<int>(rows.begin(), rows.end());
+    return m_gridPanel ? m_gridPanel->selectedSourceRows() : std::vector<int>{};
 }
 
 void MainWindow::selectNextSubtitle(bool keepTextFocus) {
@@ -1826,7 +2110,7 @@ void MainWindow::selectNextSubtitle(bool keepTextFocus) {
     if (n <= 0) {
         return;
     }
-    const int cur = m_subtitleGrid->currentIndex().row();
+    const int cur = currentGridSourceRow();
     const int next = (cur < 0) ? 0 : std::min(cur + 1, n - 1);
     if (next == cur && cur == n - 1) {
         statusBar()->showMessage(QStringLiteral("At last subtitle line (Ctrl+I to insert new)"), 1500);
@@ -1849,7 +2133,7 @@ void MainWindow::selectPreviousSubtitle(bool keepTextFocus) {
     if (n <= 0) {
         return;
     }
-    const int cur = m_subtitleGrid->currentIndex().row();
+    const int cur = currentGridSourceRow();
     const int prev = (cur < 0) ? 0 : std::max(0, cur - 1);
     if (prev == cur && cur == 0) {
         statusBar()->showMessage(QStringLiteral("At first subtitle line"), 1500);
@@ -1930,7 +2214,7 @@ void MainWindow::syncSelectionToPlayhead() {
     }
 
     // Keep current selection if it still spans the playhead (avoids flickering on overlapping tracks)
-    const int cur = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int cur = currentGridSourceRow();
     if (const auto* ev = m_model->eventAt(cur)) {
         if (ev->start.milliseconds() <= m_playheadMs && m_playheadMs < ev->end.milliseconds()) {
             return;
@@ -1955,7 +2239,7 @@ void MainWindow::reconcileSelectionAfterModelChange() {
         deselectAllLines();
         return;
     }
-    const int cur = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int cur = currentGridSourceRow();
     if (cur >= 0 && cur < n) {
         m_lastActiveRow = cur;
         m_effectControls->setActiveRow(cur);
@@ -1977,7 +2261,7 @@ void MainWindow::setPlayheadMs(int64_t ms) {
 }
 
 int MainWindow::resolveTargetRowForPlayhead(bool requireSpanningForSplit) const {
-    const int selected = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int selected = currentGridSourceRow();
     if (selected >= 0 && selected < m_model->rowCount()) {
         if (!requireSpanningForSplit) {
             return selected;
@@ -2376,6 +2660,10 @@ void MainWindow::splitSelectedAtMarkers() {
 void MainWindow::setKaraokeTapMode(bool enabled) {
     m_timeline->setKaraokeTapMode(enabled);
     if (enabled) {
+        if (m_karaokeDock && !m_karaokeDock->isVisible()) {
+            m_karaokeDock->show();
+            m_karaokeDock->raise();
+        }
         startKaraokeAutoSyllabify(false);
     } else {
         m_karaokeSession.reset();
@@ -2443,7 +2731,7 @@ void MainWindow::startKaraokeAutoSyllabify(bool forceAutoSplit) {
     if (row < 0) {
         return;
     }
-    if (m_subtitleGrid && m_subtitleGrid->currentIndex().row() != row) {
+    if (currentGridSourceRow() != row) {
         selectRow(row);
     }
     loadKaraokeRow(row, forceAutoSplit);
@@ -2667,8 +2955,113 @@ void MainWindow::finalizeKaraokeTap() {
     advanceKaraokeToNextLine();
 }
 
+void MainWindow::joinSelectedLines(const QString& separator) {
+    const auto rows = selectedRows();
+    if (rows.size() < 2) {
+        statusBar()->showMessage(QStringLiteral("Select at least 2 subtitle lines to join"), 2000);
+        return;
+    }
+    std::vector<size_t> indices;
+    indices.reserve(rows.size());
+    for (const int r : rows) {
+        if (r >= 0) {
+            indices.push_back(static_cast<size_t>(r));
+        }
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::joinEvents(after, indices, separator.toStdString());
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Join %1 Subtitle Lines").arg(rows.size())
+    ));
+    selectRow(static_cast<int>(res.activeRow));
+    statusBar()->showMessage(QStringLiteral("Joined %1 lines").arg(rows.size()), 2000);
+}
+
+void MainWindow::sortScriptByStartTime() {
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::sortEventsByStart(after);
+    if (!res.changed) {
+        statusBar()->showMessage(QStringLiteral("Subtitle script is already sorted by start time"), 2000);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Sort Script by Start Time")
+    ));
+    selectRow(0);
+    statusBar()->showMessage(QStringLiteral("Sorted %1 lines chronologically").arg(m_model->rowCount()), 2000);
+}
+
+void MainWindow::assignStyleToSelected(const QString& styleName) {
+    const auto rows = selectedRows();
+    if (rows.empty() || styleName.trimmed().isEmpty()) {
+        return;
+    }
+    const std::string target = styleName.trimmed().toStdString();
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool changed = false;
+    for (const int r : rows) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            auto ev = after.eventAt(static_cast<size_t>(r));
+            if (ev.style != target) {
+                ev.style = target;
+                after.setEvent(static_cast<size_t>(r), std::move(ev));
+                changed = true;
+            }
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Assign Style \"%1\"").arg(styleName)
+    ));
+    statusBar()->showMessage(QStringLiteral("Assigned style \"%1\" to %2 line(s)").arg(styleName).arg(rows.size()), 2000);
+}
+
+void MainWindow::copySelectedPlainText() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    QStringList lines;
+    for (const int r : rows) {
+        if (const auto* ev = m_model->eventAt(r)) {
+            lines.push_back(QString::fromStdString(ev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral("\n")));
+        }
+    }
+    if (auto* cb = QApplication::clipboard()) {
+        cb->setText(lines.join(QLatin1Char('\n')));
+        statusBar()->showMessage(QStringLiteral("Copied %1 subtitle line(s) to clipboard").arg(lines.size()), 1800);
+    }
+}
+
+void MainWindow::focusGridFilter() {
+    if (m_gridDock) {
+        m_gridDock->show();
+        m_gridDock->raise();
+    }
+    if (m_gridPanel) {
+        m_gridPanel->focusSearchBox();
+    }
+}
+
 void MainWindow::insertLineAtPlayhead() {
-    const int current = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int current = currentGridSourceRow();
     core::AssEvent ev;
     ev.start = core::AssTime(m_playheadMs);
     ev.end = ev.start + 3000;
@@ -2714,7 +3107,7 @@ void MainWindow::insertLineForLoopRange() {
         statusBar()->showMessage(QStringLiteral("Set Loop In (I) and Loop Out (O) first"), 2500);
         return;
     }
-    const int current = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    const int current = currentGridSourceRow();
     core::AssEvent ev;
     ev.start = core::AssTime(m_loopInMs);
     ev.end = core::AssTime(m_loopOutMs);
@@ -2739,7 +3132,7 @@ void MainWindow::insertLineForLoopRange() {
 }
 
 void MainWindow::insertLineAfterSelected() {
-    const int current = m_subtitleGrid->currentIndex().row();
+    const int current = currentGridSourceRow();
     const int insertAt = (current >= 0) ? (current + 1) : m_model->rowCount();
 
     core::AssEvent ev;
@@ -2796,12 +3189,12 @@ void MainWindow::deleteSelectedLine() {
 }
 
 void MainWindow::onGridSelectionChanged() {
-    if (!m_subtitleGrid || !m_subtitleGrid->selectionModel()) {
+    if (!m_gridPanel) {
         return;
     }
     const auto rowsVec = selectedRows();
     std::set<int> rowSet(rowsVec.begin(), rowsVec.end());
-    int primary = m_subtitleGrid->currentIndex().row();
+    int primary = currentGridSourceRow();
     if (primary < 0 || !rowSet.contains(primary)) {
         primary = rowSet.empty() ? -1 : *rowSet.begin();
     }
@@ -2884,6 +3277,9 @@ void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
     }
     if (m_timelineTitleBar) {
         m_timelineTitleBar->setFocused(containsWidget(m_timelineDock, newFocusWidget));
+    }
+    if (m_karaokeTitleBar) {
+        m_karaokeTitleBar->setFocused(containsWidget(m_karaokeDock, newFocusWidget));
     }
     if (m_programMonitor) {
         m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));

@@ -362,3 +362,41 @@ TEST(TimelineOpsTest, OverlapSubLanesLayerChangeAndRollingEdit) {
     EXPECT_EQ(doc.eventAt(1).start, AssTime(1000)); // 3500 - 2500 = 1000ms
     EXPECT_EQ(doc.eventAt(1).end, AssTime(3500));   // preserves 2500ms duration
 }
+
+TEST(TimelineOpsTest, JoinEventsAndSortEventsByStart) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.start = AssTime(5000);
+    ev0.end = AssTime(7000);
+    ev0.text = "Third line";
+    doc.setEvent(0, ev0);
+
+    AssEvent ev1 = ev0;
+    ev1.start = AssTime(1000);
+    ev1.end = AssTime(2500);
+    ev1.text = "First line";
+    doc.insertEvent(1, ev1);
+
+    AssEvent ev2 = ev0;
+    ev2.start = AssTime(2500);
+    ev2.end = AssTime(4000);
+    ev2.text = "Second line";
+    doc.insertEvent(2, ev2);
+
+    // Sort chronologically
+    const auto sorted = sortEventsByStart(doc);
+    ASSERT_TRUE(sorted.changed);
+    EXPECT_EQ(doc.eventAt(0).text, "First line");
+    EXPECT_EQ(doc.eventAt(1).text, "Second line");
+    EXPECT_EQ(doc.eventAt(2).text, "Third line");
+    EXPECT_FALSE(sortEventsByStart(doc).changed); // idempotent
+
+    // Join rows 0 and 1 with \N
+    const auto joined = joinEvents(doc, {0, 1}, "\\N");
+    ASSERT_TRUE(joined.changed);
+    ASSERT_EQ(doc.eventCount(), 2u);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1000));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(0).text, "First line\\NSecond line");
+    EXPECT_EQ(doc.eventAt(1).text, "Third line");
+}

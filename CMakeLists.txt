@@ -106,9 +106,12 @@ target_link_libraries(aegicut_media
 # UI library (Qt 6 Widgets + QSS resources)
 add_library(aegicut_ui STATIC
     src/ui/KeymapRegistry.cpp
+    src/ui/NleWidgets.cpp
     src/ui/SubtitleTableModel.cpp
+    src/ui/SubtitleGridPanel.cpp
     src/ui/UndoCommands.cpp
     src/ui/ProgramMonitorPanel.cpp
+    src/ui/KaraokeWorkbenchPanel.cpp
     src/ui/TimelinePanel.cpp
     src/ui/EffectControlsPanel.cpp
     src/ui/RawAssEditorPanel.cpp

@@ -107,6 +107,8 @@ signals:
     void audioTrackSelected(int mpvTrackId);
     void mediaError(const QString& errorMessage);
     void mediaDiagnostic(const QString& diagnosticMessage);
+    void openMediaRequested();
+    void openSubtitleRequested();
 
 private:
     void updateFrameBadge();

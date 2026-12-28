@@ -247,11 +247,26 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     placeholderLayout->setContentsMargins(16, 16, 16, 16);
 
     m_viewportLabel = new QLabel(
-        QStringLiteral("No Video / Audio Loaded\nDrop media here or press Ctrl+Shift+O to open video/audio"),
+        QStringLiteral("Drop Video, Audio, or .ass Subtitle Here"),
         placeholderPage
     );
     m_viewportLabel->setObjectName(QStringLiteral("viewportPlaceholder"));
     m_viewportLabel->setAlignment(Qt::AlignCenter);
+
+    auto* quickBtnRow = new QHBoxLayout();
+    quickBtnRow->setSpacing(6);
+    quickBtnRow->addStretch();
+    auto* openMediaBtn = new QPushButton(QStringLiteral("Open Video / Audio"), placeholderPage);
+    openMediaBtn->setProperty("compact", true);
+    openMediaBtn->setIcon(QIcon(QStringLiteral(":/icons/open-media.svg")));
+    auto* openSubBtn = new QPushButton(QStringLiteral("Open .ass Script"), placeholderPage);
+    openSubBtn->setProperty("compact", true);
+    openSubBtn->setIcon(QIcon(QStringLiteral(":/icons/open.svg")));
+    quickBtnRow->addWidget(openMediaBtn);
+    quickBtnRow->addWidget(openSubBtn);
+    quickBtnRow->addStretch();
+    connect(openMediaBtn, &QPushButton::clicked, this, &ProgramMonitorPanel::openMediaRequested);
+    connect(openSubBtn, &QPushButton::clicked, this, &ProgramMonitorPanel::openSubtitleRequested);
 
     m_subtitleOverlayLabel = new QLabel(QString(), placeholderPage);
     m_subtitleOverlayLabel->setObjectName(QStringLiteral("subtitleOverlayLabel"));
@@ -265,6 +280,8 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
 
     placeholderLayout->addStretch();
     placeholderLayout->addWidget(m_viewportLabel);
+    placeholderLayout->addSpacing(8);
+    placeholderLayout->addLayout(quickBtnRow);
     placeholderLayout->addStretch();
     placeholderLayout->addWidget(m_subtitleOverlayLabel);
 
