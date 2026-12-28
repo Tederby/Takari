@@ -1,5 +1,33 @@
 <RCC>
     <qresource prefix="/">
+        <file>themes/takari_dark.qss</file>
         <file>themes/premiere_dark.qss</file>
+        <file>icons/takari.svg</file>
+        <file>icons/new.svg</file>
+        <file>icons/open.svg</file>
+        <file>icons/open-media.svg</file>
+        <file>icons/save.svg</file>
+        <file>icons/undo.svg</file>
+        <file>icons/redo.svg</file>
+        <file>icons/insert.svg</file>
+        <file>icons/delete.svg</file>
+        <file>icons/prev-5f.svg</file>
+        <file>icons/prev-frame.svg</file>
+        <file>icons/play.svg</file>
+        <file>icons/pause.svg</file>
+        <file>icons/next-frame.svg</file>
+        <file>icons/next-5f.svg</file>
+        <file>icons/tool-select.svg</file>
+        <file>icons/tool-track-select.svg</file>
+        <file>icons/tool-rolling.svg</file>
+        <file>icons/tool-razor.svg</file>
+        <file>icons/tool-hand.svg</file>
+        <file>icons/tool-zoom.svg</file>
+        <file>icons/snap.svg</file>
+        <file>icons/follow.svg</file>
+        <file>icons/split.svg</file>
+        <file>icons/marker.svg</file>
+        <file>icons/karaoke.svg</file>
+        <file>icons/spectrum.svg</file>
     </qresource>
 </RCC>

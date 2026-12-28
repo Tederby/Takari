@@ -98,7 +98,7 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_set_option_string(m_mpv, "embeddedfonts", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
-    mpv_set_option_string(m_mpv, "audio-client-name", "AegiCut");
+    mpv_set_option_string(m_mpv, "audio-client-name", "Takari");
 
     mpv_request_log_messages(m_mpv, "error");
 
@@ -570,7 +570,7 @@ void MpvVideoWidget::applyPendingSubtitle() {
 
     if (!m_liveAssTempFile) {
         m_liveAssTempFile = std::make_unique<QTemporaryFile>(
-            QDir::tempPath() + QStringLiteral("/aegicut_live_XXXXXX.ass")
+            QDir::tempPath() + QStringLiteral("/takari_live_XXXXXX.ass")
         );
         m_liveAssTempFile->setAutoRemove(true);
         if (!m_liveAssTempFile->open()) {

@@ -5,6 +5,7 @@
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QSignalBlocker>
 #include <QStringList>
 #include <QVBoxLayout>
@@ -42,34 +43,29 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     rootLayout->setContentsMargins(6, 6, 6, 6);
     rootLayout->setSpacing(6);
 
-    // Top HUD bar
+    // Top HUD bar — quiet monospaced metadata styled via takari_dark.qss
     auto* topBar = new QHBoxLayout();
+    topBar->setSpacing(6);
     auto* titleLabel = new QLabel(QStringLiteral("Program Monitor"), this);
-    titleLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: #CCCCCC;"));
+    titleLabel->setObjectName(QStringLiteral("panelTitle"));
 
     m_speedBadge = new QLabel(QStringLiteral("1.0x"), this);
-    m_speedBadge->setStyleSheet(QStringLiteral(
-        "color: #2D8CEB; font-size: 11px; font-weight: 600; padding: 1px 5px; background: #1E2A38; border-radius: 3px;"
-    ));
+    m_speedBadge->setProperty("badge", QStringLiteral("accent"));
 
     m_frameBadge = new QLabel(QString(), this);
-    m_frameBadge->setStyleSheet(QStringLiteral(
-        "color: #A6D1FF; font-family: monospace; font-size: 11px; padding: 1px 5px; background: #1B232C; border-radius: 3px;"
-    ));
+    m_frameBadge->setProperty("badge", QStringLiteral("info"));
     m_frameBadge->setVisible(false);
 
     m_fontsBadge = new QLabel(QString(), this);
-    m_fontsBadge->setStyleSheet(QStringLiteral(
-        "color: #8DE8B0; font-size: 11px; padding: 1px 5px; background: #192E24; border-radius: 3px;"
-    ));
+    m_fontsBadge->setProperty("badge", QStringLiteral("ok"));
     m_fontsBadge->setVisible(false);
 
     m_loopBadge = new QLabel(QString(), this);
-    m_loopBadge->setStyleSheet(QStringLiteral("color: #EBB955; font-size: 11px;"));
+    m_loopBadge->setProperty("badge", QStringLiteral("warn"));
     m_loopBadge->setVisible(false);
 
-    m_resolutionBadge = new QLabel(QStringLiteral("1920 x 1080 | libmpv + libass"), this);
-    m_resolutionBadge->setStyleSheet(QStringLiteral("color: #888888; font-size: 11px;"));
+    m_resolutionBadge = new QLabel(QStringLiteral("1920 x 1080 • libmpv + libass"), this);
+    m_resolutionBadge->setObjectName(QStringLiteral("subtleLabel"));
 
     topBar->addWidget(titleLabel);
     topBar->addWidget(m_speedBadge);
@@ -80,27 +76,21 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     topBar->addWidget(m_resolutionBadge);
     rootLayout->addLayout(topBar);
 
-    // Diagnostic media/OpenGL error banner (hidden unless a playback/codec error occurs)
+    // Fatal media/OpenGL error banner (hidden unless a fatal playback/init error occurs)
     m_errorBanner = new QLabel(QString(), this);
+    m_errorBanner->setObjectName(QStringLiteral("mediaErrorBanner"));
     m_errorBanner->setWordWrap(true);
-    m_errorBanner->setStyleSheet(QStringLiteral(
-        "background-color: #3A1919; color: #FF9C9C; border: 1px solid #8A2C2C; "
-        "padding: 4px 8px; border-radius: 3px; font-size: 11px;"
-    ));
     m_errorBanner->setVisible(false);
     rootLayout->addWidget(m_errorBanner);
 
     // Dark 16:9 viewport stack: page 0 = No-Media Placeholder, page 1 = libmpv OpenGL surface
-    auto* viewportFrame = new QFrame(this);
-    viewportFrame->setObjectName(QStringLiteral("programViewport"));
-    viewportFrame->setMinimumHeight(200);
-    viewportFrame->setStyleSheet(QStringLiteral(
-        "QFrame#programViewport { background-color: #0B0B0B; border: 1px solid #2A2A2A; border-radius: 2px; }"
-    ));
-    auto* frameLayout = new QVBoxLayout(viewportFrame);
+    m_viewportFrame = new QFrame(this);
+    m_viewportFrame->setObjectName(QStringLiteral("programViewport"));
+    m_viewportFrame->setMinimumHeight(200);
+    auto* frameLayout = new QVBoxLayout(m_viewportFrame);
     frameLayout->setContentsMargins(0, 0, 0, 0);
 
-    m_viewportStack = new QStackedWidget(viewportFrame);
+    m_viewportStack = new QStackedWidget(m_viewportFrame);
 
     // Page 0: Placeholder + text preview overlay when no video is loaded
     auto* placeholderPage = new QWidget(m_viewportStack);
@@ -108,18 +98,16 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     placeholderLayout->setContentsMargins(16, 16, 16, 16);
 
     m_viewportLabel = new QLabel(
-        QStringLiteral("No Video / Audio Loaded\nDrag & drop media here or use File -> Open Video/Audio (Ctrl+Shift+O)"),
+        QStringLiteral("No Video / Audio Loaded\nDrop media here or press Ctrl+Shift+O to open video/audio"),
         placeholderPage
     );
+    m_viewportLabel->setObjectName(QStringLiteral("viewportPlaceholder"));
     m_viewportLabel->setAlignment(Qt::AlignCenter);
-    m_viewportLabel->setStyleSheet(QStringLiteral("color: #666666; background: transparent;"));
 
     m_subtitleOverlayLabel = new QLabel(QString(), placeholderPage);
+    m_subtitleOverlayLabel->setObjectName(QStringLiteral("subtitleOverlayLabel"));
     m_subtitleOverlayLabel->setAlignment(Qt::AlignCenter);
     m_subtitleOverlayLabel->setWordWrap(true);
-    m_subtitleOverlayLabel->setStyleSheet(QStringLiteral(
-        "color: #FFFFFF; background-color: rgba(0, 0, 0, 150); padding: 6px 12px; font-size: 15px; font-weight: 600; border-radius: 3px;"
-    ));
     m_subtitleOverlayLabel->setVisible(false);
 
     placeholderLayout->addStretch();
@@ -144,22 +132,50 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_viewportStack->setCurrentIndex(0);
 
     frameLayout->addWidget(m_viewportStack);
-    rootLayout->addWidget(viewportFrame, 1);
+    rootLayout->addWidget(m_viewportFrame, 1);
 
-    // Transport bar
+    // Transport bar — monochrome vector SVG icons + tabular monospace timecode
     auto* transportBar = new QHBoxLayout();
-    transportBar->setSpacing(6);
+    transportBar->setSpacing(4);
 
     m_timecodeLabel = new QLabel(QStringLiteral("0:00:00.00"), this);
-    m_timecodeLabel->setStyleSheet(QStringLiteral(
-        "color: #2D8CEB; font-family: monospace; font-size: 13px; font-weight: 700;"
-    ));
+    m_timecodeLabel->setObjectName(QStringLiteral("timecodeLabel"));
 
-    auto* prev5Btn = new QPushButton(QStringLiteral("<< 5f"), this);
-    auto* prevBtn = new QPushButton(QStringLiteral("< Frame"), this);
-    m_playButton = new QPushButton(QStringLiteral("Play"), this);
-    auto* nextBtn = new QPushButton(QStringLiteral("Frame >"), this);
-    auto* next5Btn = new QPushButton(QStringLiteral("5f >>"), this);
+    auto makeTransportBtn = [this](const QString& iconPath, const QString& fallback, const QString& tip) {
+        auto* btn = new QPushButton(this);
+        btn->setProperty("transport", true);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setToolTip(tip);
+        const QIcon ic(iconPath);
+        if (!ic.isNull()) {
+            btn->setIcon(ic);
+            btn->setIconSize(QSize(15, 15));
+        } else {
+            btn->setText(fallback);
+        }
+        return btn;
+    };
+
+    auto* prev5Btn = makeTransportBtn(
+        QStringLiteral(":/icons/prev-5f.svg"), QStringLiteral("<<"),
+        QStringLiteral("<b>Step Back 5 Frames</b> (Shift+Left)")
+    );
+    auto* prevBtn = makeTransportBtn(
+        QStringLiteral(":/icons/prev-frame.svg"), QStringLiteral("<"),
+        QStringLiteral("<b>Step Back 1 Frame</b> (Left)")
+    );
+    m_playButton = makeTransportBtn(
+        QStringLiteral(":/icons/play.svg"), QStringLiteral("Play"),
+        QStringLiteral("<b>Play / Pause</b> (Space)")
+    );
+    auto* nextBtn = makeTransportBtn(
+        QStringLiteral(":/icons/next-frame.svg"), QStringLiteral(">"),
+        QStringLiteral("<b>Step Forward 1 Frame</b> (Right)")
+    );
+    auto* next5Btn = makeTransportBtn(
+        QStringLiteral(":/icons/next-5f.svg"), QStringLiteral(">>"),
+        QStringLiteral("<b>Step Forward 5 Frames</b> (Shift+Right)")
+    );
 
     m_audioTrackCombo = new QComboBox(this);
     m_audioTrackCombo->setToolTip(QStringLiteral("Select Audio Track (MKV Multi-Audio)"));
@@ -205,7 +221,13 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     });
     connect(m_videoWidget, &media::MpvVideoWidget::durationChanged, this, &ProgramMonitorPanel::durationChanged);
     connect(m_videoWidget, &media::MpvVideoWidget::pausedChanged, this, [this](bool paused) {
-        m_playButton->setText(paused ? QStringLiteral("Play") : QStringLiteral("Pause"));
+        const QIcon ic(paused ? QStringLiteral(":/icons/play.svg") : QStringLiteral(":/icons/pause.svg"));
+        if (!ic.isNull()) {
+            m_playButton->setIcon(ic);
+            m_playButton->setText(QString());
+        } else {
+            m_playButton->setText(paused ? QStringLiteral("Play") : QStringLiteral("Pause"));
+        }
         emit pausedChanged(paused);
     });
     connect(m_videoWidget, &media::MpvVideoWidget::videoResolutionChanged, this, &ProgramMonitorPanel::setResolution);

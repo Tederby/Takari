@@ -4,9 +4,10 @@
 #include "ui/UndoCommands.hpp"
 
 #include <QFormLayout>
+#include <QFrame>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
@@ -28,38 +29,53 @@ EffectControlsPanel::EffectControlsPanel(
 
     auto* container = new QWidget(scrollArea);
     auto* root = new QVBoxLayout(container);
-    root->setContentsMargins(8, 8, 8, 8);
-    root->setSpacing(10);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(8);
 
-    // Transform group
-    auto* transformGroup = new QGroupBox(QStringLiteral("Transform"), container);
-    auto* transformForm = new QFormLayout(transformGroup);
+    auto addSectionHeader = [&](const QString& title) {
+        auto* hdr = new QLabel(title.toUpper(), container);
+        hdr->setProperty("sectionHeader", true);
+        root->addWidget(hdr);
+        auto* line = new QFrame(container);
+        line->setObjectName(QStringLiteral("sectionDivider"));
+        line->setFrameShape(QFrame::HLine);
+        root->addWidget(line);
+    };
 
-    m_posEnabled = new QCheckBox(QStringLiteral("Override \\pos"), transformGroup);
-    transformForm->addRow(m_posEnabled);
+    // Transform section (flat pro NLE header instead of clunky QGroupBox)
+    addSectionHeader(QStringLiteral("Transform"));
+    auto* transformForm = new QFormLayout();
+    transformForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    transformForm->setHorizontalSpacing(10);
+    transformForm->setVerticalSpacing(6);
+
+    m_posEnabled = new QCheckBox(QStringLiteral("Override \\pos"), container);
+    transformForm->addRow(QString(), m_posEnabled);
 
     auto* posRow = new QHBoxLayout();
-    m_posX = new QDoubleSpinBox(transformGroup);
+    posRow->setSpacing(6);
+    m_posX = new QDoubleSpinBox(container);
     m_posX->setRange(-4096.0, 8192.0);
     m_posX->setDecimals(1);
-    m_posX->setPrefix(QStringLiteral("X: "));
+    m_posX->setPrefix(QStringLiteral("X "));
 
-    m_posY = new QDoubleSpinBox(transformGroup);
+    m_posY = new QDoubleSpinBox(container);
     m_posY->setRange(-4096.0, 8192.0);
     m_posY->setDecimals(1);
-    m_posY->setPrefix(QStringLiteral("Y: "));
+    m_posY->setPrefix(QStringLiteral("Y "));
     posRow->addWidget(m_posX);
     posRow->addWidget(m_posY);
     transformForm->addRow(QStringLiteral("Position"), posRow);
 
     auto* scaleRow = new QHBoxLayout();
-    m_scaleX = new QDoubleSpinBox(transformGroup);
+    scaleRow->setSpacing(6);
+    m_scaleX = new QDoubleSpinBox(container);
     m_scaleX->setRange(1.0, 1000.0);
     m_scaleX->setDecimals(1);
     m_scaleX->setSuffix(QStringLiteral("%"));
     m_scaleX->setValue(100.0);
 
-    m_scaleY = new QDoubleSpinBox(transformGroup);
+    m_scaleY = new QDoubleSpinBox(container);
     m_scaleY->setRange(1.0, 1000.0);
     m_scaleY->setDecimals(1);
     m_scaleY->setSuffix(QStringLiteral("%"));
@@ -68,41 +84,45 @@ EffectControlsPanel::EffectControlsPanel(
     scaleRow->addWidget(m_scaleY);
     transformForm->addRow(QStringLiteral("Scale X / Y"), scaleRow);
 
-    m_rotZ = new QDoubleSpinBox(transformGroup);
+    m_rotZ = new QDoubleSpinBox(container);
     m_rotZ->setRange(-360.0, 360.0);
     m_rotZ->setDecimals(1);
-    m_rotZ->setSuffix(QStringLiteral(" deg"));
+    m_rotZ->setSuffix(QStringLiteral("°"));
     transformForm->addRow(QStringLiteral("Rotation Z"), m_rotZ);
 
-    root->addWidget(transformGroup);
+    root->addLayout(transformForm);
 
-    // Appearance group
-    auto* appearanceGroup = new QGroupBox(QStringLiteral("Appearance"), container);
-    auto* appearanceForm = new QFormLayout(appearanceGroup);
+    // Appearance section
+    addSectionHeader(QStringLiteral("Appearance"));
+    auto* appearanceForm = new QFormLayout();
+    appearanceForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    appearanceForm->setHorizontalSpacing(10);
+    appearanceForm->setVerticalSpacing(6);
 
-    m_fontSize = new QDoubleSpinBox(appearanceGroup);
+    m_fontSize = new QDoubleSpinBox(container);
     m_fontSize->setRange(4.0, 400.0);
     m_fontSize->setDecimals(1);
     m_fontSize->setValue(48.0);
-    appearanceForm->addRow(QStringLiteral("Font Size (\\fs)"), m_fontSize);
+    appearanceForm->addRow(QStringLiteral("Font Size"), m_fontSize);
 
-    m_border = new QDoubleSpinBox(appearanceGroup);
+    m_border = new QDoubleSpinBox(container);
     m_border->setRange(0.0, 50.0);
     m_border->setDecimals(2);
     m_border->setValue(2.0);
-    appearanceForm->addRow(QStringLiteral("Outline (\\bord)"), m_border);
+    appearanceForm->addRow(QStringLiteral("Outline"), m_border);
 
-    m_shadow = new QDoubleSpinBox(appearanceGroup);
+    m_shadow = new QDoubleSpinBox(container);
     m_shadow->setRange(0.0, 50.0);
     m_shadow->setDecimals(2);
     m_shadow->setValue(2.0);
-    appearanceForm->addRow(QStringLiteral("Shadow (\\shad)"), m_shadow);
+    appearanceForm->addRow(QStringLiteral("Shadow"), m_shadow);
 
-    root->addWidget(appearanceGroup);
+    root->addLayout(appearanceForm);
 
-    // 9-Grid Alignment (\an1 .. \an9)
-    auto* alignGroupBox = new QGroupBox(QStringLiteral("Alignment (\\an1-9)"), container);
-    auto* alignGrid = new QGridLayout(alignGroupBox);
+    // Compact square 3x3 Alignment (\an1 .. \an9)
+    addSectionHeader(QStringLiteral("Alignment (\\an1–9)"));
+    auto* alignWrap = new QHBoxLayout();
+    auto* alignGrid = new QGridLayout();
     alignGrid->setSpacing(4);
     m_alignGroup = new QButtonGroup(this);
     m_alignGroup->setExclusive(true);
@@ -116,16 +136,20 @@ EffectControlsPanel::EffectControlsPanel(
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
             const int an = numpad[r][c];
-            auto* btn = new QPushButton(QString::number(an), alignGroupBox);
+            auto* btn = new QPushButton(QString::number(an), container);
+            btn->setProperty("alignCell", true);
             btn->setCheckable(true);
-            btn->setFixedHeight(28);
+            btn->setFixedSize(32, 28);
             m_alignGroup->addButton(btn, an);
             m_alignButtons[static_cast<size_t>(an - 1)] = btn;
             alignGrid->addWidget(btn, r, c);
         }
     }
+    alignWrap->addStretch();
+    alignWrap->addLayout(alignGrid);
+    alignWrap->addStretch();
 
-    root->addWidget(alignGroupBox);
+    root->addLayout(alignWrap);
     root->addStretch();
 
     scrollArea->setWidget(container);

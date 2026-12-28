@@ -4,6 +4,7 @@
 #include "media/MpvVideoWidget.hpp"
 
 #include <QComboBox>
+#include <QFrame>
 #include <QLabel>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -52,6 +53,7 @@ public:
     [[nodiscard]] QComboBox* audioTrackCombo() const noexcept { return m_audioTrackCombo; }
     [[nodiscard]] QLabel* frameBadge() const noexcept { return m_frameBadge; }
     [[nodiscard]] QLabel* fontsBadge() const noexcept { return m_fontsBadge; }
+    [[nodiscard]] QFrame* viewportFrame() const noexcept { return m_viewportFrame; }
     [[nodiscard]] bool isMediaLoaded() const noexcept;
     [[nodiscard]] bool isPaused() const noexcept;
     [[nodiscard]] int64_t positionMs() const noexcept;
@@ -75,6 +77,7 @@ private:
     QLabel* m_fontsBadge{nullptr};
     QLabel* m_loopBadge{nullptr};
     QLabel* m_errorBanner{nullptr};
+    QFrame* m_viewportFrame{nullptr};
     QString m_lastDiagnostic;
     QStackedWidget* m_viewportStack{nullptr};
     QLabel* m_viewportLabel{nullptr};

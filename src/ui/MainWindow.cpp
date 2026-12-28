@@ -13,6 +13,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHeaderView>
+#include <QIcon>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
@@ -27,6 +28,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringList>
+#include <QStyle>
 #include <QTextEdit>
 #include <QToolBar>
 #include <QUrl>
@@ -74,9 +76,13 @@ void initUiResources() {
 
 QString loadPremiereDarkStyleSheet() {
     initUiResources();
-    QFile qssFile(QStringLiteral(":/themes/premiere_dark.qss"));
+    QFile qssFile(QStringLiteral(":/themes/takari_dark.qss"));
     if (qssFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return QString::fromUtf8(qssFile.readAll());
+    }
+    QFile fallback(QStringLiteral(":/themes/premiere_dark.qss"));
+    if (fallback.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return QString::fromUtf8(fallback.readAll());
     }
     return {};
 }
@@ -92,6 +98,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     setDockNestingEnabled(true);
     setAcceptDrops(true);
+    setWindowIcon(QIcon(QStringLiteral(":/icons/takari.svg")));
     resize(1440, 900);
 
     m_model = new SubtitleTableModel(this);
@@ -183,18 +190,23 @@ MainWindow::MainWindow(QWidget* parent)
 
     if (qApp) {
         qApp->installEventFilter(this);
+        connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) {
+            updateActivePanelFocus(now);
+        });
     }
 
     selectRow(0);
     updateWindowTitle();
+    updateActivePanelFocus(m_timeline);
     statusBar()->showMessage(QStringLiteral(
-        "AegiCut Ready | Premiere Pro Shortcuts: Space/J/K/L, V/C/H/S, Q/W, Ctrl+K, Alt+Wheel Zoom, Tab Next Sub, Esc Exit Text"
+        "Takari Ready  •  Space/J/K/L Playback  •  V/A/N/C/H/Z Tools  •  Q/W & Ctrl+K Live Cut  •  Alt+Wheel Zoom  •  Esc Exit Text"
     ));
 }
 
 MainWindow::~MainWindow() {
     if (qApp) {
         qApp->removeEventFilter(this);
+        qApp->disconnect(this);
     }
     if (m_assSyncTimer) {
         m_assSyncTimer->stop();
@@ -373,12 +385,12 @@ void MainWindow::resetPremiereLayout() {
 void MainWindow::setupMenusAndToolbar() {
     // 1. &File
     auto* fileMenu = menuBar()->addMenu(QStringLiteral("&File"));
-    auto* newAct = fileMenu->addAction(QStringLiteral("&New Script"), QKeySequence::New, this, [this]() {
+    auto* newAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/new.svg")), QStringLiteral("&New Script"), QKeySequence::New, this, [this]() {
         if (maybeSaveBeforeDiscard()) {
             newDocument();
         }
     });
-    auto* openAct = fileMenu->addAction(QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, [this]() {
+    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, [this]() {
         if (!maybeSaveBeforeDiscard()) {
             return;
         }
@@ -393,6 +405,7 @@ void MainWindow::setupMenusAndToolbar() {
         }
     });
     auto* openMediaAct = fileMenu->addAction(
+        QIcon(QStringLiteral(":/icons/open-media.svg")),
         QStringLiteral("Open &Video / Audio..."),
         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
         this,
@@ -408,7 +421,7 @@ void MainWindow::setupMenusAndToolbar() {
             }
         }
     );
-    auto* saveAct = fileMenu->addAction(QStringLiteral("&Save"), QKeySequence::Save, this, [this]() {
+    auto* saveAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/save.svg")), QStringLiteral("&Save"), QKeySequence::Save, this, [this]() {
         if (m_currentFilePath.isEmpty()) {
             const QString path = QFileDialog::getSaveFileName(
                 this,
@@ -440,9 +453,11 @@ void MainWindow::setupMenusAndToolbar() {
     // 2. &Edit (Premiere Pro Undo Ctrl+Z & Redo Ctrl+Shift+Z / Ctrl+Y)
     auto* editMenu = menuBar()->addMenu(QStringLiteral("&Edit"));
     auto* undoAct = m_undoStack->createUndoAction(this, QStringLiteral("&Undo"));
+    undoAct->setIcon(QIcon(QStringLiteral(":/icons/undo.svg")));
     undoAct->setShortcut(QKeySequence::Undo);
     undoAct->setToolTip(QStringLiteral("Undo (Ctrl+Z)"));
     auto* redoAct = m_undoStack->createRedoAction(this, QStringLiteral("&Redo"));
+    redoAct->setIcon(QIcon(QStringLiteral(":/icons/redo.svg")));
     redoAct->setShortcuts({
         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z),
         QKeySequence(Qt::CTRL | Qt::Key_Y)
@@ -458,11 +473,11 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::deselectAllLines);
     editMenu->addSeparator();
 
-    auto* insertAct = editMenu->addAction(QStringLiteral("&Insert Line"), QKeySequence(Qt::CTRL | Qt::Key_I),
+    auto* insertAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/insert.svg")), QStringLiteral("&Insert Line"), QKeySequence(Qt::CTRL | Qt::Key_I),
                                           this, &MainWindow::insertLineAfterSelected);
     editMenu->addAction(QStringLiteral("Du&plicate Selected"), QKeySequence(Qt::CTRL | Qt::Key_D),
                         this, &MainWindow::duplicateSelectedLines);
-    auto* deleteAct = editMenu->addAction(QStringLiteral("&Delete Selected\tDel"), this, &MainWindow::deleteSelectedLine);
+    auto* deleteAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/delete.svg")), QStringLiteral("&Delete Selected\tDel"), this, &MainWindow::deleteSelectedLine);
 
     // 3. &Subtitle (Premiere Pro Clip menu equivalent)
     auto* subtitleMenu = menuBar()->addMenu(QStringLiteral("&Subtitle"));
@@ -484,7 +499,7 @@ void MainWindow::setupMenusAndToolbar() {
 
     // 4. &Sequence (Premiere Pro Sequence menu equivalent)
     auto* sequenceMenu = menuBar()->addMenu(QStringLiteral("Se&quence"));
-    auto* addEditAct = sequenceMenu->addAction(QStringLiteral("&Add Edit (Split at Playhead)"), QKeySequence(Qt::CTRL | Qt::Key_K),
+    auto* addEditAct = sequenceMenu->addAction(QIcon(QStringLiteral(":/icons/split.svg")), QStringLiteral("&Add Edit (Split at Playhead)"), QKeySequence(Qt::CTRL | Qt::Key_K),
                                                this, &MainWindow::liveSplitAtPlayhead);
     sequenceMenu->addAction(QStringLiteral("Add Edit to All &Tracks"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
                             this, &MainWindow::liveSplitAllTracksAtPlayhead);
@@ -595,9 +610,11 @@ void MainWindow::setupMenusAndToolbar() {
     windowMenu->addSeparator();
     windowMenu->addAction(QStringLiteral("&Reset Premiere Layout"), this, &MainWindow::resetPremiereLayout);
 
-    // Main Toolbar
+    // Main Toolbar — clean monochrome vector icons with text beside icon
     auto* toolbar = addToolBar(QStringLiteral("Main"));
     toolbar->setMovable(false);
+    toolbar->setIconSize(QSize(15, 15));
+    toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     toolbar->addAction(newAct);
     toolbar->addAction(openAct);
     toolbar->addAction(openMediaAct);
@@ -2328,12 +2345,40 @@ void MainWindow::syncLiveAssToPlayer() {
     m_programMonitor->updateAssSubtitleContent(QByteArray(serialized.data(), static_cast<qsizetype>(serialized.size())));
 }
 
+void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
+    auto setPanelFocused = [](QWidget* panel, bool focused) {
+        if (!panel) {
+            return;
+        }
+        if (panel->property("panelFocused").toBool() != focused) {
+            panel->setProperty("panelFocused", focused);
+            if (auto* st = panel->style()) {
+                st->unpolish(panel);
+                st->polish(panel);
+            }
+            panel->update();
+        }
+    };
+
+    auto containsWidget = [](QWidget* container, QWidget* w) -> bool {
+        return container && w && (w == container || container->isAncestorOf(w));
+    };
+
+    setPanelFocused(m_effectDock, containsWidget(m_effectDock, newFocusWidget));
+    setPanelFocused(m_gridDock, containsWidget(m_gridDock, newFocusWidget));
+    setPanelFocused(m_rawEditorDock, containsWidget(m_rawEditorDock, newFocusWidget));
+    setPanelFocused(m_timelineDock, containsWidget(m_timelineDock, newFocusWidget));
+    if (m_programMonitor && m_programMonitor->viewportFrame()) {
+        setPanelFocused(m_programMonitor->viewportFrame(), containsWidget(m_programMonitor, newFocusWidget));
+    }
+}
+
 void MainWindow::updateWindowTitle() {
     const QString name = m_currentFilePath.isEmpty()
                              ? QStringLiteral("Untitled.ass")
                              : QFileInfo(m_currentFilePath).fileName();
     const QString dirtyMark = hasUnsavedChanges() ? QStringLiteral("*") : QString();
-    setWindowTitle(QStringLiteral("%1%2 - AegiCut").arg(name, dirtyMark));
+    setWindowTitle(QStringLiteral("%1%2 - Takari").arg(name, dirtyMark));
 }
 
 } // namespace aegicut::ui

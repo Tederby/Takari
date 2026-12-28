@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(AegiCut
-    VERSION 0.1.0
-    DESCRIPTION "Native C++20 & Qt 6 Subtitle Editor with Premiere Pro NLE Interface"
+project(Takari
+    VERSION 0.3.0
+    DESCRIPTION "Takari — Native C++20 & Qt 6 Subtitle & Karaoke NLE (Aegisub Parity + Premiere Pro Ergonomics)"
     LANGUAGES CXX
 )
 
@@ -136,11 +136,18 @@ target_link_libraries(aegicut_automation
 )
 
 # Application executable
-add_executable(AegiCut
+set(TAKARI_APP_SOURCES
     src/main.cpp
 )
-target_include_directories(AegiCut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(AegiCut
+if(WIN32)
+    list(APPEND TAKARI_APP_SOURCES resources/takari.rc)
+endif()
+
+add_executable(Takari
+    ${TAKARI_APP_SOURCES}
+)
+target_include_directories(Takari PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(Takari
     PRIVATE
         aegicut_ui
         aegicut_media
@@ -149,7 +156,7 @@ target_link_libraries(AegiCut
 )
 
 if(WIN32)
-    set_target_properties(AegiCut PROPERTIES WIN32_EXECUTABLE TRUE)
+    set_target_properties(Takari PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 
 if(AEGICUT_BUILD_TESTS)

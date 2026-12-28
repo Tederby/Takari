@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QIcon>
 #include <QSurfaceFormat>
 
 #include <clocale>
@@ -31,11 +32,12 @@ int main(int argc, char* argv[]) {
     // Required by libmpv on non-English locales (e.g. Indonesian / European decimal commas)
     std::setlocale(LC_NUMERIC, "C");
 
-    QApplication::setApplicationName(QStringLiteral("AegiCut"));
-    QApplication::setApplicationVersion(QStringLiteral("0.2.0"));
-    QApplication::setOrganizationName(QStringLiteral("AegiCut"));
+    QApplication::setApplicationName(QStringLiteral("Takari"));
+    QApplication::setApplicationVersion(QStringLiteral("0.3.0"));
+    QApplication::setOrganizationName(QStringLiteral("Takari"));
 
     app.setStyleSheet(aegicut::ui::loadPremiereDarkStyleSheet());
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/takari.svg")));
 
     aegicut::ui::MainWindow window;
     bool openedFromCli = false;

@@ -15,11 +15,13 @@ private slots:
     void testMainWindowBootAndQssResource() {
         const QString qss = loadPremiereDarkStyleSheet();
         QVERIFY(qss.size() > 500);
-        QVERIFY(qss.contains(QStringLiteral("#2D8CEB")));
+        QVERIFY(qss.contains(QStringLiteral("#ffb224")));
+        QVERIFY(qss.contains(QStringLiteral("#3b8eea")));
 
         MainWindow win;
         win.show();
         QVERIFY(win.isVisible());
+        QVERIFY(win.windowTitle().contains(QStringLiteral("Takari")));
         QVERIFY(win.model() != nullptr);
         QVERIFY(win.undoStack() != nullptr);
         QCOMPARE(win.model()->rowCount(), 1);

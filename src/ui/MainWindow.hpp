@@ -113,6 +113,7 @@ private:
     void setupMenusAndToolbar();
     void resetPremiereLayout();
     void updateWindowTitle();
+    void updateActivePanelFocus(QWidget* newFocusWidget);
     void onActiveRowChanged(int row);
     void onGridSelectionChanged();
     void syncSelectionToPlayhead();

@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTextCharFormat>
 #include <QVBoxLayout>
 
@@ -98,10 +99,10 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_actorEdit->setFixedWidth(100);
 
     m_cpsLabel = new QLabel(QStringLiteral("0.0 CPS"), this);
-    m_cpsLabel->setStyleSheet(QStringLiteral("font-weight: 600; padding: 2px 6px; border-radius: 3px; background: #262626;"));
+    m_cpsLabel->setProperty("badge", QStringLiteral("ok"));
 
     m_validationLabel = new QLabel(QStringLiteral("Tags OK"), this);
-    m_validationLabel->setStyleSheet(QStringLiteral("color: #73C882; font-size: 11px;"));
+    m_validationLabel->setProperty("badge", QStringLiteral("ok"));
 
     metaBar->addWidget(m_commentCheck);
     metaBar->addWidget(m_layerSpin);
@@ -324,23 +325,35 @@ void RawAssEditorPanel::commitMetadataChange() {
 }
 
 void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
+    auto applyBadge = [](QLabel* lbl, const char* level) {
+        if (!lbl) return;
+        const QString val = QString::fromLatin1(level);
+        if (lbl->property("badge").toString() != val) {
+            lbl->setProperty("badge", val);
+            if (auto* st = lbl->style()) {
+                st->unpolish(lbl);
+                st->polish(lbl);
+            }
+        }
+    };
+
     const double cps = ev.charactersPerSecond();
     m_cpsLabel->setText(QStringLiteral("%1 CPS").arg(cps, 0, 'f', 1));
     if (cps > 20.0) {
-        m_cpsLabel->setStyleSheet(QStringLiteral("color: #EB5F5F; font-weight: 700; padding: 2px 6px; border-radius: 3px; background: #331B1B;"));
+        applyBadge(m_cpsLabel, "error");
     } else if (cps > 15.0) {
-        m_cpsLabel->setStyleSheet(QStringLiteral("color: #EBB955; font-weight: 700; padding: 2px 6px; border-radius: 3px; background: #332B1A;"));
+        applyBadge(m_cpsLabel, "warn");
     } else {
-        m_cpsLabel->setStyleSheet(QStringLiteral("color: #73C882; font-weight: 600; padding: 2px 6px; border-radius: 3px; background: #1B2E1F;"));
+        applyBadge(m_cpsLabel, "ok");
     }
 
     const auto rt = ev.richText();
     if (rt.hasUnclosedBraces()) {
         m_validationLabel->setText(QStringLiteral("Unclosed '{'"));
-        m_validationLabel->setStyleSheet(QStringLiteral("color: #EB5F5F; font-weight: 600; font-size: 11px;"));
+        applyBadge(m_validationLabel, "error");
     } else {
         m_validationLabel->setText(QStringLiteral("Tags OK"));
-        m_validationLabel->setStyleSheet(QStringLiteral("color: #73C882; font-size: 11px;"));
+        applyBadge(m_validationLabel, "ok");
     }
 }
 

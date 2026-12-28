@@ -40,7 +40,7 @@ jobs:
       - name: Configure CMake (windows-ucrt64)
         run: cmake --preset windows-ucrt64
 
-      - name: Build AegiCut
+      - name: Build Takari
         run: cmake --build --preset windows-ucrt64
 
       - name: Run CTest (offscreen)
@@ -51,14 +51,14 @@ jobs:
       - name: Bundle Portable Windows Package
         run: |
           set -euo pipefail
-          DIST_DIR="dist/AegiCut-windows-x64"
+          DIST_DIR="dist/Takari-windows-x64"
           rm -rf dist
           mkdir -p "$DIST_DIR"
-          cp build/windows-ucrt64/AegiCut.exe "$DIST_DIR/"
+          cp build/windows-ucrt64/Takari.exe "$DIST_DIR/"
 
           # Deploy Qt6 plugins and runtime DLLs (handle MSYS2 binary naming variants)
           WINDEPLOYQT=$(command -v windeployqt-qt6 || command -v windeployqt6 || command -v windeployqt)
-          "$WINDEPLOYQT" --release --no-translations --no-compiler-runtime "$DIST_DIR/AegiCut.exe"
+          "$WINDEPLOYQT" --release --no-translations --no-compiler-runtime "$DIST_DIR/Takari.exe"
 
           # Collect recursive MSYS2 UCRT64 DLL dependencies (libass, mpv, ffmpeg, luajit, gcc runtime)
           collect_dlls() {
@@ -71,16 +71,16 @@ jobs:
             done
           }
 
-          collect_dlls "$DIST_DIR/AegiCut.exe"
+          collect_dlls "$DIST_DIR/Takari.exe"
           find "$DIST_DIR" -name "*.dll" | while read -r plugin_dll; do
             collect_dlls "$plugin_dll"
           done
 
-          (cd dist && zip -r AegiCut-windows-x64-portable.zip AegiCut-windows-x64)
+          (cd dist && zip -r Takari-windows-x64-portable.zip Takari-windows-x64)
 
       - name: Upload Portable Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AegiCut-windows-x64-portable
-          path: dist/AegiCut-windows-x64-portable.zip
+          name: Takari-windows-x64-portable
+          path: dist/Takari-windows-x64-portable.zip
           retention-days: 30

@@ -1,6 +1,6 @@
-# AegiCut
+# Takari
 
-Native C++20 & Qt 6 subtitle editor targeting full Aegisub `.ass`/`.ssa` feature parity with an Adobe Premiere Pro-inspired Non-Linear Editor (NLE) interface.
+Native C++20 & Qt 6 subtitle and karaoke editor targeting full Aegisub `.ass`/`.ssa` feature parity with an Adobe Premiere Pro-inspired Non-Linear Editor (NLE) interface.
 
 ## Tech Stack
 - **Language & Build:** C++20, CMake (Presets), Ninja, pkg-config
