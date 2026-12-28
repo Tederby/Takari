@@ -51,4 +51,20 @@ struct TimelineOpResult {
     bool duplicateText = true
 );
 
+// Premiere Pro Ctrl+Shift+K (Add Edit to All Tracks):
+// Splits every event across all layers that strictly spans `splitTime`.
+[[nodiscard]] TimelineOpResult splitAllEventsAtTime(
+    AssDocument& doc,
+    AssTime splitTime,
+    bool duplicateText = true
+);
+
+// Premiere Pro Alt+Left/Right (Nudge Clip):
+// Shifts event[row] start and end by `deltaMs` while preserving clip duration and clamping >= 0.
+[[nodiscard]] TimelineOpResult nudgeEventByMs(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs
+);
+
 } // namespace aegicut::core

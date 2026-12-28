@@ -9,6 +9,7 @@
 #include "ui/SubtitleTableModel.hpp"
 #include "ui/TimelinePanel.hpp"
 
+#include <QAction>
 #include <QCloseEvent>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -19,6 +20,8 @@
 #include <QUndoStack>
 
 #include <cstdint>
+#include <set>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -47,21 +50,40 @@ public:
     void checkCrashRecovery();
     void setRecoveryDirectoryOverride(const QString& dirPath);
 
+    // Selection & navigation
     void selectRow(int row);
+    void selectRows(const std::set<int>& rows, int primaryRow);
+    void selectAllLines();
+    void deselectAllLines();
+    [[nodiscard]] std::vector<int> selectedRows() const;
+    void selectNextSubtitle(bool keepTextFocus = false);
+    void selectPreviousSubtitle(bool keepTextFocus = false);
+    void selectClipAtPlayhead();
+    void setSelectionFollowsPlayhead(bool enabled);
+    [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept { return m_selectionFollowsPlayhead; }
+
+    // Line & multi-clip editing
     void insertLineAfterSelected();
+    void duplicateSelectedLines();
     void deleteSelectedLine();
+    void toggleSelectedComment();
+    void nudgeSelectedLines(int frameDelta);
 
     // Signature Premiere Pro Live-Cut, Marker & Karaoke Tap-to-Syllable actions
     void liveSplitAtPlayhead();
+    void liveSplitAllTracksAtPlayhead();
     void liveTrimStartAtPlayhead();
     void liveTrimEndAtPlayhead();
     void addMarkerOrTapKaraoke();
+    void jumpToAdjacentMarker(int direction);
     void splitSelectedAtMarkers();
     void setKaraokeTapMode(bool enabled);
     void startKaraokeAutoSyllabify();
     void undoKaraokeTap();
     void finalizeKaraokeTap();
     void jumpToAdjacentKeyframe(int direction);
+    void jumpToAdjacentEditPoint(int direction);
+    void clearLoopRange();
 
     void setPlayheadMs(int64_t ms);
     [[nodiscard]] int64_t playheadMs() const noexcept { return m_playheadMs; }
@@ -87,12 +109,16 @@ private:
     void resetPremiereLayout();
     void updateWindowTitle();
     void onActiveRowChanged(int row);
+    void onGridSelectionChanged();
+    void syncSelectionToPlayhead();
+    void reconcileSelectionAfterModelChange();
     void scheduleLiveAssSync();
     void syncLiveAssToPlayer();
     void handleRazorSplit(int row, int64_t ms);
-    void applyShuttleKey(int direction); // -1 = J, 0 = K, +1 = L
+    void applyShuttleKey(int direction, bool slow = false); // -1 = J, 0 = K, +1 = L
     [[nodiscard]] bool isTextInputFocused() const;
-    [[nodiscard]] int resolveTargetRowForPlayhead() const;
+    [[nodiscard]] int resolveTargetRowForPlayhead(bool requireSpanningForSplit = false) const;
+    [[nodiscard]] int findSubtitleAtTimeMs(int64_t ms) const;
     [[nodiscard]] QString recoveryDirectoryPath() const;
     [[nodiscard]] QString recoveryAssPath() const;
     [[nodiscard]] QString recoveryMetaPath() const;
@@ -106,6 +132,11 @@ private:
     QString m_currentMediaPath;
     QString m_recoveryDirOverride;
     bool m_recoveredUnsaved{false};
+    bool m_selectionFollowsPlayhead{false};
+    bool m_syncingSelection{false};
+    bool m_updatingFromPlayhead{false};
+    bool m_explicitlyDeselected{false};
+    int m_lastActiveRow{0};
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};
@@ -120,6 +151,8 @@ private:
     RawAssEditorPanel* m_rawAssEditor{nullptr};
     TimelinePanel* m_timeline{nullptr};
     QTableView* m_subtitleGrid{nullptr};
+
+    QAction* m_followPlayheadAction{nullptr};
 
     QDockWidget* m_effectDock{nullptr};
     QDockWidget* m_gridDock{nullptr};

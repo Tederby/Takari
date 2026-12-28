@@ -249,6 +249,78 @@ private slots:
         QVERIFY(!win2.hasUnsavedChanges());
         QVERIFY(!win2.hasRecoveryFile());
     }
+
+    void testPremiereMultiSelectFollowPlayheadTabEscAndShortcuts() {
+        MainWindow win;
+        win.show();
+        win.selectRow(0);
+
+        // Create 3 contiguous subtitle clips: [0..2s], [2..4s], [4..6s]
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:00.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:02.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Line One"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:02.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:04.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Line Two"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:04.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:06.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Line Three"));
+        QCOMPARE(win.model()->rowCount(), 3);
+
+        // 1. Selection Follows Playhead (auto-select under playhead)
+        win.setSelectionFollowsPlayhead(true);
+        win.setPlayheadMs(2500);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
+        win.setPlayheadMs(4500);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 2);
+        win.setPlayheadMs(500);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 0);
+        win.setSelectionFollowsPlayhead(false);
+
+        // 2. Tab / Shift+Tab navigation (including while typing in Raw ASS Editor) & Esc exit
+        win.activateWindow();
+        QCoreApplication::processEvents();
+        win.rawAssEditor()->focusTextEditor(false);
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_Tab);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_Backtab);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 0);
+
+        // Esc must release text input focus back to Timeline
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_Escape);
+        QVERIFY(win.focusWidget() != win.rawAssEditor()->textEdit());
+
+        // 3. Multi-select (Grid <-> Timeline) + Shift+E toggle comment + Alt+Right nudge + Undo/Redo
+        win.selectRows({0, 1}, 0);
+        QCOMPARE(win.selectedRows().size(), size_t{2});
+        QCOMPARE(win.timeline()->canvas()->selectedRows().size(), size_t{2});
+
+        win.toggleSelectedComment();
+        QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Comment);
+        QCOMPARE(win.model()->eventAt(1)->type, AssEventType::Comment);
+        QCOMPARE(win.model()->eventAt(2)->type, AssEventType::Dialogue);
+
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Dialogue);
+        win.undoStack()->redo();
+        QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Comment);
+
+        // 4. Multi-delete atomically deletes both selected rows and Undo restores both
+        win.selectRows({0, 1}, 0);
+        win.deleteSelectedLine();
+        QCOMPARE(win.model()->rowCount(), 1);
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("Line Three"));
+
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->rowCount(), 3);
+    }
 };
 
 QTEST_MAIN(TestUiShell)

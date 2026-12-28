@@ -116,9 +116,11 @@ RawAssEditorPanel::RawAssEditorPanel(
     root->addLayout(metaBar);
 
     m_textEdit = new QPlainTextEdit(this);
-    m_textEdit->setPlaceholderText(QStringLiteral("Enter ASS dialogue text and {\\override} tags..."));
+    m_textEdit->setPlaceholderText(QStringLiteral("Enter ASS dialogue text and {\\override} tags... (Tab: Next Line | Esc: Exit Text)"));
     m_textEdit->setMinimumHeight(64);
     m_textEdit->setMaximumHeight(120);
+    // Let application QUndoStack own Undo/Redo so Ctrl+Z / Ctrl+Shift+Z stay 100% consistent
+    m_textEdit->setUndoRedoEnabled(false);
     m_highlighter = new AssSyntaxHighlighter(m_textEdit->document());
 
     root->addWidget(m_textEdit, 1);
@@ -146,6 +148,20 @@ RawAssEditorPanel::RawAssEditorPanel(
 void RawAssEditorPanel::setActiveRow(int row) {
     m_activeRow = row;
     refreshFromModel();
+}
+
+void RawAssEditorPanel::focusTextEditor(bool selectAll) {
+    if (!m_textEdit || !isEnabled()) {
+        return;
+    }
+    m_textEdit->setFocus(Qt::ShortcutFocusReason);
+    if (selectAll) {
+        m_textEdit->selectAll();
+    } else {
+        auto c = m_textEdit->textCursor();
+        c.movePosition(QTextCursor::End);
+        m_textEdit->setTextCursor(c);
+    }
 }
 
 void RawAssEditorPanel::refreshFromModel() {
@@ -195,19 +211,36 @@ void RawAssEditorPanel::commitTextChange() {
         return;
     }
 
-    // ASS events are single-line; normalize any accidental newline to \N while preserving cursor
+    // ASS events are single-line; normalize any accidental newline to \N while preserving exact cursor
     QString raw = m_textEdit->toPlainText();
     const bool hadNewline = raw.contains(QLatin1Char('\n')) || raw.contains(QLatin1Char('\r'));
     const int cursorPos = m_textEdit->textCursor().position();
     if (hadNewline) {
-        raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
-        raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
-        raw.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
+        QString normalized;
+        normalized.reserve(raw.size() + 4);
+        int adjustedCursor = cursorPos;
+        for (int i = 0; i < raw.size(); ++i) {
+            if (raw[i] == QLatin1Char('\r') && i + 1 < raw.size() && raw[i + 1] == QLatin1Char('\n')) {
+                normalized.append(QStringLiteral("\\N"));
+                if (i == cursorPos - 1) {
+                    ++adjustedCursor;
+                }
+                ++i;
+            } else if (raw[i] == QLatin1Char('\n') || raw[i] == QLatin1Char('\r')) {
+                normalized.append(QStringLiteral("\\N"));
+                if (i < cursorPos) {
+                    ++adjustedCursor;
+                }
+            } else {
+                normalized.append(raw[i]);
+            }
+        }
+        raw = std::move(normalized);
         m_syncing = true;
         const QSignalBlocker b(m_textEdit);
         m_textEdit->setPlainText(raw);
         auto c = m_textEdit->textCursor();
-        c.setPosition(std::min(cursorPos + 1, static_cast<int>(raw.size())));
+        c.setPosition(std::clamp(adjustedCursor, 0, static_cast<int>(raw.size())));
         m_textEdit->setTextCursor(c);
         m_syncing = false;
     }
@@ -241,14 +274,34 @@ void RawAssEditorPanel::commitMetadataChange() {
     core::AssEvent updated = *current;
     updated.type = m_commentCheck->isChecked() ? core::AssEventType::Comment : core::AssEventType::Dialogue;
     updated.layer = m_layerSpin->value();
+    bool startInvalid = false;
+    bool endInvalid = false;
     if (const auto s = core::AssTime::parse(m_startEdit->text().toStdString())) {
         updated.start = *s;
+    } else {
+        startInvalid = true;
     }
     if (const auto e = core::AssTime::parse(m_endEdit->text().toStdString())) {
         updated.end = *e;
+    } else {
+        endInvalid = true;
+    }
+    if (updated.end < updated.start) {
+        updated.end = updated.start;
     }
     updated.style = m_styleEdit->text().toStdString();
     updated.actor = m_actorEdit->text().toStdString();
+
+    // Revert malformed or clamped timestamps in the line edits immediately
+    if (startInvalid || endInvalid ||
+        m_endEdit->text() != QString::fromStdString(updated.end.toString())) {
+        m_syncing = true;
+        const QSignalBlocker b1(m_startEdit);
+        const QSignalBlocker b2(m_endEdit);
+        m_startEdit->setText(QString::fromStdString(updated.start.toString()));
+        m_endEdit->setText(QString::fromStdString(updated.end.toString()));
+        m_syncing = false;
+    }
 
     if (updated.type == current->type &&
         updated.layer == current->layer &&

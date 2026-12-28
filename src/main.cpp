@@ -11,6 +11,13 @@ int main(int argc, char* argv[]) {
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
 
     QApplication app(argc, argv);
+    // Disable slow Qt popup/dropdown/menu animations (cause severe FPS drops over OpenGL on Windows)
+    QApplication::setEffectEnabled(Qt::UI_AnimateMenu, false);
+    QApplication::setEffectEnabled(Qt::UI_FadeMenu, false);
+    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
+    QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
+    QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
+
     // Required by libmpv on non-English locales (e.g. Indonesian / European decimal commas)
     std::setlocale(LC_NUMERIC, "C");
 

@@ -197,3 +197,40 @@ TEST(FrameTimeIndexTest, CfrAndVfrAnimeFrameSteppingAndKeyframes) {
     EXPECT_EQ(vfr.stepFrameTimeMs(200, 3), 300);
     EXPECT_EQ(vfr.stepFrameTimeMs(200, -2), 125);
 }
+
+TEST(TimelineOpsTest, SplitAllTracksAndNudgeClip) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.layer = 0;
+    ev0.start = AssTime(1000);
+    ev0.end = AssTime(5000);
+    ev0.text = "Layer 0";
+    doc.setEvent(0, ev0);
+
+    AssEvent ev1 = ev0;
+    ev1.layer = 1;
+    ev1.start = AssTime(2000);
+    ev1.end = AssTime(6000);
+    ev1.text = "Layer 1";
+    doc.insertEvent(1, ev1);
+
+    // Ctrl+Shift+K at 3.00s splits both layers
+    const auto splitAll = splitAllEventsAtTime(doc, AssTime(3000), true);
+    ASSERT_TRUE(splitAll.changed);
+    ASSERT_EQ(doc.eventCount(), 4u);
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(3000));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(3000));
+    EXPECT_EQ(doc.eventAt(2).end, AssTime(3000));
+    EXPECT_EQ(doc.eventAt(3).start, AssTime(3000));
+
+    // Nudge forward +500ms and backward past 0ms (clamped cleanly preserving duration)
+    const auto nudgeFwd = nudgeEventByMs(doc, 0, 500);
+    ASSERT_TRUE(nudgeFwd.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1500));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(3500));
+
+    const auto nudgeClamp = nudgeEventByMs(doc, 0, -5000);
+    ASSERT_TRUE(nudgeClamp.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2000));
+}

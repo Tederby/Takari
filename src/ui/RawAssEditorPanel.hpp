@@ -31,6 +31,7 @@ public:
 
     void setActiveRow(int row);
     void refreshFromModel();
+    void focusTextEditor(bool selectAll = false);
 
     // Accessors for headless Qt widget tests
     [[nodiscard]] QPlainTextEdit* textEdit() const noexcept { return m_textEdit; }

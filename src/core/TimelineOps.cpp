@@ -180,4 +180,67 @@ TimelineOpResult splitEventAtMarkers(
     return res;
 }
 
+TimelineOpResult splitAllEventsAtTime(
+    AssDocument& doc,
+    AssTime splitTime,
+    bool duplicateText
+) {
+    TimelineOpResult res;
+    if (doc.eventCount() == 0) {
+        return res;
+    }
+
+    // Iterate backward so insertions do not shift yet-to-visit indices
+    for (size_t i = doc.eventCount(); i-- > 0;) {
+        const AssEvent orig = doc.eventAt(i);
+        if (splitTime.milliseconds() <= orig.start.milliseconds() + kMinClipDurationMs ||
+            splitTime.milliseconds() >= orig.end.milliseconds() - kMinClipDurationMs) {
+            continue;
+        }
+        const auto single = splitEventAtTime(doc, i, splitTime, duplicateText);
+        if (single.changed) {
+            res.changed = true;
+            res.activeRow = single.activeRow;
+            res.affectedRows.push_back(i);
+            res.affectedRows.push_back(i + 1);
+        }
+    }
+
+    if (res.changed) {
+        std::sort(res.affectedRows.begin(), res.affectedRows.end());
+    }
+    return res;
+}
+
+TimelineOpResult nudgeEventByMs(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount() || deltaMs == 0) {
+        return res;
+    }
+
+    const AssEvent orig = doc.eventAt(row);
+    const int64_t dur = std::max<int64_t>(0, orig.end.milliseconds() - orig.start.milliseconds());
+    const int64_t newStart = std::max<int64_t>(0, orig.start.milliseconds() + deltaMs);
+    const int64_t newEnd = newStart + dur;
+
+    if (newStart == orig.start.milliseconds() && newEnd == orig.end.milliseconds()) {
+        return res;
+    }
+
+    AssEvent updated = orig;
+    updated.start = AssTime(newStart);
+    updated.end = AssTime(newEnd);
+    doc.setEvent(row, std::move(updated));
+
+    res.changed = true;
+    res.activeRow = row;
+    res.affectedRows = {row};
+    return res;
+}
+
 } // namespace aegicut::core
