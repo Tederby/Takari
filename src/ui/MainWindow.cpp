@@ -401,6 +401,13 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::karaokeUndoTapRequested, this, &MainWindow::undoKaraokeTap);
     connect(m_timeline, &TimelinePanel::karaokeFinalizeRequested, this, &MainWindow::finalizeKaraokeTap);
     connect(m_timeline, &TimelinePanel::layerVisibilityChanged, this, &MainWindow::scheduleLiveAssSync);
+    connect(m_timeline, &TimelinePanel::deleteTrackRequested, this, &MainWindow::deleteTrackLayer);
+    connect(m_timeline, &TimelinePanel::splitAtSingleMarkerRequested, this, [this](int64_t ms) {
+        const int row = resolveTargetRowForPlayhead(false);
+        if (row >= 0) {
+            handleRazorSplit(row, ms);
+        }
+    });
 }
 
 void MainWindow::resetPremiereLayout() {
@@ -608,7 +615,9 @@ void MainWindow::setupMenusAndToolbar() {
                            this, [this]() { jumpToAdjacentMarker(-1); });
     markersMenu->addSeparator();
     markersMenu->addAction(QStringLiteral("&Split Selected Clip at Markers"), this, &MainWindow::splitSelectedAtMarkers);
-    markersMenu->addAction(QStringLiteral("&Clear All Markers"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_M),
+    markersMenu->addAction(QStringLiteral("&Delete Marker at Playhead"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_M),
+                           this, &MainWindow::deleteMarkerAtPlayhead);
+    markersMenu->addAction(QStringLiteral("&Clear All Markers"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_M),
                            this, [this]() {
                                m_timeline->clearMarkers();
                                statusBar()->showMessage(QStringLiteral("Cleared all markers"), 2000);
@@ -1074,8 +1083,12 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     // 4b. Backspace / Enter / F2 non-text special handlers
     if (!isTextInputFocused() && !hasCtrl && !hasAlt && !hasShift) {
         if (ke->key() == Qt::Key_Backspace) {
-            if (m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
+            if (m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
                 undoKaraokeTap();
+                return true;
+            }
+            if (m_timeline && m_timeline->deleteSelectedMarker()) {
+                statusBar()->showMessage(QStringLiteral("Deleted selected marker"), 1500);
                 return true;
             }
             deleteSelectedLine();
@@ -1208,7 +1221,11 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             toggleSelectedComment();
             break;
         case ShortcutAction::DeleteSelected:
-            deleteSelectedLine();
+            if (m_timeline && m_timeline->deleteSelectedMarker()) {
+                statusBar()->showMessage(QStringLiteral("Deleted selected marker"), 1500);
+            } else {
+                deleteSelectedLine();
+            }
             break;
         case ShortcutAction::RippleDelete:
             rippleDeleteSelectedLines();
@@ -2125,6 +2142,47 @@ void MainWindow::changeSelectedLayer(int deltaLayer) {
     ));
     std::set<int> keepSet(rows.begin(), rows.end());
     selectRows(keepSet, rows.front());
+}
+
+void MainWindow::deleteTrackLayer(int assLayer) {
+    if (!m_model || assLayer < 0) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    size_t removedCount = 0;
+    for (size_t i = after.eventCount(); i-- > 0;) {
+        if (after.eventAt(i).layer == assLayer) {
+            after.removeEvent(i);
+            ++removedCount;
+        }
+    }
+    if (m_timeline && m_timeline->canvas()) {
+        m_timeline->canvas()->removeExplicitLayer(assLayer);
+    }
+    if (removedCount > 0) {
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model,
+            std::move(before),
+            std::move(after),
+            QStringLiteral("Delete Track Layer %1 (%2 clips)").arg(assLayer).arg(removedCount)
+        ));
+        reconcileSelectionAfterModelChange();
+        statusBar()->showMessage(QStringLiteral("Deleted Track Layer %1 (%2 clips removed)").arg(assLayer).arg(removedCount), 2500);
+    } else {
+        statusBar()->showMessage(QStringLiteral("Removed empty Track Layer %1").arg(assLayer), 2000);
+    }
+}
+
+void MainWindow::deleteMarkerAtPlayhead() {
+    if (!m_timeline) {
+        return;
+    }
+    if (m_timeline->deleteSelectedMarker() || m_timeline->deleteMarkerNear(m_playheadMs, 350)) {
+        statusBar()->showMessage(QStringLiteral("Deleted marker"), 1500);
+    } else {
+        statusBar()->showMessage(QStringLiteral("No marker selected or near playhead"), 1500);
+    }
 }
 
 void MainWindow::toggleSelectedComment() {

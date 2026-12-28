@@ -590,6 +590,36 @@ private slots:
         emit win.programMonitor()->scrubBar()->seekRequested(42000);
         QCOMPARE(win.playheadMs(), int64_t{42000});
     }
+
+    void testM6TracksManagementAndInteractiveMarkers() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. Add empty subtitle track & delete empty tracks
+        auto* canvas = win.timeline()->canvas();
+        const int addedLayer = canvas->addNewSubtitleTrack();
+        QVERIFY(addedLayer >= 2);
+        QVERIFY(std::find(canvas->laneLayout().layers.begin(), canvas->laneLayout().layers.end(), addedLayer) !=
+                canvas->laneLayout().layers.end());
+        canvas->deleteEmptyTracks();
+        QVERIFY(std::find(canvas->laneLayout().layers.begin(), canvas->laneLayout().layers.end(), addedLayer) ==
+                canvas->laneLayout().layers.end());
+
+        // 2. Interactive markers: add, rename, move, delete near playhead
+        win.timeline()->addMarkerAt(2000, QStringLiteral("Chorus"));
+        win.timeline()->addMarkerAt(5000, QStringLiteral("Bridge"));
+        QCOMPARE(win.timeline()->markers().size(), size_t{2});
+        win.timeline()->renameMarker(0, QStringLiteral("Intro Beat"));
+        QCOMPARE(win.timeline()->markers()[0].label, QStringLiteral("Intro Beat"));
+        win.timeline()->moveMarker(0, 2500);
+        QCOMPARE(win.timeline()->markers()[0].timeMs, int64_t{2500});
+
+        win.setPlayheadMs(2550);
+        win.deleteMarkerAtPlayhead();
+        QCOMPARE(win.timeline()->markers().size(), size_t{1});
+        QCOMPARE(win.timeline()->markers()[0].timeMs, int64_t{5000});
+    }
 };
 
 QTEST_MAIN(TestUiShell)

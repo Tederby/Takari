@@ -38,6 +38,11 @@ enum class AudioDisplayMode {
     Spectrogram
 };
 
+struct TimelineMarker {
+    int64_t timeMs{0};
+    QString label;
+};
+
 // Premiere Pro-style horizontal Zoom Scroll Bar:
 // - Dragging the center thumb pans horizontally without moving the playhead.
 // - Dragging the left or right circular handle zooms anchored to the opposite edge.
@@ -126,7 +131,10 @@ public:
     [[nodiscard]] AudioDisplayMode audioDisplayMode() const noexcept { return m_audioMode; }
 
     void setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data);
-    void setMarkers(const std::vector<int64_t>& markerTimesMs);
+    void setMarkers(const std::vector<TimelineMarker>& markers);
+    [[nodiscard]] const std::vector<TimelineMarker>& markers() const noexcept { return m_markers; }
+    [[nodiscard]] int selectedMarkerIndex() const noexcept { return m_selectedMarkerIdx; }
+    void clearSelectedMarker() noexcept { m_selectedMarkerIdx = -1; update(); }
     void setKaraokeTapMarkers(const std::vector<int64_t>& tapTimesMs, const std::vector<std::string>& syllables);
 
     void setLoopRange(int64_t inMs, int64_t outMs);
@@ -157,7 +165,11 @@ public:
     [[nodiscard]] bool isScrubbingPlayhead() const noexcept { return m_dragMode == DragMode::ScrubPlayhead; }
     void cancelActiveDrag();
 
-    // Track header states (per ASS layer)
+    // Track header states & explicit track management (Premiere Pro style)
+    int addNewSubtitleTrack();
+    void deleteEmptyTracks();
+    void removeExplicitLayer(int assLayer);
+    void selectAllClipsOnLayer(int assLayer);
     [[nodiscard]] bool isLayerHidden(int layer) const noexcept { return m_hiddenLayers.contains(layer); }
     [[nodiscard]] bool isLayerLocked(int layer) const noexcept { return m_lockedLayers.contains(layer); }
     [[nodiscard]] bool isLayerTargeted(int layer) const noexcept { return !m_untargetedLayers.contains(layer); }
@@ -175,6 +187,13 @@ signals:
     void razorSplitAllRequested(int64_t ms);
     void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void layerVisibilityChanged();
+    void deleteTrackRequested(int assLayer);
+    void markerAddedAt(int64_t ms);
+    void markerMoved(int index, int64_t newMs);
+    void markerDeleted(int index);
+    void markerRenamed(int index, const QString& label);
+    void splitAtSingleMarkerRequested(int64_t ms);
+    void clearAllMarkersRequested();
     void viewRangeChanged();
 
 protected:
@@ -182,6 +201,8 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void leaveEvent(QEvent* event) override;
@@ -190,6 +211,7 @@ private:
     enum class DragMode {
         None,
         ScrubPlayhead,
+        DragMarker,
         MarqueeSelect,
         PanView,
         MoveClips,
@@ -219,6 +241,8 @@ private:
     [[nodiscard]] ClipHit hitTestClip(const QPoint& pos) const;
     [[nodiscard]] RollingHit hitTestRollingBoundary(const QPoint& pos) const;
     [[nodiscard]] int hitTestKaraokeDivider(const QPoint& pos) const;
+    [[nodiscard]] int hitTestMarker(const QPoint& pos) const;
+    [[nodiscard]] int hitTestHeaderLayer(const QPoint& pos) const;
     [[nodiscard]] bool handleTrackHeaderClick(const QPoint& pos);
     [[nodiscard]] int64_t applySnap(int64_t rawMs, const std::set<int>& ignoreRows, int64_t* snappedTargetOut = nullptr) const;
     void selectTrackForwardFrom(int anchorRow, bool singleLayerOnly, bool backward);
@@ -249,12 +273,16 @@ private:
     mutable core::OverlapLaneLayout m_laneLayout;
     mutable bool m_laneLayoutDirty{true};
 
+    std::set<int> m_explicitLayers;
     std::set<int> m_hiddenLayers;
     std::set<int> m_lockedLayers;
     std::set<int> m_untargetedLayers;
 
     std::shared_ptr<media::AudioAnalysisData> m_audioData;
-    std::vector<int64_t> m_markersMs;
+    std::vector<TimelineMarker> m_markers;
+    int m_selectedMarkerIdx{-1};
+    int m_dragMarkerIdx{-1};
+    int64_t m_dragMarkerPreviewMs{0};
     std::vector<int64_t> m_karaokeTapMs;
     std::vector<std::string> m_karaokeSyllables;
     int64_t m_loopInMs{-1};
@@ -312,9 +340,15 @@ public:
     void setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data);
     void setLoopRange(int64_t inMs, int64_t outMs);
 
-    void addMarkerAt(int64_t ms);
+    void addMarkerAt(int64_t ms, const QString& label = QString());
+    bool deleteSelectedMarker();
+    bool deleteMarkerAt(int index);
+    bool deleteMarkerNear(int64_t ms, int64_t toleranceMs = 300);
+    void moveMarker(int index, int64_t newMs);
+    void renameMarker(int index, const QString& label);
     void clearMarkers();
-    [[nodiscard]] const std::vector<int64_t>& markersMs() const noexcept { return m_markersMs; }
+    [[nodiscard]] std::vector<int64_t> markersMs() const;
+    [[nodiscard]] const std::vector<TimelineMarker>& markers() const noexcept { return m_markers; }
 
     // Live Karaoke Tap-to-Syllable controls
     void setKaraokeTapMode(bool enabled);
@@ -360,6 +394,8 @@ signals:
     void karaokeCustomSplitApplied(const QString& delimitedText);
     void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void layerVisibilityChanged();
+    void deleteTrackRequested(int assLayer);
+    void splitAtSingleMarkerRequested(int64_t ms);
 
 private:
     void syncScrollBar();
@@ -390,7 +426,7 @@ private:
     QLineEdit* m_karaokeSplitEdit{nullptr};
     QLabel* m_karaokeHudLabel{nullptr};
 
-    std::vector<int64_t> m_markersMs;
+    std::vector<TimelineMarker> m_markers;
     bool m_karaokeTapMode{false};
     bool m_savedFollowBeforeKaraoke{false};
 };

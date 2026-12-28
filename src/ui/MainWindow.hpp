@@ -73,6 +73,8 @@ public:
     void toggleSelectedComment();
     void nudgeSelectedLines(int frameDelta);
     void changeSelectedLayer(int deltaLayer);
+    void deleteTrackLayer(int assLayer);
+    void deleteMarkerAtPlayhead();
 
     // Premiere <-> Aegisub UX bridge actions
     void toggleMaximizePanelUnderCursor();

@@ -5,11 +5,14 @@
 
 #include <QApplication>
 #include <QButtonGroup>
+#include <QContextMenuEvent>
 #include <QFocusEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QInputDialog>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -316,7 +319,71 @@ void TimelineCanvasWidget::rebuildLaneLayout() const {
         m_laneLayout.layers = {0, 1};
         m_laneLayout.visualLanes = {{0, 0, 1}, {1, 0, 1}};
     }
+    // Include explicitly added empty tracks so right-click "Add Subtitle Track" persists visibly
+    for (const int extraLayer : m_explicitLayers) {
+        if (std::find(m_laneLayout.layers.begin(), m_laneLayout.layers.end(), extraLayer) == m_laneLayout.layers.end()) {
+            m_laneLayout.layers.push_back(extraLayer);
+            m_laneLayout.visualLanes.push_back(core::OverlapLaneLayout::VisualLane{extraLayer, 0, 1});
+        }
+    }
+    std::sort(m_laneLayout.layers.begin(), m_laneLayout.layers.end());
     m_laneLayoutDirty = false;
+}
+
+int TimelineCanvasWidget::addNewSubtitleTrack() {
+    rebuildLaneLayout();
+    int nextLayer = 0;
+    for (const int l : m_laneLayout.layers) {
+        nextLayer = std::max(nextLayer, l + 1);
+    }
+    m_explicitLayers.insert(nextLayer);
+    m_laneLayoutDirty = true;
+    rebuildLaneLayout();
+    update();
+    return nextLayer;
+}
+
+void TimelineCanvasWidget::deleteEmptyTracks() {
+    std::set<int> usedLayers;
+    if (m_model) {
+        const int n = m_model->rowCount();
+        for (int i = 0; i < n; ++i) {
+            if (const auto* ev = m_model->eventAt(i)) {
+                usedLayers.insert(ev->layer);
+            }
+        }
+    }
+    std::erase_if(m_explicitLayers, [&](int l) { return !usedLayers.contains(l); });
+    m_laneLayoutDirty = true;
+    rebuildLaneLayout();
+    m_verticalScrollPx = std::clamp(m_verticalScrollPx, 0, maxVerticalScrollPx());
+    update();
+}
+
+void TimelineCanvasWidget::removeExplicitLayer(int assLayer) {
+    m_explicitLayers.erase(assLayer);
+    m_hiddenLayers.erase(assLayer);
+    m_lockedLayers.erase(assLayer);
+    m_untargetedLayers.erase(assLayer);
+    m_laneLayoutDirty = true;
+    update();
+}
+
+void TimelineCanvasWidget::selectAllClipsOnLayer(int assLayer) {
+    if (!m_model) {
+        return;
+    }
+    std::set<int> sel;
+    const int n = m_model->rowCount();
+    for (int i = 0; i < n; ++i) {
+        if (const auto* ev = m_model->eventAt(i); ev && ev->layer == assLayer) {
+            sel.insert(i);
+        }
+    }
+    m_selectedRows = std::move(sel);
+    m_selectedRow = m_selectedRows.empty() ? -1 : *m_selectedRows.begin();
+    emitSelectionSnapshot();
+    update();
 }
 
 void TimelineCanvasWidget::setSelectedRow(int row) {
@@ -397,8 +464,11 @@ void TimelineCanvasWidget::setAudioAnalysis(std::shared_ptr<media::AudioAnalysis
     update();
 }
 
-void TimelineCanvasWidget::setMarkers(const std::vector<int64_t>& markerTimesMs) {
-    m_markersMs = markerTimesMs;
+void TimelineCanvasWidget::setMarkers(const std::vector<TimelineMarker>& markers) {
+    m_markers = markers;
+    if (m_selectedMarkerIdx >= static_cast<int>(m_markers.size())) {
+        m_selectedMarkerIdx = -1;
+    }
     update();
 }
 
@@ -507,6 +577,7 @@ void TimelineCanvasWidget::cancelActiveDrag() {
     m_rollLeftRow = -1;
     m_rollRightRow = -1;
     m_dragKaraokeIdx = -1;
+    m_dragMarkerIdx = -1;
     m_dragThresholdCrossed = false;
     m_dragDuplicateOnRelease = false;
     m_dragGroupOriginals.clear();
@@ -659,6 +730,40 @@ int TimelineCanvasWidget::hitTestKaraokeDivider(const QPoint& pos) const {
     return bestIdx;
 }
 
+int TimelineCanvasWidget::hitTestMarker(const QPoint& pos) const {
+    if (m_markers.empty() || pos.x() <= kHeaderWidth || pos.y() > kRulerHeight + 4) {
+        return -1;
+    }
+    int bestIdx = -1;
+    int bestDist = 8;
+    for (size_t i = 0; i < m_markers.size(); ++i) {
+        const int mx = timeToX(m_markers[i].timeMs);
+        const int dist = std::abs(pos.x() - mx);
+        if (dist <= bestDist) {
+            bestDist = dist;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    return bestIdx;
+}
+
+int TimelineCanvasWidget::hitTestHeaderLayer(const QPoint& pos) const {
+    if (pos.x() > kHeaderWidth || pos.y() <= kRulerHeight) {
+        return -1;
+    }
+    const int subBottom = kRulerHeight + subtitleViewportHeight();
+    if (pos.y() >= subBottom) {
+        return -1;
+    }
+    rebuildLaneLayout();
+    const int virtualY = (pos.y() - kRulerHeight) + m_verticalScrollPx;
+    const int vIdx = virtualY / m_laneHeight;
+    if (vIdx < 0 || static_cast<size_t>(vIdx) >= m_laneLayout.visualLanes.size()) {
+        return -1;
+    }
+    return m_laneLayout.visualLanes[static_cast<size_t>(vIdx)].assLayer;
+}
+
 bool TimelineCanvasWidget::handleTrackHeaderClick(const QPoint& pos) {
     if (pos.x() > kHeaderWidth || pos.y() <= kRulerHeight) {
         return false;
@@ -742,8 +847,8 @@ int64_t TimelineCanvasWidget::applySnap(
     };
 
     consider(m_playheadMs);
-    for (const int64_t m : m_markersMs) {
-        consider(m);
+    for (const auto& m : m_markers) {
+        consider(m.timeMs);
     }
     if (m_audioData) {
         const auto& kf = m_audioData->keyframeTimesMs;
@@ -1201,18 +1306,26 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawText(QRect(10, audioLaneY, kHeaderWidth - 14, kAudioLaneHeight), Qt::AlignVCenter | Qt::AlignLeft,
                m_audioMode == AudioDisplayMode::Waveform ? QStringLiteral("A1  Waveform") : QStringLiteral("A1  Spectrum"));
 
-    // Timeline Markers (M)
-    for (const int64_t mMs : m_markersMs) {
+    // Timeline Markers (M) — interactive, selectable, draggable, with optional labels
+    for (size_t i = 0; i < m_markers.size(); ++i) {
+        const bool draggingThis = (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx == static_cast<int>(i));
+        const bool selectedThis = (m_selectedMarkerIdx == static_cast<int>(i));
+        const int64_t mMs = draggingThis ? m_dragMarkerPreviewMs : m_markers[i].timeMs;
         const int x = timeToX(mMs);
         if (x <= kHeaderWidth || x >= w) {
             continue;
         }
-        p.setPen(QPen(QColor(95, 210, 145, 150), 1, Qt::DashLine));
+        const QColor lineCol = selectedThis ? QColor(145, 240, 180, 220) : QColor(95, 210, 145, 145);
+        p.setPen(QPen(lineCol, selectedThis ? 2 : 1, Qt::DashLine));
         p.drawLine(x, kRulerHeight, x, h);
-        p.setBrush(QColor(95, 210, 145));
-        p.setPen(Qt::NoPen);
-        const QPolygon diamond({QPoint(x, 6), QPoint(x + 5, 12), QPoint(x, 18), QPoint(x - 5, 12)});
+        p.setBrush(selectedThis ? QColor(125, 245, 175) : QColor(88, 206, 138));
+        p.setPen(selectedThis ? QPen(QColor(255, 255, 255), 1.5) : QPen(QColor(20, 48, 32), 1.0));
+        const QPolygon diamond({QPoint(x, 5), QPoint(x + 6, 12), QPoint(x, 19), QPoint(x - 6, 12)});
         p.drawPolygon(diamond);
+        if (!m_markers[i].label.isEmpty()) {
+            p.setPen(QColor(175, 242, 200));
+            p.drawText(x + 8, 16, m_markers[i].label);
+        }
     }
 
     // Draggable Karaoke Syllable Dividers overlaid on A1 audio track
@@ -1309,14 +1422,31 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    // Top time ruler scrubs playhead
+    // Top time ruler: click/drag marker diamond first, otherwise scrub playhead
     if (pos.y() <= kRulerHeight) {
+        const int mIdx = hitTestMarker(pos);
+        if (mIdx >= 0) {
+            m_selectedMarkerIdx = mIdx;
+            m_dragMode = DragMode::DragMarker;
+            m_dragMarkerIdx = mIdx;
+            m_dragMarkerPreviewMs = m_markers[static_cast<size_t>(mIdx)].timeMs;
+            m_dragStartPos = pos;
+            m_dragThresholdCrossed = false;
+            m_playheadMs = m_dragMarkerPreviewMs;
+            emit playheadScrubbed(m_playheadMs);
+            update();
+            return;
+        }
+        m_selectedMarkerIdx = -1;
         m_dragMode = DragMode::ScrubPlayhead;
         m_playheadMs = xToTime(pos.x());
         emit playheadScrubbed(m_playheadMs);
         update();
         return;
     }
+
+    // Clicking outside ruler deselects any selected marker
+    m_selectedMarkerIdx = -1;
 
     // Zoom Tool (Z): click zooms in, Alt+click zooms out anchored on cursor
     if (m_tool == TimelineTool::Zoom) {
@@ -1473,6 +1603,22 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 
     if (m_dragMode == DragMode::ScrubPlayhead) {
         m_playheadMs = xToTime(pos.x());
+        emit playheadScrubbed(m_playheadMs);
+        update();
+        return;
+    }
+
+    if (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx >= 0) {
+        if (!m_dragThresholdCrossed) {
+            if ((pos - m_dragStartPos).manhattanLength() < 4) {
+                return;
+            }
+            m_dragThresholdCrossed = true;
+        }
+        int64_t guide = -1;
+        m_dragMarkerPreviewMs = applySnap(xToTime(pos.x()), {}, &guide);
+        m_activeSnapGuideMs = guide;
+        m_playheadMs = m_dragMarkerPreviewMs;
         emit playheadScrubbed(m_playheadMs);
         update();
         return;
@@ -1661,7 +1807,11 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     }
 
     if (event->button() == Qt::LeftButton) {
-        if (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx >= 0) {
+        if (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx >= 0) {
+            if (m_dragThresholdCrossed) {
+                emit markerMoved(m_dragMarkerIdx, m_dragMarkerPreviewMs);
+            }
+        } else if (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx >= 0) {
             if (m_dragThresholdCrossed) {
                 emit karaokeBoundaryDragged(m_dragKaraokeIdx, m_dragKaraokePreviewMs, true);
             }
@@ -1775,6 +1925,7 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_rollLeftRow = -1;
         m_rollRightRow = -1;
         m_dragKaraokeIdx = -1;
+        m_dragMarkerIdx = -1;
         m_dragThresholdCrossed = false;
         m_dragDuplicateOnRelease = false;
         m_dragGroupOriginals.clear();
@@ -1784,6 +1935,156 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         update();
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+void TimelineCanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        const QPoint pos = event->position().toPoint();
+        const int mIdx = hitTestMarker(pos);
+        if (mIdx >= 0 && static_cast<size_t>(mIdx) < m_markers.size()) {
+            bool ok = false;
+            const QString newLabel = QInputDialog::getText(
+                this,
+                QStringLiteral("Rename Marker"),
+                QStringLiteral("Marker label:"),
+                QLineEdit::Normal,
+                m_markers[static_cast<size_t>(mIdx)].label,
+                &ok
+            );
+            if (ok) {
+                emit markerRenamed(mIdx, newLabel.trimmed());
+            }
+            event->accept();
+            return;
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+void TimelineCanvasWidget::contextMenuEvent(QContextMenuEvent* event) {
+    const QPoint pos = event->pos();
+
+    // 1. Right-click on Track Header column (Premiere Pro track management menu)
+    if (pos.x() <= kHeaderWidth) {
+        const int clickedLayer = hitTestHeaderLayer(pos);
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("Add Subtitle Track"), this, [this]() {
+            addNewSubtitleTrack();
+        });
+        menu.addAction(QStringLiteral("Delete Empty Tracks"), this, [this]() {
+            deleteEmptyTracks();
+        });
+
+        if (clickedLayer >= 0) {
+            menu.addSeparator();
+            menu.addAction(QStringLiteral("Select All Clips on Layer %1").arg(clickedLayer), this, [this, clickedLayer]() {
+                selectAllClipsOnLayer(clickedLayer);
+            });
+            auto* targetAct = menu.addAction(QStringLiteral("Target Track (Layer %1)").arg(clickedLayer));
+            targetAct->setCheckable(true);
+            targetAct->setChecked(isLayerTargeted(clickedLayer));
+            connect(targetAct, &QAction::triggered, this, [this, clickedLayer](bool checked) {
+                if (checked) m_untargetedLayers.erase(clickedLayer);
+                else m_untargetedLayers.insert(clickedLayer);
+                update();
+            });
+
+            auto* lockAct = menu.addAction(QStringLiteral("Lock Track (Layer %1)").arg(clickedLayer));
+            lockAct->setCheckable(true);
+            lockAct->setChecked(isLayerLocked(clickedLayer));
+            connect(lockAct, &QAction::triggered, this, [this, clickedLayer](bool checked) {
+                if (checked) m_lockedLayers.insert(clickedLayer);
+                else m_lockedLayers.erase(clickedLayer);
+                update();
+            });
+
+            auto* hideAct = menu.addAction(QStringLiteral("Hide Track Output (Layer %1)").arg(clickedLayer));
+            hideAct->setCheckable(true);
+            hideAct->setChecked(isLayerHidden(clickedLayer));
+            connect(hideAct, &QAction::triggered, this, [this, clickedLayer](bool checked) {
+                if (checked) m_hiddenLayers.insert(clickedLayer);
+                else m_hiddenLayers.erase(clickedLayer);
+                emit layerVisibilityChanged();
+                update();
+            });
+
+            menu.addSeparator();
+            auto* delTrackAct = menu.addAction(QStringLiteral("Delete Track Layer %1 (and its clips)").arg(clickedLayer));
+            connect(delTrackAct, &QAction::triggered, this, [this, clickedLayer]() {
+                emit deleteTrackRequested(clickedLayer);
+            });
+        }
+
+        menu.addSeparator();
+        auto* heightMenu = menu.addMenu(QStringLiteral("Track Height"));
+        heightMenu->addAction(QStringLiteral("Compact (24 px)"), this, [this]() { setLaneHeight(24); });
+        heightMenu->addAction(QStringLiteral("Normal (28 px)"), this, [this]() { setLaneHeight(28); });
+        heightMenu->addAction(QStringLiteral("Expanded (40 px)"), this, [this]() { setLaneHeight(40); });
+
+        menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
+
+    // 2. Right-click on Marker diamond or Top Ruler
+    if (pos.y() <= kRulerHeight + 4) {
+        const int mIdx = hitTestMarker(pos);
+        QMenu menu(this);
+        if (mIdx >= 0 && static_cast<size_t>(mIdx) < m_markers.size()) {
+            m_selectedMarkerIdx = mIdx;
+            update();
+            const int64_t mMs = m_markers[static_cast<size_t>(mIdx)].timeMs;
+            menu.addAction(QStringLiteral("Jump to Marker (%1)")
+                               .arg(QString::fromStdString(core::AssTime(mMs).toString())),
+                           this, [this, mMs]() {
+                               m_playheadMs = mMs;
+                               emit playheadScrubbed(mMs);
+                               update();
+                           });
+            menu.addAction(QStringLiteral("Rename Marker..."), this, [this, mIdx]() {
+                if (static_cast<size_t>(mIdx) >= m_markers.size()) return;
+                bool ok = false;
+                const QString lbl = QInputDialog::getText(
+                    this,
+                    QStringLiteral("Rename Marker"),
+                    QStringLiteral("Marker label:"),
+                    QLineEdit::Normal,
+                    m_markers[static_cast<size_t>(mIdx)].label,
+                    &ok
+                );
+                if (ok) {
+                    emit markerRenamed(mIdx, lbl.trimmed());
+                }
+            });
+            menu.addAction(QStringLiteral("Split Active Clip at This Marker"), this, [this, mMs]() {
+                emit splitAtSingleMarkerRequested(mMs);
+            });
+            menu.addSeparator();
+            menu.addAction(QStringLiteral("Delete Marker\tDel"), this, [this, mIdx]() {
+                emit markerDeleted(mIdx);
+            });
+            menu.addAction(QStringLiteral("Clear All Markers"), this, [this]() {
+                emit clearAllMarkersRequested();
+            });
+        } else {
+            const int64_t clickMs = xToTime(pos.x());
+            menu.addAction(QStringLiteral("Add Marker Here (%1)")
+                               .arg(QString::fromStdString(core::AssTime(clickMs).toString())),
+                           this, [this, clickMs]() {
+                               emit markerAddedAt(clickMs);
+                           });
+            if (!m_markers.empty()) {
+                menu.addAction(QStringLiteral("Clear All Markers"), this, [this]() {
+                    emit clearAllMarkersRequested();
+                });
+            }
+        }
+        menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
+
+    QWidget::contextMenuEvent(event);
 }
 
 void TimelineCanvasWidget::focusOutEvent(QFocusEvent* event) {
@@ -2182,6 +2483,13 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     connect(m_canvas, &TimelineCanvasWidget::razorSplitAllRequested, this, &TimelinePanel::razorSplitAllRequested);
     connect(m_canvas, &TimelineCanvasWidget::karaokeBoundaryDragged, this, &TimelinePanel::karaokeBoundaryDragged);
     connect(m_canvas, &TimelineCanvasWidget::layerVisibilityChanged, this, &TimelinePanel::layerVisibilityChanged);
+    connect(m_canvas, &TimelineCanvasWidget::deleteTrackRequested, this, &TimelinePanel::deleteTrackRequested);
+    connect(m_canvas, &TimelineCanvasWidget::markerAddedAt, this, [this](int64_t ms) { addMarkerAt(ms); });
+    connect(m_canvas, &TimelineCanvasWidget::markerMoved, this, &TimelinePanel::moveMarker);
+    connect(m_canvas, &TimelineCanvasWidget::markerDeleted, this, &TimelinePanel::deleteMarkerAt);
+    connect(m_canvas, &TimelineCanvasWidget::markerRenamed, this, &TimelinePanel::renameMarker);
+    connect(m_canvas, &TimelineCanvasWidget::splitAtSingleMarkerRequested, this, &TimelinePanel::splitAtSingleMarkerRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clearAllMarkersRequested, this, &TimelinePanel::clearMarkers);
     connect(m_canvas, &TimelineCanvasWidget::viewRangeChanged, this, &TimelinePanel::syncScrollBar);
 
     connect(m_zoomScrollBar, &TimelineZoomScrollBar::viewRangeRequested, this, [this](double startSec, double visSec) {
@@ -2284,19 +2592,90 @@ void TimelinePanel::setLoopRange(int64_t inMs, int64_t outMs) {
     }
 }
 
-void TimelinePanel::addMarkerAt(int64_t ms) {
-    m_markersMs.push_back(std::max<int64_t>(0, ms));
-    std::sort(m_markersMs.begin(), m_markersMs.end());
+void TimelinePanel::addMarkerAt(int64_t ms, const QString& label) {
+    m_markers.push_back(TimelineMarker{std::max<int64_t>(0, ms), label});
+    std::sort(m_markers.begin(), m_markers.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
+        return a.timeMs < b.timeMs;
+    });
     if (m_canvas) {
-        m_canvas->setMarkers(m_markersMs);
+        m_canvas->setMarkers(m_markers);
+    }
+}
+
+bool TimelinePanel::deleteSelectedMarker() {
+    if (!m_canvas) {
+        return false;
+    }
+    const int idx = m_canvas->selectedMarkerIndex();
+    if (idx < 0 || static_cast<size_t>(idx) >= m_markers.size()) {
+        return false;
+    }
+    return deleteMarkerAt(idx);
+}
+
+bool TimelinePanel::deleteMarkerAt(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= m_markers.size()) {
+        return false;
+    }
+    m_markers.erase(m_markers.begin() + index);
+    if (m_canvas) {
+        m_canvas->clearSelectedMarker();
+        m_canvas->setMarkers(m_markers);
+    }
+    return true;
+}
+
+bool TimelinePanel::deleteMarkerNear(int64_t ms, int64_t toleranceMs) {
+    int bestIdx = -1;
+    int64_t bestDist = toleranceMs + 1;
+    for (size_t i = 0; i < m_markers.size(); ++i) {
+        const int64_t d = std::abs(m_markers[i].timeMs - ms);
+        if (d < bestDist) {
+            bestDist = d;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    return (bestIdx >= 0) ? deleteMarkerAt(bestIdx) : false;
+}
+
+void TimelinePanel::moveMarker(int index, int64_t newMs) {
+    if (index < 0 || static_cast<size_t>(index) >= m_markers.size()) {
+        return;
+    }
+    m_markers[static_cast<size_t>(index)].timeMs = std::max<int64_t>(0, newMs);
+    std::sort(m_markers.begin(), m_markers.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
+        return a.timeMs < b.timeMs;
+    });
+    if (m_canvas) {
+        m_canvas->setMarkers(m_markers);
+    }
+}
+
+void TimelinePanel::renameMarker(int index, const QString& label) {
+    if (index < 0 || static_cast<size_t>(index) >= m_markers.size()) {
+        return;
+    }
+    m_markers[static_cast<size_t>(index)].label = label;
+    if (m_canvas) {
+        m_canvas->setMarkers(m_markers);
     }
 }
 
 void TimelinePanel::clearMarkers() {
-    m_markersMs.clear();
+    m_markers.clear();
     if (m_canvas) {
-        m_canvas->setMarkers(m_markersMs);
+        m_canvas->clearSelectedMarker();
+        m_canvas->setMarkers(m_markers);
     }
+}
+
+std::vector<int64_t> TimelinePanel::markersMs() const {
+    std::vector<int64_t> out;
+    out.reserve(m_markers.size());
+    for (const auto& m : m_markers) {
+        out.push_back(m.timeMs);
+    }
+    return out;
 }
 
 void TimelinePanel::updateFollowButtonForKaraokeMode() {
