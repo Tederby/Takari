@@ -81,6 +81,13 @@ public:
     void setLaneHeight(int px);
     [[nodiscard]] int laneHeight() const noexcept { return m_laneHeight; }
     [[nodiscard]] bool isDragging() const noexcept { return m_dragMode != DragMode::None; }
+    [[nodiscard]] bool isDraggingClipsOrMarquee() const noexcept {
+        return m_dragMode == DragMode::MoveClips ||
+               m_dragMode == DragMode::TrimLeft ||
+               m_dragMode == DragMode::TrimRight ||
+               m_dragMode == DragMode::MarqueeSelect;
+    }
+    [[nodiscard]] bool isScrubbingPlayhead() const noexcept { return m_dragMode == DragMode::ScrubPlayhead; }
     void cancelActiveDrag();
 
 signals:
@@ -156,6 +163,8 @@ private:
     // Active drag / marquee / pan state
     DragMode m_dragMode{DragMode::None};
     int m_dragRow{-1};
+    QPoint m_dragStartPos;
+    bool m_dragThresholdCrossed{false};
     int64_t m_dragAnchorMs{0};
     core::AssEvent m_dragOriginalEvent;
     std::map<int, core::AssEvent> m_dragGroupOriginals;
@@ -208,6 +217,8 @@ public:
     void zoomToFit();
     void cancelActiveDrag();
     [[nodiscard]] bool isDragging() const noexcept;
+    [[nodiscard]] bool isDraggingClipsOrMarquee() const noexcept;
+    [[nodiscard]] bool isScrubbingPlayhead() const noexcept;
 
     [[nodiscard]] TimelineCanvasWidget* canvas() const noexcept { return m_canvas; }
 

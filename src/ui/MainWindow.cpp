@@ -20,6 +20,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QSaveFile>
 #include <QSignalBlocker>
@@ -29,6 +30,7 @@
 #include <QTextEdit>
 #include <QToolBar>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -294,6 +296,9 @@ void MainWindow::setupDockWorkspace() {
     });
     connect(m_programMonitor, &ProgramMonitorPanel::mediaError, this, [this](const QString& err) {
         statusBar()->showMessage(QStringLiteral("Media Error: %1").arg(err), 8000);
+    });
+    connect(m_programMonitor, &ProgramMonitorPanel::mediaDiagnostic, this, [this](const QString& diag) {
+        statusBar()->showMessage(QStringLiteral("Renderer note: %1").arg(diag), 3500);
     });
     connect(m_programMonitor, &ProgramMonitorPanel::audioTrackSelected, this, [this](int trackId) {
         if (m_programMonitor->videoWidget()) {
@@ -811,16 +816,46 @@ bool MainWindow::isTextInputFocused() const {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
-    if (event->type() != QEvent::KeyPress) {
-        return QMainWindow::eventFilter(watched, event);
-    }
-
     auto* targetWidget = qobject_cast<QWidget*>(watched);
     if (!targetWidget || (targetWidget != this && !isAncestorOf(targetWidget))) {
         return QMainWindow::eventFilter(watched, event);
     }
 
+    // Track Alt consumption on Wheel / Mouse (e.g. Alt+Wheel zoom, Alt+Drag) so releasing Alt
+    // does not hand focus to QMenuBar on Windows, while a bare Alt tap still opens the menu bar.
+    if (event->type() == QEvent::Wheel) {
+        const auto* we = static_cast<const QWheelEvent*>(event);
+        if ((we->modifiers() & Qt::AltModifier) != 0) {
+            m_altConsumedByShortcutOrWheel = true;
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+    if (event->type() == QEvent::MouseButtonPress) {
+        const auto* me = static_cast<const QMouseEvent*>(event);
+        if ((me->modifiers() & Qt::AltModifier) != 0) {
+            m_altConsumedByShortcutOrWheel = true;
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+    if (event->type() == QEvent::KeyRelease) {
+        const auto* ke = static_cast<const QKeyEvent*>(event);
+        if (ke->key() == Qt::Key_Alt && m_altConsumedByShortcutOrWheel) {
+            m_altConsumedByShortcutOrWheel = false;
+            return true;
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    if (event->type() != QEvent::KeyPress) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+
     auto* ke = static_cast<QKeyEvent*>(event);
+    if (ke->key() == Qt::Key_Alt && !ke->isAutoRepeat()) {
+        m_altConsumedByShortcutOrWheel = false;
+        return QMainWindow::eventFilter(watched, event);
+    }
+
     const Qt::KeyboardModifiers mods = ke->modifiers();
     const bool hasCtrl = (mods & Qt::ControlModifier) != 0;
     const bool hasAlt = (mods & Qt::AltModifier) != 0;
@@ -905,14 +940,17 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     // 5. Alt+Left/Right & Shift+Alt+Left/Right -> Premiere Pro Nudge Selected Clips (±1f / ±5f)
     if (hasAlt && !hasCtrl) {
         if (ke->key() == Qt::Key_Left) {
+            m_altConsumedByShortcutOrWheel = true;
             nudgeSelectedLines(hasShift ? -5 : -1);
             return true;
         }
         if (ke->key() == Qt::Key_Right) {
+            m_altConsumedByShortcutOrWheel = true;
             nudgeSelectedLines(hasShift ? 5 : 1);
             return true;
         }
         if (!hasShift && ke->key() == Qt::Key_X) {
+            m_altConsumedByShortcutOrWheel = true;
             clearLoopRange();
             return true;
         }
@@ -1457,7 +1495,7 @@ int MainWindow::findSubtitleAtTimeMs(int64_t ms) const {
 
 void MainWindow::syncSelectionToPlayhead() {
     if (!m_selectionFollowsPlayhead || isTextInputFocused() ||
-        (m_timeline && (m_timeline->isDragging() || m_timeline->isKaraokeTapMode()))) {
+        (m_timeline && (m_timeline->isDraggingClipsOrMarquee() || m_timeline->isKaraokeTapMode()))) {
         return;
     }
 
@@ -1473,6 +1511,10 @@ void MainWindow::syncSelectionToPlayhead() {
     if (match >= 0 && match != cur) {
         m_updatingFromPlayhead = true;
         selectRow(match);
+        m_updatingFromPlayhead = false;
+    } else if (match < 0 && cur >= 0) {
+        m_updatingFromPlayhead = true;
+        deselectAllLines();
         m_updatingFromPlayhead = false;
     }
 }

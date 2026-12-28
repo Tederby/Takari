@@ -3,6 +3,7 @@
 #include "core/AssTime.hpp"
 #include "ui/UndoCommands.hpp"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QFocusEvent>
 #include <QHBoxLayout>
@@ -215,6 +216,7 @@ void TimelineCanvasWidget::cancelActiveDrag() {
     }
     m_dragMode = DragMode::None;
     m_dragRow = -1;
+    m_dragThresholdCrossed = false;
     m_dragGroupOriginals.clear();
     m_dragGroupDeltaMs = 0;
     m_activeSnapGuideMs = -1;
@@ -575,8 +577,8 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             if (!ev) {
                 continue;
             }
-            const bool isMovingGroup = (m_dragMode == DragMode::MoveClips && m_dragGroupOriginals.contains(i));
-            const bool isTrimmingThis = (m_dragRow == i && (m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight));
+            const bool isMovingGroup = (m_dragMode == DragMode::MoveClips && m_dragThresholdCrossed && m_dragGroupOriginals.contains(i));
+            const bool isTrimmingThis = (m_dragRow == i && m_dragThresholdCrossed && (m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight));
 
             int64_t sMs = ev->start.milliseconds();
             int64_t eMs = ev->end.milliseconds();
@@ -803,6 +805,8 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
                              ? DragMode::MoveClips
                              : hit.edgeMode;
             m_dragRow = hit.row;
+            m_dragStartPos = pos;
+            m_dragThresholdCrossed = false;
             m_dragOriginalEvent = *ev;
             m_dragAnchorMs = xToTime(pos.x());
             m_previewStartMs = ev->start.milliseconds();
@@ -867,6 +871,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragMode == DragMode::MoveClips && m_dragRow >= 0 && !m_dragGroupOriginals.empty()) {
+        if (!m_dragThresholdCrossed) {
+            const int threshold = std::max(6, QApplication::startDragDistance());
+            if ((pos - m_dragStartPos).manhattanLength() < threshold) {
+                return;
+            }
+            m_dragThresholdCrossed = true;
+        }
         const int64_t curMs = xToTime(pos.x());
         int64_t rawDelta = curMs - m_dragAnchorMs;
 
@@ -915,6 +926,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragMode == DragMode::TrimLeft && m_dragRow >= 0) {
+        if (!m_dragThresholdCrossed) {
+            const int threshold = std::max(6, QApplication::startDragDistance());
+            if ((pos - m_dragStartPos).manhattanLength() < threshold) {
+                return;
+            }
+            m_dragThresholdCrossed = true;
+        }
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
         const int64_t snapped = applySnap(raw, {m_dragRow}, &snappedGuide);
@@ -926,6 +944,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragMode == DragMode::TrimRight && m_dragRow >= 0) {
+        if (!m_dragThresholdCrossed) {
+            const int threshold = std::max(6, QApplication::startDragDistance());
+            if ((pos - m_dragStartPos).manhattanLength() < threshold) {
+                return;
+            }
+            m_dragThresholdCrossed = true;
+        }
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
         const int64_t snapped = applySnap(raw, {m_dragRow}, &snappedGuide);
@@ -966,7 +991,7 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     }
 
     if (event->button() == Qt::LeftButton) {
-        if (m_dragMode == DragMode::MoveClips && m_dragGroupDeltaMs != 0 &&
+        if (m_dragThresholdCrossed && m_dragMode == DragMode::MoveClips && m_dragGroupDeltaMs != 0 &&
             !m_dragGroupOriginals.empty() && m_model && m_undoStack) {
             if (m_dragGroupOriginals.size() == 1) {
                 const auto& [row, orig] = *m_dragGroupOriginals.begin();
@@ -1004,7 +1029,8 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                     QStringLiteral("Move %1 Subtitle Clips").arg(m_dragGroupOriginals.size())
                 ));
             }
-        } else if ((m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight) &&
+        } else if (m_dragThresholdCrossed &&
+                   (m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight) &&
                    m_dragRow >= 0 && m_model && m_undoStack) {
             core::AssEvent updated = m_dragOriginalEvent;
             updated.start = core::AssTime(m_previewStartMs);
@@ -1023,6 +1049,7 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
 
         m_dragMode = DragMode::None;
         m_dragRow = -1;
+        m_dragThresholdCrossed = false;
         m_dragGroupOriginals.clear();
         m_dragGroupDeltaMs = 0;
         m_activeSnapGuideMs = -1;
@@ -1048,11 +1075,13 @@ void TimelineCanvasWidget::wheelEvent(QWheelEvent* event) {
 
     const Qt::KeyboardModifiers mods = event->modifiers();
 
-    // Premiere Pro Windows: Alt + Wheel = Horizontal Zoom anchored under mouse cursor
-    if ((mods & Qt::AltModifier) != 0 && deltaY != 0) {
+    // Premiere Pro Windows: Alt + Wheel = Horizontal Zoom anchored under mouse cursor.
+    // On Windows, Qt swaps angleDelta().y() into angleDelta().x() when Alt is held.
+    const int altZoomDelta = (deltaY != 0) ? deltaY : deltaX;
+    if ((mods & Qt::AltModifier) != 0 && altZoomDelta != 0) {
         const int cursorX = static_cast<int>(event->position().x());
         const double anchorSec = static_cast<double>(xToTime(cursorX)) / 1000.0;
-        const double factor = (deltaY > 0) ? 1.2 : (1.0 / 1.2);
+        const double factor = (altZoomDelta > 0) ? 1.2 : (1.0 / 1.2);
         m_pxPerSec = std::clamp(m_pxPerSec * factor, 8.0, 600.0);
         if (cursorX > kHeaderWidth) {
             m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(cursorX - kHeaderWidth) / m_pxPerSec);
@@ -1434,6 +1463,14 @@ void TimelinePanel::cancelActiveDrag() {
 
 bool TimelinePanel::isDragging() const noexcept {
     return m_canvas && m_canvas->isDragging();
+}
+
+bool TimelinePanel::isDraggingClipsOrMarquee() const noexcept {
+    return m_canvas && m_canvas->isDraggingClipsOrMarquee();
+}
+
+bool TimelinePanel::isScrubbingPlayhead() const noexcept {
+    return m_canvas && m_canvas->isScrubbingPlayhead();
 }
 
 void TimelinePanel::syncScrollBar() {

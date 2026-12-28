@@ -136,6 +136,7 @@ private:
     bool m_syncingSelection{false};
     bool m_updatingFromPlayhead{false};
     bool m_explicitlyDeselected{false};
+    bool m_altConsumedByShortcutOrWheel{false};
     int m_lastActiveRow{0};
 
     int64_t m_playheadMs{0};

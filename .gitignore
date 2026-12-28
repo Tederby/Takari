@@ -27,5 +27,6 @@ Testing/
 *.profraw
 *.profdata
 
-# Local agent customizations (keep local, do not push)
+# Local agent customizations and reference docs (keep local, do not push)
 .agents/
+refs/

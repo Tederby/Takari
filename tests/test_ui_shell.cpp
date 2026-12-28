@@ -321,6 +321,89 @@ private slots:
         win.undoStack()->undo();
         QCOMPARE(win.model()->rowCount(), 3);
     }
+
+    void testP0FixesDragThresholdAltWheelFollowScrubAndDiagnostics() {
+        MainWindow win;
+        win.resize(1280, 800);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. Non-fatal renderer diagnostics must NOT trigger the red blocking error banner
+        win.programMonitor()->clearMediaError();
+        win.programMonitor()->showMediaDiagnostic(
+            QStringLiteral("[libmpv_render] after creating texture: OpenGL error INVALID_ENUM.")
+        );
+        QVERIFY(win.programMonitor()->errorBanner()->isHidden());
+        QVERIFY(win.programMonitor()->lastDiagnosticMessage().contains(QStringLiteral("INVALID_ENUM")));
+
+        // 2. Windows Alt+Wheel swaps deltaY into angleDelta().x() -> must still zoom horizontally
+        auto* canvas = win.timeline()->canvas();
+        const double beforePxPerSec = canvas->pixelsPerSecond();
+        QWheelEvent altWheelIn(
+            QPointF(260.0, 60.0),
+            QPointF(260.0, 60.0),
+            QPoint(0, 0),
+            QPoint(120, 0), // Windows Alt+Wheel puts scroll delta in X
+            Qt::NoButton,
+            Qt::AltModifier,
+            Qt::NoScrollPhase,
+            false
+        );
+        QApplication::sendEvent(canvas, &altWheelIn);
+        QVERIFY(canvas->pixelsPerSecond() > beforePxPerSec);
+
+        // Releasing Alt after Alt+Wheel must be consumed so QMenuBar does not steal focus
+        QKeyEvent altRelease(QEvent::KeyRelease, Qt::Key_Alt, Qt::NoModifier);
+        QVERIFY(QApplication::sendEvent(canvas, &altRelease));
+
+        // 3. Follow (Selection Follows Playhead) must work DURING ruler ScrubPlayhead drag
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:00.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:02.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Clip A"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:02.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:04.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Clip B"));
+
+        win.setSelectionFollowsPlayhead(true);
+        canvas->setViewStartSeconds(0.0);
+        canvas->setPixelsPerSecond(60.0);
+        // Header width is 116px, ruler height is 30px -> x = 116 + 180 = 296px is t = 3.0s (Clip B)
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(116 + 180, 12));
+        QVERIFY(win.timeline()->isScrubbingPlayhead());
+        QVERIFY(!win.timeline()->isDraggingClipsOrMarquee());
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
+        // Drag ruler into empty gap at t = 6.0s (x = 116 + 360 = 476) -> clears selection
+        const QPointF gapPos(116.0 + 360.0, 12.0);
+        QMouseEvent scrubMove(
+            QEvent::MouseMove, gapPos, canvas->mapToGlobal(gapPos),
+            Qt::NoButton, Qt::LeftButton, Qt::NoModifier
+        );
+        QApplication::sendEvent(canvas, &scrubMove);
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), -1);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(116 + 360, 12));
+        win.setSelectionFollowsPlayhead(false);
+
+        // 4. Clicking a clip with micro-jitter (<6px) must NOT move the clip or push Undo
+        win.selectRow(0);
+        const int64_t origStart = win.model()->eventAt(0)->start.milliseconds();
+        const int undoBefore = win.undoStack()->index();
+        const QPoint clipCenter(116 + 60, 30 + 14); // t=1.0s on S1 Layer 0
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, clipCenter);
+        const QPointF jitterPos(static_cast<qreal>(clipCenter.x() + 2), static_cast<qreal>(clipCenter.y() + 1));
+        QMouseEvent microJitter(
+            QEvent::MouseMove, jitterPos, canvas->mapToGlobal(jitterPos),
+            Qt::NoButton, Qt::LeftButton, Qt::NoModifier
+        );
+        QApplication::sendEvent(canvas, &microJitter);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(clipCenter.x() + 2, clipCenter.y() + 1));
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), origStart);
+        QCOMPARE(win.undoStack()->index(), undoBefore);
+    }
 };
 
 QTEST_MAIN(TestUiShell)

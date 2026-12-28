@@ -71,6 +71,7 @@ signals:
     void audioTracksChanged(const QVector<aegicut::media::AudioTrackInfo>& tracks, int activeTrackId);
     void activeAudioTrackChanged(int activeTrackId);
     void mediaError(const QString& errorMessage);
+    void mediaDiagnostic(const QString& diagnosticMessage);
     void mediaErrorCleared();
 
 protected:
@@ -81,6 +82,7 @@ private:
     static void onMpvWakeup(void* ctx);
     static void onMpvRenderUpdate(void* ctx);
     static void* getProcAddress(void* ctx, const char* name);
+    static void drainGlErrors();
     [[nodiscard]] static const char* hwDecOptionValue(HwDecMode mode) noexcept;
 
     void initMpvHandle();

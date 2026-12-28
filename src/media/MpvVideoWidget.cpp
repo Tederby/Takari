@@ -72,6 +72,7 @@ void MpvVideoWidget::initMpvHandle() {
 
     mpv_set_option_string(m_mpv, "terminal", "no");
     mpv_set_option_string(m_mpv, "vo", "libmpv");
+    mpv_set_option_string(m_mpv, "gpu-api", "opengl");
     mpv_set_option_string(m_mpv, "hwdec", hwDecOptionValue(m_hwDecMode));
     mpv_set_option_string(m_mpv, "keep-open", "yes");
     mpv_set_option_string(m_mpv, "pause", "yes");
@@ -80,6 +81,7 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_set_option_string(m_mpv, "sub-ass-override", "no");
     mpv_set_option_string(m_mpv, "embeddedfonts", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
+    mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
     mpv_set_option_string(m_mpv, "audio-client-name", "AegiCut");
 
     mpv_request_log_messages(m_mpv, "error");
@@ -137,6 +139,21 @@ void* MpvVideoWidget::getProcAddress(void* /*ctx*/, const char* name) {
     return reinterpret_cast<void*>(glCtx->getProcAddress(QByteArray(name)));
 }
 
+void MpvVideoWidget::drainGlErrors() {
+    auto* glCtx = QOpenGLContext::currentContext();
+    if (!glCtx) {
+        return;
+    }
+    auto* funcs = glCtx->functions();
+    if (!funcs) {
+        return;
+    }
+    // Drain any stale GL error left by Qt's QOpenGLWidget FBO/context setup so
+    // libmpv_render does not misattribute it (e.g. INVALID_ENUM after creating texture).
+    for (int guard = 0; guard < 16 && funcs->glGetError() != GL_NO_ERROR; ++guard) {
+    }
+}
+
 void MpvVideoWidget::initializeGL() {
     if (m_offscreenMode || !m_mpv || m_mpvGl || !QOpenGLContext::currentContext()) {
         return;
@@ -145,6 +162,8 @@ void MpvVideoWidget::initializeGL() {
     if (auto* ctx = context()) {
         connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, &MpvVideoWidget::releaseGlContext, static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
     }
+
+    drainGlErrors();
 
     mpv_opengl_init_params glInitParams{};
     glInitParams.get_proc_address = &MpvVideoWidget::getProcAddress;
@@ -180,7 +199,9 @@ void MpvVideoWidget::initializeGL() {
 }
 
 void MpvVideoWidget::paintGL() {
-    if (m_mpvGl && m_mediaLoaded) {
+    drainGlErrors();
+
+    if (m_mpvGl && m_mediaLoaded && width() > 0 && height() > 0) {
         const qreal dpr = devicePixelRatioF();
         const int fboW = std::max(1, static_cast<int>(std::lround(static_cast<double>(width()) * dpr)));
         const int fboH = std::max(1, static_cast<int>(std::lround(static_cast<double>(height()) * dpr)));
@@ -198,6 +219,7 @@ void MpvVideoWidget::paintGL() {
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
         mpv_render_context_render(m_mpvGl, params);
+        drainGlErrors();
         return;
     }
 
@@ -334,7 +356,14 @@ void MpvVideoWidget::handleMpvEvents() {
                 const QString prefix = logMsg->prefix ? QString::fromUtf8(logMsg->prefix) : QStringLiteral("mpv");
                 const QString msg = QString::fromUtf8(logMsg->text).trimmed();
                 if (!msg.isEmpty()) {
-                    emit mediaError(QStringLiteral("[%1] %2").arg(prefix, msg));
+                    const QString formatted = QStringLiteral("[%1] %2").arg(prefix, msg);
+                    if (logMsg->log_level <= MPV_LOG_LEVEL_FATAL) {
+                        emit mediaError(formatted);
+                    } else {
+                        // Non-fatal driver/GL/decoder warnings stay in diagnostics so they
+                        // never cover a working video viewport with a red error banner.
+                        emit mediaDiagnostic(formatted);
+                    }
                 }
             }
             continue;

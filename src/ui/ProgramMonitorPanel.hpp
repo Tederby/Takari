@@ -34,7 +34,9 @@ public:
     void setActiveAudioTrack(int mpvTrackId);
 
     void showMediaError(const QString& errorMessage);
+    void showMediaDiagnostic(const QString& diagnosticMessage);
     void clearMediaError();
+    [[nodiscard]] const QString& lastDiagnosticMessage() const noexcept { return m_lastDiagnostic; }
 
     bool loadMedia(const QString& filePath);
     void updateAssSubtitleContent(const QByteArray& assUtf8);
@@ -61,6 +63,7 @@ signals:
     void mediaLoaded(const QString& filePath);
     void audioTrackSelected(int mpvTrackId);
     void mediaError(const QString& errorMessage);
+    void mediaDiagnostic(const QString& diagnosticMessage);
 
 private:
     void updateFrameBadge();
@@ -71,6 +74,7 @@ private:
     QLabel* m_fontsBadge{nullptr};
     QLabel* m_loopBadge{nullptr};
     QLabel* m_errorBanner{nullptr};
+    QString m_lastDiagnostic;
     QStackedWidget* m_viewportStack{nullptr};
     QLabel* m_viewportLabel{nullptr};
     QLabel* m_subtitleOverlayLabel{nullptr};

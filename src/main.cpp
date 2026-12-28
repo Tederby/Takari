@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QSurfaceFormat>
 
 #include <clocale>
 
@@ -9,6 +10,15 @@ int main(int argc, char* argv[]) {
     // Force Desktop OpenGL on Windows before QApplication construction so
     // QOpenGLWidget + libmpv share a compatible WGL context (never ANGLE/GLES).
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
+
+    // Configure an explicit OpenGL 3.3 Compatibility surface format before QApplication
+    // so Windows WGL + Qt6 QOpenGLWidget FBO creation stays compatible with libmpv_render.
+    QSurfaceFormat glFormat = QSurfaceFormat::defaultFormat();
+    glFormat.setRenderableType(QSurfaceFormat::OpenGL);
+    glFormat.setVersion(3, 3);
+    glFormat.setProfile(QSurfaceFormat::CompatibilityProfile);
+    glFormat.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    QSurfaceFormat::setDefaultFormat(glFormat);
 
     QApplication app(argc, argv);
     // Disable slow Qt popup/dropdown/menu animations (cause severe FPS drops over OpenGL on Windows)

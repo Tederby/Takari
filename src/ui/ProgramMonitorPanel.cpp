@@ -213,6 +213,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     connect(m_videoWidget, &media::MpvVideoWidget::audioTracksChanged, this, &ProgramMonitorPanel::setAudioTracks);
     connect(m_videoWidget, &media::MpvVideoWidget::activeAudioTrackChanged, this, &ProgramMonitorPanel::setActiveAudioTrack);
     connect(m_videoWidget, &media::MpvVideoWidget::mediaError, this, &ProgramMonitorPanel::showMediaError);
+    connect(m_videoWidget, &media::MpvVideoWidget::mediaDiagnostic, this, &ProgramMonitorPanel::showMediaDiagnostic);
     connect(m_videoWidget, &media::MpvVideoWidget::mediaErrorCleared, this, &ProgramMonitorPanel::clearMediaError);
 }
 
@@ -319,9 +320,24 @@ void ProgramMonitorPanel::showMediaError(const QString& errorMessage) {
     emit mediaError(errorMessage);
 }
 
+void ProgramMonitorPanel::showMediaDiagnostic(const QString& diagnosticMessage) {
+    if (diagnosticMessage.trimmed().isEmpty()) {
+        return;
+    }
+    m_lastDiagnostic = diagnosticMessage;
+    if (m_resolutionBadge) {
+        m_resolutionBadge->setToolTip(QStringLiteral("Last renderer diagnostic:\n%1").arg(diagnosticMessage));
+    }
+    emit mediaDiagnostic(diagnosticMessage);
+}
+
 void ProgramMonitorPanel::clearMediaError() {
     m_errorBanner->clear();
     m_errorBanner->setVisible(false);
+    m_lastDiagnostic.clear();
+    if (m_resolutionBadge) {
+        m_resolutionBadge->setToolTip(QString());
+    }
 }
 
 void ProgramMonitorPanel::updateFrameBadge() {
