@@ -26,3 +26,6 @@ Testing/
 *.log
 *.profraw
 *.profdata
+
+# Local agent customizations (keep local, do not push)
+.agents/
