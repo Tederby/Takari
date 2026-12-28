@@ -62,7 +62,12 @@ public:
     // Styles
     [[nodiscard]] const std::vector<AssStyle>& styles() const noexcept { return m_styles; }
     [[nodiscard]] const AssStyle* findStyle(std::string_view name) const noexcept;
+    [[nodiscard]] int findStyleIndex(std::string_view name) const noexcept;
     void addStyle(AssStyle style);
+    bool setStyle(size_t index, AssStyle style);
+    bool renameStyle(size_t index, std::string_view newName, bool updateEvents = true);
+    bool removeStyle(size_t index);
+    std::optional<size_t> duplicateStyle(size_t index, std::string_view newName);
 
     // Events
     [[nodiscard]] size_t eventCount() const noexcept { return m_events.size(); }

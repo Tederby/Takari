@@ -1,0 +1,202 @@
+#include "core/AssDocument.hpp"
+#include "core/KaraokeFxEngine.hpp"
+#include "core/QcAnalyzer.hpp"
+#include "core/ResampleEngine.hpp"
+#include "core/SubtitleFormats.hpp"
+#include "core/TimingProcessor.hpp"
+
+#include <gtest/gtest.h>
+
+using namespace aegicut::core;
+
+TEST(AssDocumentStylesTest, CrudRenameDuplicateRemove) {
+    auto doc = AssDocument::createDefault();
+    ASSERT_EQ(doc.styles().size(), 1u);
+
+    const auto dupIdx = doc.duplicateStyle(0, "Signs");
+    ASSERT_TRUE(dupIdx.has_value());
+    EXPECT_EQ(doc.styles().size(), 2u);
+    EXPECT_EQ(doc.styles()[*dupIdx].name, "Signs");
+
+    AssStyle edited = doc.styles()[*dupIdx];
+    edited.fontName = "Montserrat";
+    edited.fontSize = 62.0;
+    EXPECT_TRUE(doc.setStyle(*dupIdx, edited));
+    ASSERT_NE(doc.findStyle("Signs"), nullptr);
+    EXPECT_EQ(doc.findStyle("Signs")->fontName, "Montserrat");
+
+    AssEvent ev = doc.eventAt(0);
+    ev.style = "Signs";
+    doc.setEvent(0, ev);
+
+    EXPECT_TRUE(doc.renameStyle(*dupIdx, "OP_Signs", true));
+    EXPECT_EQ(doc.eventAt(0).style, "OP_Signs");
+    EXPECT_NE(doc.findStyle("OP_Signs"), nullptr);
+    EXPECT_EQ(doc.findStyle("Signs"), nullptr);
+
+    const auto reparsed = AssDocument::parse(doc.serialize());
+    ASSERT_EQ(reparsed.styles().size(), 2u);
+    EXPECT_EQ(reparsed.styles()[1].name, "OP_Signs");
+    EXPECT_EQ(reparsed.styles()[1].fontName, "Montserrat");
+
+    EXPECT_TRUE(doc.removeStyle(*dupIdx));
+    EXPECT_EQ(doc.styles().size(), 1u);
+}
+
+TEST(TimingProcessorTest, ShiftTimesAndThreeStagePostProcessor) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.start = AssTime(1000);
+    ev0.end = AssTime(3000);
+    ev0.text = "Line A";
+    doc.setEvent(0, ev0);
+
+    AssEvent ev1 = ev0;
+    ev1.start = AssTime(3200); // 200ms gap
+    ev1.end = AssTime(5100);
+    ev1.text = "Line B";
+    doc.insertEvent(1, ev1);
+
+    // Shift +500ms on all rows
+    ShiftTimesOptions shiftOpt;
+    shiftOpt.deltaMs = 500;
+    const auto shiftRes = applyShiftTimes(doc, shiftOpt);
+    EXPECT_EQ(shiftRes.modifiedLines, 2u);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1500));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(3500));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(3700));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(5600));
+
+    // 3-Stage Post-Processor: lead-in/out + close gap + keyframe snap
+    TimingPostProcessOptions pp;
+    pp.enableLeadIn = true;
+    pp.leadInMs = 80;
+    pp.enableLeadOut = true;
+    pp.leadOutMs = 100;
+    pp.enableAdjacentBias = true;
+    pp.adjacentThresholdMs = 300;
+    pp.adjacentBias = 0.8;
+    pp.enableKeyframeSnap = true;
+    pp.kfStartsBeforeMs = 150;
+    pp.kfStartsAfterMs = 150;
+    pp.kfEndsBeforeMs = 200;
+    pp.kfEndsAfterMs = 200;
+
+    // Keyframe at 5700ms should snap Line B end (5700ms after lead-out -> exact match, or kf at 5650ms snaps!)
+    const auto ppRes = applyTimingPostProcess(doc, pp, {1400, 5650});
+    EXPECT_GT(ppRes.modifiedLines, 0u);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1400)); // 1500-80=1420 -> snapped to KF 1400
+    EXPECT_EQ(doc.eventAt(0).end, doc.eventAt(1).start); // gap closed continuously without overlap
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(5650)); // snapped to KF 5650
+}
+
+TEST(ResampleEngineTest, RescalesPlayResStylesAndEventCoords) {
+    auto doc = AssDocument::createDefault();
+    doc.setScriptInfo("PlayResX", "1280");
+    doc.setScriptInfo("PlayResY", "720");
+    auto ev0 = doc.eventAt(0);
+    ev0.text = "{\\pos(640,360)\\fs40\\bord2}Sign";
+    doc.setEvent(0, ev0);
+
+    ResampleOptions opt;
+    opt.targetWidth = 1920;
+    opt.targetHeight = 1080;
+    const auto res = resampleDocumentResolution(doc, opt);
+    ASSERT_TRUE(res.changed);
+    EXPECT_EQ(doc.scriptInfo("PlayResX").value_or(""), "1920");
+    EXPECT_EQ(doc.scriptInfo("PlayResY").value_or(""), "1080");
+    EXPECT_NEAR(doc.styles()[0].fontSize, 72.0, 0.2); // 48 * 1.5
+    EXPECT_NE(doc.eventAt(0).text.find("\\pos(960,540)"), std::string::npos);
+    EXPECT_NE(doc.eventAt(0).text.find("\\fs60"), std::string::npos);
+}
+
+TEST(QcAnalyzerTest, DetectsIssuesAndAppliesSafeCleanups) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.start = AssTime(1000);
+    ev0.end = AssTime(1400); // 400ms too short + high CPS + outer space + undefined style
+    ev0.style = "MissingStyle";
+    ev0.text = " Very fast subtitle line with extra spaces ";
+    doc.setEvent(0, ev0);
+
+    AssEvent ev1;
+    ev1.start = AssTime(1200); // overlaps ev0
+    ev1.end = AssTime(3000);
+    ev1.style = "Default";
+    ev1.text = "{\\an8Unclosed brace";
+    doc.insertEvent(1, ev1);
+
+    const auto report = analyzeDocumentQc(doc);
+    EXPECT_GE(report.errorCount, 2u); // UndefinedStyle + UnclosedBrace
+    EXPECT_GE(report.warningCount, 3u); // HighCps + TooShort + SameLayerOverlap
+
+    const auto cleaned = applySafeQcCleanups(doc, false);
+    EXPECT_TRUE(cleaned.anyChanged());
+    EXPECT_EQ(doc.eventAt(0).text.front(), 'V');
+    EXPECT_EQ(doc.eventAt(0).text.back(), 's');
+}
+
+TEST(SubtitleFormatsTest, SrtVttYttAndPlainText) {
+    const std::string srt =
+        "1\n00:00:01,500 --> 00:00:04,250\n<i>Hello</i> World\nSecond Line\n\n"
+        "2\n00:00:05,000 --> 00:00:07,000\nNext line\n";
+    const auto doc = importFromSrt(srt);
+    ASSERT_EQ(doc.eventCount(), 2u);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1500));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(4250));
+    EXPECT_EQ(doc.eventAt(0).text, "{\\i1}Hello{\\i0} World\\NSecond Line");
+
+    const std::string outSrt = exportToSrt(doc);
+    EXPECT_NE(outSrt.find("00:00:01,500 --> 00:00:04,250"), std::string::npos);
+    EXPECT_NE(outSrt.find("Hello World\nSecond Line"), std::string::npos);
+
+    const std::string outVtt = exportToVtt(doc);
+    EXPECT_NE(outVtt.find("WEBVTT"), std::string::npos);
+    EXPECT_NE(outVtt.find("00:00:01.500 --> 00:00:04.250"), std::string::npos);
+
+    const std::string outYtt = exportToYouTubeYtt(doc);
+    EXPECT_NE(outYtt.find("<timedtext format=\"3\">"), std::string::npos);
+    EXPECT_NE(outYtt.find("t=\"1500\" d=\"2750\""), std::string::npos);
+
+    const auto txtDoc = importFromPlainText("Line One\n\nLine Two\n", 2500, 100);
+    ASSERT_EQ(txtDoc.eventCount(), 2u);
+    EXPECT_EQ(txtDoc.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(txtDoc.eventAt(0).end, AssTime(2500));
+    EXPECT_EQ(txtDoc.eventAt(1).start, AssTime(2600));
+}
+
+TEST(KaraokeFxEngineTest, NonDestructiveGenerationRevertAndSignAnimations) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.start = AssTime(1000);
+    ev0.end = AssTime(4000);
+    ev0.text = "{\\kf40}Fu{\\kf30}ke{\\kf35}ba";
+    doc.setEvent(0, ev0);
+
+    KaraokeFxConfig cfg;
+    cfg.preset = KaraokeFxPreset::FansubPopBounce;
+    const auto fxRes = generateKaraokeFx(doc, {}, cfg);
+    ASSERT_TRUE(fxRes.changed);
+    EXPECT_EQ(fxRes.sourceLinesProcessed, 1u);
+    EXPECT_EQ(fxRes.fxLinesGenerated, 3u);
+    EXPECT_EQ(doc.eventAt(0).type, AssEventType::Comment);
+    EXPECT_EQ(doc.eventAt(0).effect, "karaoke");
+    EXPECT_EQ(doc.eventAt(1).effect, "takari-fx");
+    EXPECT_NE(doc.eventAt(1).text.find("\\t("), std::string::npos);
+
+    // Reverting removes all takari-fx lines and restores original karaoke line to Dialogue verbatim
+    const size_t reverted = revertKaraokeFx(doc);
+    EXPECT_GT(reverted, 0u);
+    ASSERT_EQ(doc.eventCount(), 1u);
+    EXPECT_EQ(doc.eventAt(0).type, AssEventType::Dialogue);
+    EXPECT_EQ(doc.eventAt(0).text, "{\\kf40}Fu{\\kf30}ke{\\kf35}ba");
+
+    // Sign animation preset
+    AssEvent signEv;
+    signEv.start = AssTime(0);
+    signEv.end = AssTime(3000);
+    signEv.text = "Episode 1";
+    EXPECT_TRUE(applySignAnimationPreset(signEv, SignAnimationPreset::PopIn, 1920, 1080));
+    EXPECT_NE(signEv.text.find("\\fscx108"), std::string::npos);
+    EXPECT_NE(signEv.text.find("\\fad("), std::string::npos);
+}

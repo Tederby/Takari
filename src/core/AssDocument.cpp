@@ -431,6 +431,15 @@ const AssStyle* AssDocument::findStyle(std::string_view name) const noexcept {
     return nullptr;
 }
 
+int AssDocument::findStyleIndex(std::string_view name) const noexcept {
+    for (size_t i = 0; i < m_styles.size(); ++i) {
+        if (m_styles[i].name == name) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 void AssDocument::addStyle(AssStyle style) {
     style.dirty = true;
     auto& sec = ensureSection(m_isV4Plus ? "[V4+ Styles]" : "[V4 Styles]");
@@ -446,6 +455,92 @@ void AssDocument::addStyle(AssStyle style) {
     ref.kind = SectionLineKind::StyleRef;
     ref.refIndex = m_styles.size() - 1;
     sec.lines.insert(insertPosBeforeTrailingBlanks(sec.lines), std::move(ref));
+}
+
+bool AssDocument::setStyle(size_t index, AssStyle style) {
+    if (index >= m_styles.size()) {
+        return false;
+    }
+    style.dirty = true;
+    m_styles[index] = std::move(style);
+    return true;
+}
+
+bool AssDocument::renameStyle(size_t index, std::string_view newName, bool updateEvents) {
+    if (index >= m_styles.size()) {
+        return false;
+    }
+    const std::string trimmed = trimCopy(newName);
+    if (trimmed.empty()) {
+        return false;
+    }
+    const std::string oldName = m_styles[index].name;
+    if (oldName == trimmed) {
+        return true;
+    }
+    for (size_t i = 0; i < m_styles.size(); ++i) {
+        if (i != index && m_styles[i].name == trimmed) {
+            return false; // Duplicate style name
+        }
+    }
+    m_styles[index].name = trimmed;
+    m_styles[index].dirty = true;
+    if (updateEvents) {
+        for (auto& ev : m_events) {
+            if (ev.style == oldName) {
+                ev.style = trimmed;
+                ev.dirty = true;
+            }
+        }
+    }
+    return true;
+}
+
+bool AssDocument::removeStyle(size_t index) {
+    if (index >= m_styles.size()) {
+        return false;
+    }
+    m_styles.erase(m_styles.begin() + static_cast<std::ptrdiff_t>(index));
+
+    auto* sec = findSection("[v4+ styles]");
+    if (!sec) {
+        sec = findSection("[v4 styles]");
+    }
+    if (sec) {
+        for (auto it = sec->lines.begin(); it != sec->lines.end();) {
+            if (it->kind == SectionLineKind::StyleRef) {
+                if (it->refIndex == index) {
+                    it = sec->lines.erase(it);
+                    continue;
+                }
+                if (it->refIndex > index) {
+                    --it->refIndex;
+                }
+            }
+            ++it;
+        }
+    }
+    return true;
+}
+
+std::optional<size_t> AssDocument::duplicateStyle(size_t index, std::string_view newName) {
+    if (index >= m_styles.size()) {
+        return std::nullopt;
+    }
+    std::string candidate = trimCopy(newName);
+    if (candidate.empty()) {
+        candidate = m_styles[index].name + " Copy";
+    }
+    int suffix = 2;
+    std::string uniqueName = candidate;
+    while (findStyle(uniqueName) != nullptr) {
+        uniqueName = candidate + " " + std::to_string(suffix++);
+    }
+    AssStyle copy = m_styles[index];
+    copy.name = std::move(uniqueName);
+    copy.dirty = true;
+    addStyle(std::move(copy));
+    return m_styles.size() - 1;
 }
 
 void AssDocument::setEvent(size_t index, AssEvent event) {
