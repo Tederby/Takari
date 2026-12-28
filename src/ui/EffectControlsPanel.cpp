@@ -147,12 +147,12 @@ EffectControlsPanel::EffectControlsPanel(
         }
         applyPositionChange();
     });
-    connect(m_scaleX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleChange(); });
-    connect(m_scaleY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleChange(); });
+    connect(m_scaleX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleXChange(); });
+    connect(m_scaleY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleYChange(); });
     connect(m_rotZ, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyRotationChange(); });
-    connect(m_fontSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyAppearanceChange(); });
-    connect(m_border, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyAppearanceChange(); });
-    connect(m_shadow, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyAppearanceChange(); });
+    connect(m_fontSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyFontSizeChange(); });
+    connect(m_border, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyBorderChange(); });
+    connect(m_shadow, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyShadowChange(); });
     connect(m_alignGroup, &QButtonGroup::idClicked, this, [this](int an) { applyAlignmentChange(an); });
 
     if (m_model) {
@@ -229,7 +229,8 @@ void EffectControlsPanel::refreshFromModel() {
 
 void EffectControlsPanel::commitRichTextMutation(
     const std::function<void(core::AssRichText&)>& mutator,
-    const QString& description
+    const QString& description,
+    EditMergeGroup mergeGroup
 ) {
     if (m_syncing || !m_model || !m_undoStack) {
         return;
@@ -248,7 +249,7 @@ void EffectControlsPanel::commitRichTextMutation(
         return;
     }
 
-    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *current, updated, description));
+    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *current, updated, description, mergeGroup));
 }
 
 void EffectControlsPanel::applyPositionChange() {
@@ -258,34 +259,49 @@ void EffectControlsPanel::applyPositionChange() {
         } else {
             rt.clearPos();
         }
-    }, QStringLiteral("Change Position"));
+    }, QStringLiteral("Change Position"), EditMergeGroup::Pos);
 }
 
-void EffectControlsPanel::applyScaleChange() {
+void EffectControlsPanel::applyScaleXChange() {
     commitRichTextMutation([this](core::AssRichText& rt) {
         rt.setScaleX(m_scaleX->value());
+    }, QStringLiteral("Change Scale X"), EditMergeGroup::ScaleX);
+}
+
+void EffectControlsPanel::applyScaleYChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
         rt.setScaleY(m_scaleY->value());
-    }, QStringLiteral("Change Scale"));
+    }, QStringLiteral("Change Scale Y"), EditMergeGroup::ScaleY);
 }
 
 void EffectControlsPanel::applyRotationChange() {
     commitRichTextMutation([this](core::AssRichText& rt) {
         rt.setRotationZ(m_rotZ->value());
-    }, QStringLiteral("Change Rotation"));
+    }, QStringLiteral("Change Rotation"), EditMergeGroup::RotationZ);
 }
 
-void EffectControlsPanel::applyAppearanceChange() {
+void EffectControlsPanel::applyFontSizeChange() {
     commitRichTextMutation([this](core::AssRichText& rt) {
         rt.setFontSize(m_fontSize->value());
+    }, QStringLiteral("Change Font Size"), EditMergeGroup::FontSize);
+}
+
+void EffectControlsPanel::applyBorderChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
         rt.setBorder(m_border->value());
+    }, QStringLiteral("Change Border"), EditMergeGroup::Border);
+}
+
+void EffectControlsPanel::applyShadowChange() {
+    commitRichTextMutation([this](core::AssRichText& rt) {
         rt.setShadow(m_shadow->value());
-    }, QStringLiteral("Change Appearance"));
+    }, QStringLiteral("Change Shadow"), EditMergeGroup::Shadow);
 }
 
 void EffectControlsPanel::applyAlignmentChange(int an) {
     commitRichTextMutation([an](core::AssRichText& rt) {
         rt.setAlignment(an);
-    }, QStringLiteral("Change Alignment"));
+    }, QStringLiteral("Change Alignment"), EditMergeGroup::Alignment);
 }
 
 } // namespace aegicut::ui

@@ -46,6 +46,14 @@ std::vector<std::string> splitEventFields(std::string_view sv, size_t fieldCount
     return parts;
 }
 
+std::string sanitizeCsvField(std::string_view sv) {
+    std::string out(sv);
+    std::replace(out.begin(), out.end(), ',', ';');
+    std::replace(out.begin(), out.end(), '\r', ' ');
+    std::replace(out.begin(), out.end(), '\n', ' ');
+    return out;
+}
+
 std::string_view eventTypeToString(AssEventType t) noexcept {
     switch (t) {
         case AssEventType::Dialogue: return "Dialogue";
@@ -165,15 +173,15 @@ std::string AssEvent::serialize(const std::vector<std::string>& formatFields) co
         }
         const std::string key = toLowerCopy(trimCopy(fields[i]));
         if (key == "layer") oss << layer;
-        else if (key == "marked") oss << marked;
+        else if (key == "marked") oss << sanitizeCsvField(marked);
         else if (key == "start") oss << start.toString();
         else if (key == "end") oss << end.toString();
-        else if (key == "style") oss << style;
-        else if (key == "name" || key == "actor") oss << actor;
+        else if (key == "style") oss << sanitizeCsvField(style);
+        else if (key == "name" || key == "actor") oss << sanitizeCsvField(actor);
         else if (key == "marginl") oss << marginL;
         else if (key == "marginr") oss << marginR;
         else if (key == "marginv") oss << marginV;
-        else if (key == "effect") oss << effect;
+        else if (key == "effect") oss << sanitizeCsvField(effect);
         else if (key == "text") oss << text;
     }
 

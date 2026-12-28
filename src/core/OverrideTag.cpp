@@ -216,8 +216,21 @@ std::string AssRichText::serialize() const {
 
 std::string AssRichText::plainText() const {
     std::string out;
+    int drawingScale = 0;
     for (const auto& seg : m_segments) {
-        if (!seg.isOverrideBlock) {
+        if (seg.isOverrideBlock) {
+            for (const auto& tag : seg.tags) {
+                if (!tag.isComment && tag.name == "p") {
+                    if (const auto parsed = parseDouble(tag.value)) {
+                        drawingScale = static_cast<int>(std::lround(*parsed));
+                    } else {
+                        drawingScale = 0;
+                    }
+                }
+            }
+            continue;
+        }
+        if (drawingScale <= 0) {
             out += seg.text;
         }
     }
@@ -225,17 +238,16 @@ std::string AssRichText::plainText() const {
 }
 
 std::optional<std::string> AssRichText::findTagValue(std::string_view tagName) const {
-    for (const auto& seg : m_segments) {
-        if (!seg.isOverrideBlock) {
-            continue;
-        }
-        for (const auto& tag : seg.tags) {
-            if (!tag.isComment && tag.name == tagName) {
-                return tag.value;
-            }
+    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
+        return std::nullopt;
+    }
+    std::optional<std::string> found;
+    for (const auto& tag : m_segments.front().tags) {
+        if (!tag.isComment && tag.name == tagName) {
+            found = tag.value;
         }
     }
-    return std::nullopt;
+    return found;
 }
 
 TextSegment& AssRichText::ensureLeadingOverrideBlock() {
@@ -250,21 +262,16 @@ TextSegment& AssRichText::ensureLeadingOverrideBlock() {
 }
 
 void AssRichText::setTag(std::string_view tagName, std::string_view value) {
-    for (auto& seg : m_segments) {
-        if (!seg.isOverrideBlock) {
-            continue;
-        }
-        for (auto& tag : seg.tags) {
-            if (!tag.isComment && tag.name == tagName) {
-                tag.value = std::string(value);
-                tag.raw.clear();
-                seg.dirty = true;
-                return;
-            }
+    auto& block = ensureLeadingOverrideBlock();
+    for (auto& tag : block.tags) {
+        if (!tag.isComment && tag.name == tagName) {
+            tag.value = std::string(value);
+            tag.raw.clear();
+            block.dirty = true;
+            return;
         }
     }
 
-    auto& block = ensureLeadingOverrideBlock();
     OverrideTag newTag;
     newTag.isComment = false;
     newTag.name = std::string(tagName);
@@ -274,28 +281,22 @@ void AssRichText::setTag(std::string_view tagName, std::string_view value) {
 }
 
 bool AssRichText::removeTag(std::string_view tagName) {
-    bool removed = false;
-    for (auto it = m_segments.begin(); it != m_segments.end();) {
-        if (!it->isOverrideBlock) {
-            ++it;
-            continue;
-        }
-        auto& tags = it->tags;
-        const size_t before = tags.size();
-        std::erase_if(tags, [tagName](const OverrideTag& t) {
-            return !t.isComment && t.name == tagName;
-        });
-        if (tags.size() != before) {
-            removed = true;
-            it->dirty = true;
-        }
-        if (it->dirty && tags.empty()) {
-            it = m_segments.erase(it);
-        } else {
-            ++it;
-        }
+    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
+        return false;
     }
-    return removed;
+    auto& block = m_segments.front();
+    const size_t before = block.tags.size();
+    std::erase_if(block.tags, [tagName](const OverrideTag& t) {
+        return !t.isComment && t.name == tagName;
+    });
+    if (block.tags.size() == before) {
+        return false;
+    }
+    block.dirty = true;
+    if (block.tags.empty()) {
+        m_segments.erase(m_segments.begin());
+    }
+    return true;
 }
 
 std::optional<std::pair<double, double>> AssRichText::pos() const {

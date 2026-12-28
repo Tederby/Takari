@@ -47,6 +47,14 @@ std::vector<std::string> splitCsv(std::string_view sv, size_t maxParts) {
     return parts;
 }
 
+std::string sanitizeStyleCsvField(std::string_view sv) {
+    std::string out(sv);
+    std::replace(out.begin(), out.end(), ',', ';');
+    std::replace(out.begin(), out.end(), '\r', ' ');
+    std::replace(out.begin(), out.end(), '\n', ' ');
+    return out;
+}
+
 std::string formatStyleNumber(double v) {
     if (std::abs(v - std::round(v)) < 1e-4) {
         return std::to_string(static_cast<long long>(std::llround(v)));
@@ -149,8 +157,8 @@ std::string AssStyle::serialize(
             oss << ',';
         }
         const std::string key = toLowerCopy(trimCopy(fields[i]));
-        if (key == "name") oss << name;
-        else if (key == "fontname") oss << fontName;
+        if (key == "name") oss << sanitizeStyleCsvField(name);
+        else if (key == "fontname") oss << sanitizeStyleCsvField(fontName);
         else if (key == "fontsize") oss << formatStyleNumber(fontSize);
         else if (key == "primarycolour") oss << primaryColor.toAssStyleString();
         else if (key == "secondarycolour") oss << secondaryColor.toAssStyleString();

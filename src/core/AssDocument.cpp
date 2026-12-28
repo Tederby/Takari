@@ -1,6 +1,7 @@
 #include "core/AssDocument.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -60,6 +61,23 @@ bool isEventPrefix(std::string_view line) {
            startsWithCaseInsensitive(line, "Sound:") ||
            startsWithCaseInsensitive(line, "Movie:") ||
            startsWithCaseInsensitive(line, "Command:");
+}
+
+std::filesystem::path pathFromUtf8(std::string_view utf8Path) {
+    std::u8string u8;
+    u8.reserve(utf8Path.size());
+    for (const char c : utf8Path) {
+        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(c)));
+    }
+    return std::filesystem::path(std::move(u8));
+}
+
+std::vector<SectionLine>::iterator insertPosBeforeTrailingBlanks(std::vector<SectionLine>& lines) {
+    auto it = lines.end();
+    while (it != lines.begin() && (it - 1)->kind == SectionLineKind::Raw && (it - 1)->raw.empty()) {
+        --it;
+    }
+    return it;
 }
 
 } // namespace
@@ -272,7 +290,7 @@ std::string AssDocument::serialize() const {
 }
 
 std::optional<AssDocument> AssDocument::loadFromFile(const std::string& path, std::string* errorOut) {
-    std::ifstream ifs(path, std::ios::binary);
+    std::ifstream ifs(pathFromUtf8(path), std::ios::binary);
     if (!ifs.is_open()) {
         if (errorOut) {
             *errorOut = "Failed to open file for reading: " + path;
@@ -285,7 +303,7 @@ std::optional<AssDocument> AssDocument::loadFromFile(const std::string& path, st
 }
 
 bool AssDocument::saveToFile(const std::string& path, std::string* errorOut) const {
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(pathFromUtf8(path), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
         if (errorOut) {
             *errorOut = "Failed to open file for writing: " + path;
@@ -369,11 +387,7 @@ void AssDocument::setScriptInfo(std::string_view key, std::string_view value) {
     kv.dirty = true;
 
     // Insert before trailing blank lines if present
-    auto insertPos = sec.lines.end();
-    while (insertPos != sec.lines.begin() && (insertPos - 1)->kind == SectionLineKind::Raw && (insertPos - 1)->raw.empty()) {
-        --insertPos;
-    }
-    sec.lines.insert(insertPos, std::move(kv));
+    sec.lines.insert(insertPosBeforeTrailingBlanks(sec.lines), std::move(kv));
 }
 
 std::optional<std::string> AssDocument::projectGarbage(std::string_view key) const {
@@ -431,7 +445,7 @@ void AssDocument::addStyle(AssStyle style) {
     SectionLine ref;
     ref.kind = SectionLineKind::StyleRef;
     ref.refIndex = m_styles.size() - 1;
-    sec.lines.push_back(std::move(ref));
+    sec.lines.insert(insertPosBeforeTrailingBlanks(sec.lines), std::move(ref));
 }
 
 void AssDocument::setEvent(size_t index, AssEvent event) {
@@ -456,7 +470,7 @@ void AssDocument::insertEvent(size_t index, AssEvent event) {
     }
 
     // Shift existing EventRef indices >= index, and find insertion slot in section lines
-    auto insertIt = sec.lines.end();
+    auto insertIt = insertPosBeforeTrailingBlanks(sec.lines);
     bool foundSlot = false;
     for (auto it = sec.lines.begin(); it != sec.lines.end(); ++it) {
         if (it->kind == SectionLineKind::EventRef) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/SubtitleTableModel.hpp"
+#include "ui/UndoCommands.hpp"
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -10,6 +11,7 @@
 #include <QWidget>
 
 #include <array>
+#include <functional>
 
 namespace aegicut::ui {
 
@@ -36,11 +38,18 @@ public:
 
 private:
     void applyPositionChange();
-    void applyScaleChange();
+    void applyScaleXChange();
+    void applyScaleYChange();
     void applyRotationChange();
-    void applyAppearanceChange();
+    void applyFontSizeChange();
+    void applyBorderChange();
+    void applyShadowChange();
     void applyAlignmentChange(int an);
-    void commitRichTextMutation(const std::function<void(core::AssRichText&)>& mutator, const QString& description);
+    void commitRichTextMutation(
+        const std::function<void(core::AssRichText&)>& mutator,
+        const QString& description,
+        EditMergeGroup mergeGroup
+    );
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};

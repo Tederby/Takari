@@ -8,13 +8,15 @@ EditEventCommand::EditEventCommand(
     core::AssEvent before,
     core::AssEvent after,
     const QString& description,
+    EditMergeGroup mergeGroup,
     QUndoCommand* parent
 )
     : QUndoCommand(description, parent),
       m_model(model),
       m_row(row),
       m_before(std::move(before)),
-      m_after(std::move(after)) {}
+      m_after(std::move(after)),
+      m_mergeGroup(mergeGroup) {}
 
 void EditEventCommand::undo() {
     if (m_model) {
@@ -26,6 +28,22 @@ void EditEventCommand::redo() {
     if (m_model) {
         m_model->replaceEvent(m_row, m_after);
     }
+}
+
+int EditEventCommand::id() const {
+    return (m_mergeGroup == EditMergeGroup::None) ? -1 : static_cast<int>(m_mergeGroup);
+}
+
+bool EditEventCommand::mergeWith(const QUndoCommand* other) {
+    if (m_mergeGroup == EditMergeGroup::None || !other || other->id() != id()) {
+        return false;
+    }
+    const auto* otherEdit = static_cast<const EditEventCommand*>(other);
+    if (otherEdit->m_model != m_model || otherEdit->m_row != m_row) {
+        return false;
+    }
+    m_after = otherEdit->m_after;
+    return true;
 }
 
 InsertEventCommand::InsertEventCommand(
@@ -78,6 +96,30 @@ void RemoveEventCommand::undo() {
 void RemoveEventCommand::redo() {
     if (m_model && m_valid) {
         m_model->removeEvent(m_row);
+    }
+}
+
+DocumentSnapshotCommand::DocumentSnapshotCommand(
+    SubtitleTableModel* model,
+    core::AssDocument beforeDoc,
+    core::AssDocument afterDoc,
+    const QString& description,
+    QUndoCommand* parent
+)
+    : QUndoCommand(description, parent),
+      m_model(model),
+      m_beforeDoc(std::move(beforeDoc)),
+      m_afterDoc(std::move(afterDoc)) {}
+
+void DocumentSnapshotCommand::undo() {
+    if (m_model) {
+        m_model->setDocument(m_beforeDoc);
+    }
+}
+
+void DocumentSnapshotCommand::redo() {
+    if (m_model) {
+        m_model->setDocument(m_afterDoc);
     }
 }
 

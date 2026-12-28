@@ -61,7 +61,8 @@ TEST(OverrideTagTest, LosslessRoundTripComplexLine) {
     const auto parsed = AssRichText::parse(line);
     EXPECT_FALSE(parsed.hasUnclosedBraces());
     EXPECT_EQ(parsed.serialize(), line);
-    EXPECT_EQ(parsed.plainText(), "Hello world!m 0 0 l 10 10");
+    // Vector drawing payload inside {\p1}...{\p0} must be excluded from plainText / CPS
+    EXPECT_EQ(parsed.plainText(), "Hello world!");
 
     const auto pos = parsed.pos();
     ASSERT_TRUE(pos.has_value());
@@ -238,4 +239,68 @@ TEST(AssDocumentTest, StressTestTwelveThousandEvents) {
     const auto doc = AssDocument::parse(script);
     EXPECT_EQ(doc.eventCount(), 12000u);
     EXPECT_EQ(doc.serialize(), script);
+}
+
+TEST(OverrideTagTest, LeadingBlockIsolationPreservesMidLineTags) {
+    // Mid-line {\bord5} must NOT be hijacked when reading/writing leading-block border
+    auto rt = AssRichText::parse("{\\k40}Fu{\\k20\\bord5}ke");
+    EXPECT_FALSE(rt.border().has_value());
+
+    rt.setBorder(3.0);
+    EXPECT_DOUBLE_EQ(rt.border().value_or(0.0), 3.0);
+    const std::string out = rt.serialize();
+    EXPECT_NE(out.find("{\\k40\\bord3}Fu{\\k20\\bord5}ke"), std::string::npos);
+}
+
+TEST(AssDocumentTest, HardeningUnicodePathBlankLineAndCommaSanitization) {
+    auto doc = AssDocument::createDefault();
+
+    // 1. Non-Text CSV comma sanitization
+    auto ev = doc.eventAt(0);
+    ev.actor = "Yorushika, Suis";
+    ev.style = "Main, Style";
+    ev.text = "Hello, world!";
+    doc.setEvent(0, ev);
+
+    const auto reparsed = AssDocument::parse(doc.serialize());
+    ASSERT_EQ(reparsed.eventCount(), 1u);
+    EXPECT_EQ(reparsed.eventAt(0).actor, "Yorushika; Suis");
+    EXPECT_EQ(reparsed.eventAt(0).style, "Main; Style");
+    EXPECT_EQ(reparsed.eventAt(0).text, "Hello, world!");
+
+    // 2. Insert style & event before trailing blank lines separating [Fonts]
+    const std::string withFonts =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Line 1\n"
+        "\n"
+        "[Fonts]\n"
+        "fontname: test.ttf\n";
+    auto docFonts = AssDocument::parse(withFonts);
+    AssEvent line2;
+    line2.start = AssTime(2000);
+    line2.end = AssTime(4000);
+    line2.text = "Line 2";
+    docFonts.insertEvent(1, line2);
+    const std::string outFonts = docFonts.serialize();
+    EXPECT_NE(outFonts.find("Line 1\nDialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Line 2\n\n[Fonts]"), std::string::npos);
+
+    // 3. UTF-8 Unicode filename round-trip (Windows & Linux safe)
+    const auto unicodePath = (std::filesystem::temp_directory_path() /
+                              std::filesystem::path(std::u8string(u8"aegicut_又三郎_test.ass")));
+    const auto u8str = unicodePath.u8string();
+    const std::string utf8Path(reinterpret_cast<const char*>(u8str.data()), u8str.size());
+    std::string err;
+    ASSERT_TRUE(doc.saveToFile(utf8Path, &err)) << err;
+    const auto loaded = AssDocument::loadFromFile(utf8Path, &err);
+    ASSERT_TRUE(loaded.has_value()) << err;
+    EXPECT_EQ(loaded->eventAt(0).text, "Hello, world!");
+    std::filesystem::remove(unicodePath);
 }

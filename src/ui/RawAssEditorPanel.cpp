@@ -10,6 +10,8 @@
 #include <QTextCharFormat>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace aegicut::ui {
 
 AssSyntaxHighlighter::AssSyntaxHighlighter(QTextDocument* parent)
@@ -173,7 +175,11 @@ void RawAssEditorPanel::refreshFromModel() {
 
     const QString newText = QString::fromStdString(ev->text);
     if (m_textEdit->toPlainText() != newText) {
+        const int oldCursor = m_textEdit->textCursor().position();
         m_textEdit->setPlainText(newText);
+        auto cursor = m_textEdit->textCursor();
+        cursor.setPosition(std::min(oldCursor, static_cast<int>(newText.size())));
+        m_textEdit->setTextCursor(cursor);
     }
 
     updateStatusIndicators(*ev);
@@ -189,10 +195,22 @@ void RawAssEditorPanel::commitTextChange() {
         return;
     }
 
-    // ASS events are single-line; normalize any accidental newline to \N
+    // ASS events are single-line; normalize any accidental newline to \N while preserving cursor
     QString raw = m_textEdit->toPlainText();
-    raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
-    raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+    const bool hadNewline = raw.contains(QLatin1Char('\n')) || raw.contains(QLatin1Char('\r'));
+    const int cursorPos = m_textEdit->textCursor().position();
+    if (hadNewline) {
+        raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
+        raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+        raw.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
+        m_syncing = true;
+        const QSignalBlocker b(m_textEdit);
+        m_textEdit->setPlainText(raw);
+        auto c = m_textEdit->textCursor();
+        c.setPosition(std::min(cursorPos + 1, static_cast<int>(raw.size())));
+        m_textEdit->setTextCursor(c);
+        m_syncing = false;
+    }
 
     core::AssEvent updated = *current;
     updated.text = raw.toStdString();
@@ -201,7 +219,14 @@ void RawAssEditorPanel::commitTextChange() {
     }
 
     updateStatusIndicators(updated);
-    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *current, updated, QStringLiteral("Edit Subtitle Text")));
+    m_undoStack->push(new EditEventCommand(
+        m_model,
+        m_activeRow,
+        *current,
+        updated,
+        QStringLiteral("Edit Subtitle Text"),
+        EditMergeGroup::RawText
+    ));
 }
 
 void RawAssEditorPanel::commitMetadataChange() {
@@ -235,7 +260,14 @@ void RawAssEditorPanel::commitMetadataChange() {
     }
 
     updateStatusIndicators(updated);
-    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *current, updated, QStringLiteral("Edit Line Metadata")));
+    m_undoStack->push(new EditEventCommand(
+        m_model,
+        m_activeRow,
+        *current,
+        updated,
+        QStringLiteral("Edit Line Metadata"),
+        EditMergeGroup::Metadata
+    ));
 }
 
 void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
