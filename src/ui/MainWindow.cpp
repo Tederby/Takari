@@ -2132,52 +2132,6 @@ void MainWindow::toggleSelectedComment() {
     selectRows(keepSet, rows.front());
 }
 
-void MainWindow::changeSelectedLayer(int deltaLayer) {
-    const auto rows = selectedRows();
-    if (rows.empty() || deltaLayer == 0) {
-        return;
-    }
-    if (rows.size() == 1) {
-        const int r = rows.front();
-        const auto* orig = m_model->eventAt(r);
-        if (!orig) {
-            return;
-        }
-        core::AssDocument temp = m_model->document();
-        const auto res = core::changeEventLayer(temp, static_cast<size_t>(r), deltaLayer);
-        if (!res.changed) {
-            return;
-        }
-        m_undoStack->push(new EditEventCommand(
-            m_model,
-            r,
-            *orig,
-            temp.eventAt(static_cast<size_t>(r)),
-            QStringLiteral("Change Subtitle Layer")
-        ));
-        return;
-    }
-
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
-    bool anyChanged = false;
-    for (const int r : rows) {
-        const auto res = core::changeEventLayer(after, static_cast<size_t>(r), deltaLayer);
-        anyChanged = anyChanged || res.changed;
-    }
-    if (!anyChanged) {
-        return;
-    }
-    m_undoStack->push(new DocumentSnapshotCommand(
-        m_model,
-        std::move(before),
-        std::move(after),
-        QStringLiteral("Change Layer for %1 Clips").arg(rows.size())
-    ));
-    std::set<int> keepSet(rows.begin(), rows.end());
-    selectRows(keepSet, rows.front());
-}
-
 void MainWindow::duplicateSelectedLines() {
     const auto rows = selectedRows();
     if (rows.empty()) {
@@ -2549,7 +2503,9 @@ void MainWindow::onActiveRowChanged(int row) {
         m_programMonitor->setPreviewSubtitleText(QString::fromStdString(ev->visibleText()));
         if (!m_programMonitor->isMediaLoaded() && !m_updatingFromPlayhead) {
             m_playheadMs = ev->start.milliseconds();
-            m_timeline->setPlayheadMs(m_playheadMs);
+            if (m_timeline) {
+                m_timeline->setPlayheadMs(m_playheadMs);
+            }
             m_programMonitor->setTimecode(QString::fromStdString(ev->start.toString()));
         }
     } else {

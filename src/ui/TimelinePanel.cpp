@@ -1303,7 +1303,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
 
     // Track header toggles (Target / Lock / Hide)
     if (pos.x() <= kHeaderWidth) {
-        handleTrackHeaderClick(pos);
+        if (handleTrackHeaderClick(pos)) {
+            event->accept();
+        }
         return;
     }
 
