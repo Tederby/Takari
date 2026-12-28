@@ -228,7 +228,7 @@ TEST(AssDocumentTest, StressTestTwelveThousandEvents) {
         "\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
-    script.reserve(12000 * 64);
+    script.reserve(size_t{12000} * 64);
 
     for (int i = 0; i < 12000; ++i) {
         const auto s = AssTime(static_cast<int64_t>(i) * 1000).toString();
@@ -293,6 +293,9 @@ TEST(AssTimeTest, FlexibleUserTimecodeParsing) {
     EXPECT_EQ(AssTime::parseFlexible("45.25")->milliseconds(), 45250);
     ASSERT_TRUE(AssTime::parseFlexible("12").has_value());
     EXPECT_EQ(AssTime::parseFlexible("12")->milliseconds(), 12000);
+    const auto longFrac = AssTime::parseFlexible("0:00:01.1234567890123456789012345");
+    ASSERT_TRUE(longFrac.has_value());
+    EXPECT_EQ(longFrac->milliseconds(), 1123);
     EXPECT_FALSE(AssTime::parseFlexible("abc").has_value());
 }
 

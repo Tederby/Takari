@@ -395,8 +395,8 @@ EffectControlsPanel::EffectControlsPanel(
     connect(m_border, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyBorderChange(); });
     connect(m_shadow, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyShadowChange(); });
     connect(m_blur, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyBlurChange(); });
-    connect(m_fadeInSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applyFadeChange(); });
-    connect(m_fadeOutSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applyFadeChange(); });
+    connect(m_fadeInSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applyFadeChange(true, false); });
+    connect(m_fadeOutSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applyFadeChange(false, true); });
 
     connect(m_posEnabled, &QCheckBox::toggled, this, [this](bool) { applyPositionChange(); });
     connect(m_posX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
@@ -853,11 +853,16 @@ void EffectControlsPanel::applyBlurChange() {
     }, QStringLiteral("Change Blur"), EditMergeGroup::Blur);
 }
 
-void EffectControlsPanel::applyFadeChange() {
+void EffectControlsPanel::applyFadeChange(bool updateIn, bool updateOut) {
     const int fadeIn = m_fadeInSpin->value();
     const int fadeOut = m_fadeOutSpin->value();
-    commitRichTextMutation([fadeIn, fadeOut](core::AssRichText& rt) {
-        rt.setFade(fadeIn, fadeOut);
+    const bool inMixed = !m_fadeInSpin->specialValueText().isEmpty();
+    const bool outMixed = !m_fadeOutSpin->specialValueText().isEmpty();
+    commitRichTextMutation([fadeIn, fadeOut, updateIn, updateOut, inMixed, outMixed](core::AssRichText& rt) {
+        const auto cur = rt.fade().value_or(std::make_pair(0, 0));
+        const int nextIn = (updateIn || !inMixed) ? fadeIn : cur.first;
+        const int nextOut = (updateOut || !outMixed) ? fadeOut : cur.second;
+        rt.setFade(nextIn, nextOut);
     }, QStringLiteral("Change Fade Transition"), EditMergeGroup::Fade);
 }
 

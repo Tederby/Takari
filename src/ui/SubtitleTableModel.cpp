@@ -187,9 +187,9 @@ bool SubtitleTableModel::setData(const QModelIndex& index, const QVariant& value
             bool ok = false;
             const double num = cleaned.toDouble(&ok);
             int64_t durMs = -1;
-            if (ok && num >= 0.0) {
-                durMs = isMs ? static_cast<int64_t>(std::llround(num))
-                             : static_cast<int64_t>(std::llround(num * 1000.0));
+            const double scaledMs = isMs ? num : (num * 1000.0);
+            if (ok && std::isfinite(scaledMs) && scaledMs >= 0.0 && scaledMs <= 86400000.0) {
+                durMs = static_cast<int64_t>(std::llround(scaledMs));
             } else if (const auto parsed = core::AssTime::parseFlexible(textVal.toStdString())) {
                 durMs = parsed->milliseconds();
             }

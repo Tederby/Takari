@@ -95,7 +95,7 @@ private:
     void applyBorderChange();
     void applyShadowChange();
     void applyBlurChange();
-    void applyFadeChange();
+    void applyFadeChange(bool updateIn, bool updateOut);
     void applyPositionChange();
     void applyScaleXChange();
     void applyScaleYChange();
