@@ -74,6 +74,7 @@ public:
 signals:
     void styleManagerRequested();
 
+public:
     // Accessors for headless Qt widget tests
     [[nodiscard]] QPlainTextEdit* textEdit() const noexcept { return m_textEdit; }
     [[nodiscard]] QPlainTextEdit* cleanTextEdit() const noexcept { return m_cleanTextEdit; }

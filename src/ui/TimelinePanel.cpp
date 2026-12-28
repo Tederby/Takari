@@ -2222,10 +2222,12 @@ void TimelineCanvasWidget::wheelEvent(QWheelEvent* event) {
 
     const Qt::KeyboardModifiers mods = event->modifiers();
 
+    const QPoint pos = event->position().toPoint();
+
     // Premiere Pro Windows: Alt + Wheel = Horizontal Zoom anchored under mouse cursor.
     // On Windows, Qt swaps angleDelta().y() into angleDelta().x() when Alt is held.
     const int altZoomDelta = (deltaY != 0) ? deltaY : deltaX;
-    if ((mods & Qt::AltModifier) != 0 && altZoomDelta != 0) {
+    if ((mods & Qt::AltModifier) != 0 && (mods & Qt::ShiftModifier) == 0 && altZoomDelta != 0) {
         const int cursorX = static_cast<int>(event->position().x());
         const double anchorSec = static_cast<double>(xToTime(cursorX)) / 1000.0;
         const double factor = (altZoomDelta > 0) ? 1.2 : (1.0 / 1.2);

@@ -58,6 +58,7 @@ public:
 signals:
     void styleManagerRequested();
 
+public:
     // Accessors for headless Qt widget tests
     [[nodiscard]] QLabel* multiClipBanner() const noexcept { return m_multiClipBanner; }
     [[nodiscard]] QComboBox* styleCombo() const noexcept { return m_styleCombo; }

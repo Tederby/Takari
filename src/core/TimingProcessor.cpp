@@ -54,7 +54,6 @@ bool findNearestKeyframe(
         const int64_t prevKf = *std::prev(it);
         const int64_t dist = timeMs - prevKf;
         if (dist <= maxAfterMs && dist < bestDist) {
-            bestDist = dist;
             snappedOut = prevKf;
             found = true;
         }
