@@ -2,12 +2,38 @@
 
 #include "core/AssTime.hpp"
 
-#include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QSignalBlocker>
+#include <QStringList>
 #include <QVBoxLayout>
 
 namespace aegicut::ui {
+
+namespace {
+
+QString formatAudioTrackLabel(const media::AudioTrackInfo& track) {
+    QString label = QStringLiteral("A%1").arg(track.mpvTrackId);
+    if (!track.language.isEmpty()) {
+        label += QStringLiteral(": %1").arg(track.language);
+    }
+    if (!track.title.isEmpty()) {
+        label += QStringLiteral(" - %1").arg(track.title);
+    }
+    QStringList tech;
+    if (!track.codecName.isEmpty()) {
+        tech.push_back(track.codecName.toUpper());
+    }
+    if (track.channels > 0) {
+        tech.push_back(QStringLiteral("%1ch").arg(track.channels));
+    }
+    if (!tech.isEmpty()) {
+        label += QStringLiteral(" (%1)").arg(tech.join(QStringLiteral(" ")));
+    }
+    return label;
+}
+
+} // namespace
 
 ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     : QWidget(parent) {
@@ -21,7 +47,21 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     titleLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: #CCCCCC;"));
 
     m_speedBadge = new QLabel(QStringLiteral("1.0x"), this);
-    m_speedBadge->setStyleSheet(QStringLiteral("color: #2D8CEB; font-size: 11px; font-weight: 600; padding: 1px 5px; background: #1E2A38; border-radius: 3px;"));
+    m_speedBadge->setStyleSheet(QStringLiteral(
+        "color: #2D8CEB; font-size: 11px; font-weight: 600; padding: 1px 5px; background: #1E2A38; border-radius: 3px;"
+    ));
+
+    m_frameBadge = new QLabel(QString(), this);
+    m_frameBadge->setStyleSheet(QStringLiteral(
+        "color: #A6D1FF; font-family: monospace; font-size: 11px; padding: 1px 5px; background: #1B232C; border-radius: 3px;"
+    ));
+    m_frameBadge->setVisible(false);
+
+    m_fontsBadge = new QLabel(QString(), this);
+    m_fontsBadge->setStyleSheet(QStringLiteral(
+        "color: #8DE8B0; font-size: 11px; padding: 1px 5px; background: #192E24; border-radius: 3px;"
+    ));
+    m_fontsBadge->setVisible(false);
 
     m_loopBadge = new QLabel(QString(), this);
     m_loopBadge->setStyleSheet(QStringLiteral("color: #EBB955; font-size: 11px;"));
@@ -32,10 +72,22 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
 
     topBar->addWidget(titleLabel);
     topBar->addWidget(m_speedBadge);
+    topBar->addWidget(m_frameBadge);
+    topBar->addWidget(m_fontsBadge);
     topBar->addWidget(m_loopBadge);
     topBar->addStretch();
     topBar->addWidget(m_resolutionBadge);
     rootLayout->addLayout(topBar);
+
+    // Diagnostic media/OpenGL error banner (hidden unless a playback/codec error occurs)
+    m_errorBanner = new QLabel(QString(), this);
+    m_errorBanner->setWordWrap(true);
+    m_errorBanner->setStyleSheet(QStringLiteral(
+        "background-color: #3A1919; color: #FF9C9C; border: 1px solid #8A2C2C; "
+        "padding: 4px 8px; border-radius: 3px; font-size: 11px;"
+    ));
+    m_errorBanner->setVisible(false);
+    rootLayout->addWidget(m_errorBanner);
 
     // Dark 16:9 viewport stack: page 0 = No-Media Placeholder, page 1 = libmpv OpenGL surface
     auto* viewportFrame = new QFrame(this);
@@ -55,7 +107,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     placeholderLayout->setContentsMargins(16, 16, 16, 16);
 
     m_viewportLabel = new QLabel(
-        QStringLiteral("No Video / Audio Loaded\nFile -> Open Video/Audio (Ctrl+Shift+O) to preview with libmpv + libass"),
+        QStringLiteral("No Video / Audio Loaded\nDrag & drop media here or use File -> Open Video/Audio (Ctrl+Shift+O)"),
         placeholderPage
     );
     m_viewportLabel->setAlignment(Qt::AlignCenter);
@@ -99,6 +151,11 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     auto* nextBtn = new QPushButton(QStringLiteral("Frame >"), this);
     auto* next5Btn = new QPushButton(QStringLiteral("5f >>"), this);
 
+    m_audioTrackCombo = new QComboBox(this);
+    m_audioTrackCombo->setToolTip(QStringLiteral("Select Audio Track (MKV Multi-Audio)"));
+    m_audioTrackCombo->setMaximumWidth(210);
+    m_audioTrackCombo->setVisible(false);
+
     auto* zoomCombo = new QComboBox(this);
     zoomCombo->addItems({QStringLiteral("Fit"), QStringLiteral("50%"), QStringLiteral("100%"), QStringLiteral("200%")});
 
@@ -110,6 +167,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     transportBar->addWidget(nextBtn);
     transportBar->addWidget(next5Btn);
     transportBar->addStretch();
+    transportBar->addWidget(m_audioTrackCombo);
     transportBar->addWidget(zoomCombo);
 
     rootLayout->addLayout(transportBar);
@@ -120,8 +178,19 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     connect(nextBtn, &QPushButton::clicked, this, [this]() { stepFrames(1); });
     connect(next5Btn, &QPushButton::clicked, this, [this]() { stepFrames(5); });
 
+    connect(m_audioTrackCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx < 0) {
+            return;
+        }
+        const int trackId = m_audioTrackCombo->itemData(idx).toInt();
+        if (trackId > 0) {
+            emit audioTrackSelected(trackId);
+        }
+    });
+
     connect(m_videoWidget, &media::MpvVideoWidget::positionChanged, this, [this](int64_t ms) {
         m_timecodeLabel->setText(QString::fromStdString(core::AssTime(ms).toString()));
+        updateFrameBadge();
         emit positionChanged(ms);
     });
     connect(m_videoWidget, &media::MpvVideoWidget::durationChanged, this, &ProgramMonitorPanel::durationChanged);
@@ -131,6 +200,10 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     });
     connect(m_videoWidget, &media::MpvVideoWidget::videoResolutionChanged, this, &ProgramMonitorPanel::setResolution);
     connect(m_videoWidget, &media::MpvVideoWidget::playbackSpeedChanged, this, &ProgramMonitorPanel::setPlaybackSpeedBadge);
+    connect(m_videoWidget, &media::MpvVideoWidget::audioTracksChanged, this, &ProgramMonitorPanel::setAudioTracks);
+    connect(m_videoWidget, &media::MpvVideoWidget::activeAudioTrackChanged, this, &ProgramMonitorPanel::setActiveAudioTrack);
+    connect(m_videoWidget, &media::MpvVideoWidget::mediaError, this, &ProgramMonitorPanel::showMediaError);
+    connect(m_videoWidget, &media::MpvVideoWidget::mediaErrorCleared, this, &ProgramMonitorPanel::clearMediaError);
 }
 
 void ProgramMonitorPanel::setPreviewSubtitleText(const QString& text) {
@@ -166,11 +239,109 @@ void ProgramMonitorPanel::setLoopRangeBadge(int64_t inMs, int64_t outMs) {
     }
 }
 
+void ProgramMonitorPanel::setEmbeddedFontCount(int count) {
+    if (count > 0) {
+        m_fontsBadge->setText(QStringLiteral("%1 MKV Font%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")));
+        m_fontsBadge->setToolTip(QStringLiteral("Embedded MKV fonts loaded into libass renderer"));
+        m_fontsBadge->setVisible(true);
+    } else {
+        m_fontsBadge->setVisible(false);
+    }
+}
+
+void ProgramMonitorPanel::setFrameTimeIndex(core::FrameTimeIndex index) {
+    if (m_videoWidget) {
+        m_videoWidget->setFrameTimeIndex(std::move(index));
+    }
+    updateFrameBadge();
+}
+
+void ProgramMonitorPanel::setHwDecMode(media::HwDecMode mode) {
+    if (m_videoWidget) {
+        m_videoWidget->setHwDecMode(mode);
+    }
+}
+
+void ProgramMonitorPanel::setAudioTracks(const QVector<media::AudioTrackInfo>& tracks, int activeTrackId) {
+    const QSignalBlocker blocker(m_audioTrackCombo);
+    m_audioTrackCombo->clear();
+
+    int selectedComboIdx = -1;
+    for (int i = 0; i < tracks.size(); ++i) {
+        const auto& track = tracks[i];
+        m_audioTrackCombo->addItem(formatAudioTrackLabel(track), track.mpvTrackId);
+        if (track.mpvTrackId == activeTrackId) {
+            selectedComboIdx = i;
+        }
+    }
+
+    if (selectedComboIdx >= 0) {
+        m_audioTrackCombo->setCurrentIndex(selectedComboIdx);
+    } else if (m_audioTrackCombo->count() > 0) {
+        m_audioTrackCombo->setCurrentIndex(0);
+    }
+    m_audioTrackCombo->setVisible(m_audioTrackCombo->count() > 0);
+}
+
+void ProgramMonitorPanel::setActiveAudioTrack(int mpvTrackId) {
+    const QSignalBlocker blocker(m_audioTrackCombo);
+    for (int i = 0; i < m_audioTrackCombo->count(); ++i) {
+        if (m_audioTrackCombo->itemData(i).toInt() == mpvTrackId) {
+            m_audioTrackCombo->setCurrentIndex(i);
+            break;
+        }
+    }
+}
+
+void ProgramMonitorPanel::showMediaError(const QString& errorMessage) {
+    if (errorMessage.trimmed().isEmpty()) {
+        return;
+    }
+    m_errorBanner->setText(QStringLiteral("Media Diagnostic: %1").arg(errorMessage));
+    m_errorBanner->setVisible(true);
+    emit mediaError(errorMessage);
+}
+
+void ProgramMonitorPanel::clearMediaError() {
+    m_errorBanner->clear();
+    m_errorBanner->setVisible(false);
+}
+
+void ProgramMonitorPanel::updateFrameBadge() {
+    if (!m_videoWidget || !m_videoWidget->isMediaLoaded()) {
+        m_frameBadge->setVisible(false);
+        return;
+    }
+    const auto& idx = m_videoWidget->frameTimeIndex();
+    if (!idx.empty()) {
+        const size_t cur = m_videoWidget->currentFrameIndex();
+        const QString mode = idx.isVfr() ? QStringLiteral("VFR") : QStringLiteral("CFR");
+        m_frameBadge->setText(
+            QStringLiteral("F %1/%2 | %3").arg(cur).arg(idx.frameCount()).arg(mode)
+        );
+        m_frameBadge->setVisible(true);
+    } else {
+        m_frameBadge->setText(QStringLiteral("F %1").arg(m_videoWidget->currentFrameIndex()));
+        m_frameBadge->setVisible(true);
+    }
+}
+
 bool ProgramMonitorPanel::loadMedia(const QString& filePath) {
-    if (!m_videoWidget || !m_videoWidget->loadMedia(filePath)) {
+    if (!m_videoWidget) {
         return false;
     }
+    clearMediaError();
+    setEmbeddedFontCount(0);
+    setAudioTracks({}, 0);
+
+    // Reveal the QOpenGLWidget BEFORE calling loadMedia() so Qt initializes its
+    // OpenGL context promptly instead of racing hidden behind page 0.
     m_viewportStack->setCurrentIndex(1);
+    if (!m_videoWidget->loadMedia(filePath)) {
+        m_viewportStack->setCurrentIndex(0);
+        return false;
+    }
+    updateFrameBadge();
     emit mediaLoaded(filePath);
     return true;
 }

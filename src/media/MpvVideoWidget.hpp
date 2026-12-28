@@ -1,10 +1,15 @@
 #pragma once
 
+#include "core/FrameTimeIndex.hpp"
+#include "media/AudioWaveformExtractor.hpp"
+
 #include <QByteArray>
 #include <QOpenGLWidget>
 #include <QString>
 #include <QTemporaryFile>
+#include <QVector>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -12,6 +17,12 @@ struct mpv_handle;
 struct mpv_render_context;
 
 namespace aegicut::media {
+
+enum class HwDecMode {
+    AutoCopy, // Default: maximum Windows GPU + 10-bit Hi10P/HEVC compatibility
+    AutoSafe, // Zero-copy hardware decode when supported
+    Software  // Pure CPU decoding fallback ("no")
+};
 
 class MpvVideoWidget : public QOpenGLWidget {
     Q_OBJECT
@@ -26,6 +37,11 @@ public:
     [[nodiscard]] int64_t durationMs() const noexcept { return m_durationMs; }
     [[nodiscard]] double fps() const noexcept { return m_fps; }
     [[nodiscard]] double playbackSpeed() const noexcept { return m_speed; }
+    [[nodiscard]] HwDecMode hwDecMode() const noexcept { return m_hwDecMode; }
+    [[nodiscard]] int activeAudioTrackId() const noexcept { return m_activeAudioTrackId; }
+    [[nodiscard]] const QVector<AudioTrackInfo>& audioTracks() const noexcept { return m_audioTracks; }
+    [[nodiscard]] const core::FrameTimeIndex& frameTimeIndex() const noexcept { return m_frameIndex; }
+    [[nodiscard]] size_t currentFrameIndex() const noexcept;
 
     bool loadMedia(const QString& filePath);
     void closeMedia();
@@ -33,9 +49,14 @@ public:
     // Syncs live ASS subtitle content to libmpv's embedded libass renderer
     void updateAssSubtitleContent(const QByteArray& assUtf8);
 
+    void setFrameTimeIndex(core::FrameTimeIndex index);
+    void setHwDecMode(HwDecMode mode);
+    void setAudioTrack(int mpvTrackId);
+
     void setPaused(bool paused);
     void togglePlayPause();
     void seekMs(int64_t ms);
+    void seekToFrame(size_t frameIndex);
     void stepFrames(int frameDelta);
     void setPlaybackSpeed(double speed);
 
@@ -46,6 +67,11 @@ signals:
     void pausedChanged(bool paused);
     void videoResolutionChanged(int width, int height);
     void playbackSpeedChanged(double speed);
+    void hwDecModeChanged(aegicut::media::HwDecMode mode);
+    void audioTracksChanged(const QVector<aegicut::media::AudioTrackInfo>& tracks, int activeTrackId);
+    void activeAudioTrackChanged(int activeTrackId);
+    void mediaError(const QString& errorMessage);
+    void mediaErrorCleared();
 
 protected:
     void initializeGL() override;
@@ -55,9 +81,12 @@ private:
     static void onMpvWakeup(void* ctx);
     static void onMpvRenderUpdate(void* ctx);
     static void* getProcAddress(void* ctx, const char* name);
+    [[nodiscard]] static const char* hwDecOptionValue(HwDecMode mode) noexcept;
 
     void initMpvHandle();
+    bool dispatchLoadFile(const QString& filePath);
     void handleMpvEvents();
+    void refreshAudioTracksFromMpv();
     void requestRenderUpdate();
     void releaseGlContext();
     void applyPendingSubtitle();
@@ -74,9 +103,16 @@ private:
     int64_t m_durationMs{0};
     double m_fps{23.976};
     double m_speed{1.0};
+    HwDecMode m_hwDecMode{HwDecMode::AutoCopy};
+    int m_activeAudioTrackId{0};
+    QVector<AudioTrackInfo> m_audioTracks;
+    core::FrameTimeIndex m_frameIndex;
     QString m_currentMediaPath;
+    QString m_pendingMediaPath;
     QByteArray m_pendingAssUtf8;
     std::unique_ptr<QTemporaryFile> m_liveAssTempFile;
 };
 
 } // namespace aegicut::media
+
+Q_DECLARE_METATYPE(aegicut::media::HwDecMode)

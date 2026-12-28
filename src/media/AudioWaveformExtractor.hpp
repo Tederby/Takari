@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QVector>
 
 #include <atomic>
 #include <cstdint>
@@ -10,6 +11,23 @@
 #include <vector>
 
 namespace aegicut::media {
+
+struct AudioTrackInfo {
+    int ffStreamIndex{-1};   // FFmpeg stream index (or -1 when populated from libmpv only)
+    int mpvTrackId{0};       // 1-based audio track ID matching libmpv `aid`
+    QString language;
+    QString title;
+    QString codecName;
+    int channels{0};
+    int sampleRate{0};
+    bool isDefault{false};
+};
+
+struct EmbeddedFontInfo {
+    QString filename;
+    QString mimeType;
+    int64_t sizeBytes{0};
+};
 
 struct AudioAnalysisData {
     int64_t durationMs{0};
@@ -23,8 +41,14 @@ struct AudioAnalysisData {
     int spectrogramColumnsPerSecond{50};     // 20ms hop
     std::vector<uint8_t> spectrogramData;    // column-major: col * spectrogramBins + bin
 
-    // Video I-frame / keyframe timestamps in milliseconds
+    // Video I-frame / keyframe timestamps and full per-frame display-order timestamps (CFR/VFR)
     std::vector<int64_t> keyframeTimesMs;
+    std::vector<int64_t> frameTimesMs;
+
+    // Multi-track audio metadata & MKV embedded fonts
+    std::vector<AudioTrackInfo> audioTracks;
+    int activeAudioTrackId{0};
+    std::vector<EmbeddedFontInfo> embeddedFonts;
 };
 
 class AudioWaveformExtractor : public QObject {
@@ -34,7 +58,8 @@ public:
     explicit AudioWaveformExtractor(QObject* parent = nullptr);
     ~AudioWaveformExtractor() override;
 
-    void analyzeFile(const QString& filePath);
+    // mpvAudioTrackId <= 0 selects FFmpeg's default/best audio stream.
+    void analyzeFile(const QString& filePath, int mpvAudioTrackId = -1);
     void cancel();
 
 signals:
@@ -45,6 +70,7 @@ signals:
 private:
     static std::shared_ptr<AudioAnalysisData> runExtraction(
         const QString& filePath,
+        int requestedMpvAudioTrackId,
         const std::atomic<bool>& cancelFlag,
         QString& errorOut
     );
@@ -56,3 +82,5 @@ private:
 } // namespace aegicut::media
 
 Q_DECLARE_METATYPE(std::shared_ptr<aegicut::media::AudioAnalysisData>)
+Q_DECLARE_METATYPE(aegicut::media::AudioTrackInfo)
+Q_DECLARE_METATYPE(QVector<aegicut::media::AudioTrackInfo>)

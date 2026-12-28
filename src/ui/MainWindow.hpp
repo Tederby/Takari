@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/EffectControlsPanel.hpp"
@@ -8,7 +9,10 @@
 #include "ui/SubtitleTableModel.hpp"
 #include "ui/TimelinePanel.hpp"
 
+#include <QCloseEvent>
 #include <QDockWidget>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QMainWindow>
 #include <QTableView>
 #include <QTimer>
@@ -33,6 +37,16 @@ public:
     bool openMediaFile(const QString& filePath);
     void newDocument();
 
+    // Unsaved changes & crash recovery lifecycle
+    [[nodiscard]] bool hasUnsavedChanges() const noexcept;
+    bool maybeSaveBeforeDiscard();
+    bool performAutosave();
+    void clearRecoveryFiles();
+    [[nodiscard]] bool hasRecoveryFile() const;
+    bool restoreRecoveryFile();
+    void checkCrashRecovery();
+    void setRecoveryDirectoryOverride(const QString& dirPath);
+
     void selectRow(int row);
     void insertLineAfterSelected();
     void deleteSelectedLine();
@@ -47,6 +61,7 @@ public:
     void startKaraokeAutoSyllabify();
     void undoKaraokeTap();
     void finalizeKaraokeTap();
+    void jumpToAdjacentKeyframe(int direction);
 
     void setPlayheadMs(int64_t ms);
     [[nodiscard]] int64_t playheadMs() const noexcept { return m_playheadMs; }
@@ -62,6 +77,9 @@ public:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
 
 private:
     void setupDockWorkspace();
@@ -75,13 +93,19 @@ private:
     void applyShuttleKey(int direction); // -1 = J, 0 = K, +1 = L
     [[nodiscard]] bool isTextInputFocused() const;
     [[nodiscard]] int resolveTargetRowForPlayhead() const;
+    [[nodiscard]] QString recoveryDirectoryPath() const;
+    [[nodiscard]] QString recoveryAssPath() const;
+    [[nodiscard]] QString recoveryMetaPath() const;
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
     media::AudioWaveformExtractor* m_audioExtractor{nullptr};
     QTimer* m_assSyncTimer{nullptr};
+    QTimer* m_autosaveTimer{nullptr};
     QString m_currentFilePath;
     QString m_currentMediaPath;
+    QString m_recoveryDirOverride;
+    bool m_recoveredUnsaved{false};
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};

@@ -1,4 +1,5 @@
 #include "core/AssDocument.hpp"
+#include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/TimelineOps.hpp"
 
@@ -154,4 +155,45 @@ TEST(TimelineOpsTest, SplitLongClipAtMultipleMarkers) {
     EXPECT_EQ(doc.eventAt(2).end, AssTime(6500));
     EXPECT_EQ(doc.eventAt(3).start, AssTime(6500));
     EXPECT_EQ(doc.eventAt(3).end, AssTime(8000));
+}
+
+TEST(FrameTimeIndexTest, CfrAndVfrAnimeFrameSteppingAndKeyframes) {
+    // 23.976fps CFR (41/42ms MKV rounded intervals)
+    std::vector<int64_t> cfrFrames = {0, 42, 83, 125, 167, 209, 250, 292};
+    FrameTimeIndex cfr(cfrFrames, {0, 167, 292});
+    EXPECT_FALSE(cfr.empty());
+    EXPECT_EQ(cfr.frameCount(), 8u);
+    EXPECT_FALSE(cfr.isVfr());
+    EXPECT_NEAR(cfr.averageFps(), 23.97, 0.2);
+
+    EXPECT_EQ(cfr.frameIndexForTimeMs(0), 0u);
+    EXPECT_EQ(cfr.frameIndexForTimeMs(41), 0u);
+    EXPECT_EQ(cfr.frameIndexForTimeMs(42), 1u);
+    EXPECT_EQ(cfr.frameIndexForTimeMs(150), 3u);
+    EXPECT_EQ(cfr.stepFrameTimeMs(42, 1), 83);
+    EXPECT_EQ(cfr.stepFrameTimeMs(42, 5), 250);
+    EXPECT_EQ(cfr.stepFrameTimeMs(42, -5), 0);
+    EXPECT_EQ(cfr.stepFrameTimeMs(250, 10), 292);
+
+    ASSERT_TRUE(cfr.nearestKeyframeMs(100, 1).has_value());
+    EXPECT_EQ(*cfr.nearestKeyframeMs(100, 1), 167);
+    ASSERT_TRUE(cfr.nearestKeyframeMs(167, -1).has_value());
+    EXPECT_EQ(*cfr.nearestKeyframeMs(167, -1), 0);
+    ASSERT_TRUE(cfr.nearestKeyframeMs(140, 0).has_value());
+    EXPECT_EQ(*cfr.nearestKeyframeMs(140, 0), 167);
+
+    // VFR anime: B-frame unsorted decode order input mixing 23.976p (42ms) & 29.97p (33ms)
+    std::vector<int64_t> vfrUnsorted = {
+        -10, 83, 0, 42, 125, 167, // 23.976p section
+        200, 234, 267, 300, 334,  // 29.97p OP/CG section
+        125                       // duplicate
+    };
+    FrameTimeIndex vfr(vfrUnsorted);
+    EXPECT_TRUE(vfr.isVfr());
+    EXPECT_EQ(vfr.frameCount(), 10u);
+    EXPECT_EQ(vfr.timeMsForFrame(0), 0);
+    EXPECT_EQ(vfr.timeMsForFrame(5), 200);
+    EXPECT_EQ(vfr.stepFrameTimeMs(167, 1), 200);
+    EXPECT_EQ(vfr.stepFrameTimeMs(200, 3), 300);
+    EXPECT_EQ(vfr.stepFrameTimeMs(200, -2), 125);
 }

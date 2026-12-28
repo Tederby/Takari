@@ -4,27 +4,56 @@
 #include "ui/UndoCommands.hpp"
 
 #include <QAbstractSpinBox>
+#include <QAction>
+#include <QActionGroup>
 #include <QApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
+#include <QStandardPaths>
 #include <QStatusBar>
+#include <QStringList>
 #include <QTextEdit>
 #include <QToolBar>
+#include <QUrl>
 
 #include <algorithm>
+#include <cstdlib>
 
 static void initAegiCutQtResources() {
     Q_INIT_RESOURCE(resources);
 }
 
 namespace aegicut::ui {
+
+namespace {
+
+bool isSubtitleExtension(const QString& suffixLower) {
+    return suffixLower == QLatin1String("ass") || suffixLower == QLatin1String("ssa");
+}
+
+bool isMediaExtension(const QString& suffixLower) {
+    static const QStringList kExts = {
+        QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"),
+        QStringLiteral("mov"), QStringLiteral("avi"), QStringLiteral("ts"),
+        QStringLiteral("m2ts"), QStringLiteral("flv"), QStringLiteral("wmv"),
+        QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("wav"),
+        QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("m4a"),
+        QStringLiteral("aac"), QStringLiteral("ac3")
+    };
+    return kExts.contains(suffixLower);
+}
+
+} // namespace
 
 void initUiResources() {
     static const bool initialized = []() {
@@ -47,6 +76,7 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
     initUiResources();
     setDockNestingEnabled(true);
+    setAcceptDrops(true);
     resize(1440, 900);
 
     m_model = new SubtitleTableModel(this);
@@ -57,6 +87,11 @@ MainWindow::MainWindow(QWidget* parent)
     m_assSyncTimer->setSingleShot(true);
     m_assSyncTimer->setInterval(60);
     connect(m_assSyncTimer, &QTimer::timeout, this, &MainWindow::syncLiveAssToPlayer);
+
+    m_autosaveTimer = new QTimer(this);
+    m_autosaveTimer->setInterval(60'000);
+    connect(m_autosaveTimer, &QTimer::timeout, this, &MainWindow::performAutosave);
+    m_autosaveTimer->start();
 
     setupDockWorkspace();
     setupMenusAndToolbar();
@@ -78,17 +113,46 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, &MainWindow::scheduleLiveAssSync);
 
     connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisStarted, this, [this](const QString& path) {
-        statusBar()->showMessage(QStringLiteral("Analyzing audio waveform, FFT spectrum & keyframes: %1...")
+        statusBar()->showMessage(QStringLiteral("Analyzing audio waveform, FFT spectrum & video frame index: %1...")
                                      .arg(QFileInfo(path).fileName()));
     });
     connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisFinished, this,
             [this](std::shared_ptr<media::AudioAnalysisData> data) {
                 const size_t kfCount = data ? data->keyframeTimesMs.size() : 0;
-                m_timeline->setAudioAnalysis(std::move(data));
-                statusBar()->showMessage(
-                    QStringLiteral("Audio waveform, FFT spectrogram & %1 video keyframes ready").arg(kfCount),
-                    4000
-                );
+                const size_t frameCount = data ? data->frameTimesMs.size() : 0;
+                const int fontCount = data ? static_cast<int>(data->embeddedFonts.size()) : 0;
+
+                if (data) {
+                    core::FrameTimeIndex frameIdx(data->frameTimesMs, data->keyframeTimesMs);
+                    const bool isVfr = frameIdx.isVfr();
+                    m_programMonitor->setFrameTimeIndex(std::move(frameIdx));
+                    m_programMonitor->setEmbeddedFontCount(fontCount);
+
+                    // Populate audio track selector from FFmpeg metadata if libmpv hasn't populated it yet
+                    if (m_programMonitor->audioTrackCombo()->count() == 0 && !data->audioTracks.empty()) {
+                        QVector<media::AudioTrackInfo> tracks;
+                        tracks.reserve(static_cast<qsizetype>(data->audioTracks.size()));
+                        for (const auto& t : data->audioTracks) {
+                            tracks.push_back(t);
+                        }
+                        m_programMonitor->setAudioTracks(tracks, data->activeAudioTrackId);
+                    }
+
+                    m_timeline->setAudioAnalysis(std::move(data));
+
+                    QString msg = QStringLiteral("Media ready: %1 frames (%2), %3 keyframes")
+                                      .arg(frameCount)
+                                      .arg(isVfr ? QStringLiteral("VFR") : QStringLiteral("CFR"))
+                                      .arg(kfCount);
+                    if (fontCount > 0) {
+                        msg += QStringLiteral(", %1 MKV embedded font%2")
+                                   .arg(fontCount)
+                                   .arg(fontCount == 1 ? QString() : QStringLiteral("s"));
+                    }
+                    statusBar()->showMessage(msg, 5000);
+                } else {
+                    m_timeline->setAudioAnalysis(nullptr);
+                }
             });
     connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisFailed, this, [this](const QString& err) {
         statusBar()->showMessage(err, 5000);
@@ -110,6 +174,10 @@ MainWindow::~MainWindow() {
     if (m_assSyncTimer) {
         m_assSyncTimer->stop();
         m_assSyncTimer->disconnect(this);
+    }
+    if (m_autosaveTimer) {
+        m_autosaveTimer->stop();
+        m_autosaveTimer->disconnect(this);
     }
     if (m_programMonitor) {
         m_programMonitor->disconnect(this);
@@ -191,6 +259,22 @@ void MainWindow::setupDockWorkspace() {
             m_programMonitor->seekMs(m_loopInMs);
         }
     });
+    connect(m_programMonitor, &ProgramMonitorPanel::mediaError, this, [this](const QString& err) {
+        statusBar()->showMessage(QStringLiteral("Media Error: %1").arg(err), 8000);
+    });
+    connect(m_programMonitor, &ProgramMonitorPanel::audioTrackSelected, this, [this](int trackId) {
+        if (m_programMonitor->videoWidget()) {
+            m_programMonitor->videoWidget()->setAudioTrack(trackId);
+        }
+        if (!m_currentMediaPath.isEmpty()) {
+            m_audioExtractor->analyzeFile(m_currentMediaPath, trackId);
+            statusBar()->showMessage(
+                QStringLiteral("Switched to Audio Track A%1 — updating waveform & FFT...").arg(trackId),
+                4000
+            );
+        }
+    });
+
     connect(m_timeline, &TimelinePanel::playheadScrubbed, this, [this](int64_t ms) {
         setPlayheadMs(ms);
     });
@@ -230,8 +314,15 @@ void MainWindow::resetPremiereLayout() {
 
 void MainWindow::setupMenusAndToolbar() {
     auto* fileMenu = menuBar()->addMenu(QStringLiteral("&File"));
-    auto* newAct = fileMenu->addAction(QStringLiteral("&New Script"), QKeySequence::New, this, &MainWindow::newDocument);
+    auto* newAct = fileMenu->addAction(QStringLiteral("&New Script"), QKeySequence::New, this, [this]() {
+        if (maybeSaveBeforeDiscard()) {
+            newDocument();
+        }
+    });
     auto* openAct = fileMenu->addAction(QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, [this]() {
+        if (!maybeSaveBeforeDiscard()) {
+            return;
+        }
         const QString path = QFileDialog::getOpenFileName(
             this,
             QStringLiteral("Open Subtitle Script"),
@@ -251,7 +342,7 @@ void MainWindow::setupMenusAndToolbar() {
                 this,
                 QStringLiteral("Open Video or Audio Media"),
                 QString(),
-                QStringLiteral("Media Files (*.mkv *.mp4 *.webm *.mov *.avi *.mp3 *.flac *.wav *.ogg *.m4a);;All Files (*)")
+                QStringLiteral("Media Files (*.mkv *.mp4 *.webm *.mov *.avi *.ts *.m2ts *.mp3 *.flac *.wav *.ogg *.opus *.m4a);;All Files (*)")
             );
             if (!path.isEmpty() && !openMediaFile(path)) {
                 QMessageBox::warning(this, QStringLiteral("Media Failed"), QStringLiteral("Could not load media file."));
@@ -306,6 +397,47 @@ void MainWindow::setupMenusAndToolbar() {
     editMenu->addAction(QStringLiteral("Trim End & Discard Right Tail  ] / W"), this, &MainWindow::liveTrimEndAtPlayhead);
     editMenu->addAction(QStringLiteral("Split Active Clip at All Markers"), this, &MainWindow::splitSelectedAtMarkers);
 
+    auto* playbackMenu = menuBar()->addMenu(QStringLiteral("&Playback"));
+    playbackMenu->addAction(QStringLiteral("Play / Pause (Space)"), this, [this]() {
+        m_programMonitor->togglePlayPause();
+    });
+    playbackMenu->addAction(QStringLiteral("Previous Keyframe"), QKeySequence(Qt::CTRL | Qt::Key_Left), this, [this]() {
+        jumpToAdjacentKeyframe(-1);
+    });
+    playbackMenu->addAction(QStringLiteral("Next Keyframe"), QKeySequence(Qt::CTRL | Qt::Key_Right), this, [this]() {
+        jumpToAdjacentKeyframe(1);
+    });
+    playbackMenu->addSeparator();
+
+    auto* hwDecMenu = playbackMenu->addMenu(QStringLiteral("Hardware Decoding"));
+    auto* hwDecGroup = new QActionGroup(this);
+    hwDecGroup->setExclusive(true);
+
+    auto* hwAutoCopy = hwDecMenu->addAction(QStringLiteral("Auto Copy (Recommended — 10-bit Safe)"));
+    hwAutoCopy->setCheckable(true);
+    hwAutoCopy->setChecked(true);
+    hwDecGroup->addAction(hwAutoCopy);
+    connect(hwAutoCopy, &QAction::triggered, this, [this]() {
+        m_programMonitor->setHwDecMode(media::HwDecMode::AutoCopy);
+        statusBar()->showMessage(QStringLiteral("Hardware Decoding: Auto Copy (recommended for Windows/10-bit)"), 3000);
+    });
+
+    auto* hwAutoSafe = hwDecMenu->addAction(QStringLiteral("Auto Safe (Zero-Copy GPU)"));
+    hwAutoSafe->setCheckable(true);
+    hwDecGroup->addAction(hwAutoSafe);
+    connect(hwAutoSafe, &QAction::triggered, this, [this]() {
+        m_programMonitor->setHwDecMode(media::HwDecMode::AutoSafe);
+        statusBar()->showMessage(QStringLiteral("Hardware Decoding: Auto Safe"), 3000);
+    });
+
+    auto* hwSoftware = hwDecMenu->addAction(QStringLiteral("Software CPU (Fallback)"));
+    hwSoftware->setCheckable(true);
+    hwDecGroup->addAction(hwSoftware);
+    connect(hwSoftware, &QAction::triggered, this, [this]() {
+        m_programMonitor->setHwDecMode(media::HwDecMode::Software);
+        statusBar()->showMessage(QStringLiteral("Hardware Decoding: Software CPU Fallback"), 3000);
+    });
+
     auto* windowMenu = menuBar()->addMenu(QStringLiteral("&Window"));
     windowMenu->addAction(m_effectDock->toggleViewAction());
     windowMenu->addAction(m_rawEditorDock->toggleViewAction());
@@ -327,6 +459,207 @@ void MainWindow::setupMenusAndToolbar() {
     toolbar->addAction(insertAct);
     toolbar->addAction(deleteAct);
     toolbar->addAction(addEditAct);
+}
+
+bool MainWindow::hasUnsavedChanges() const noexcept {
+    return (m_undoStack && !m_undoStack->isClean()) || m_recoveredUnsaved;
+}
+
+QString MainWindow::recoveryDirectoryPath() const {
+    if (!m_recoveryDirOverride.isEmpty()) {
+        return m_recoveryDirOverride;
+    }
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return appData + QStringLiteral("/autosave");
+}
+
+QString MainWindow::recoveryAssPath() const {
+    return recoveryDirectoryPath() + QStringLiteral("/recovery.ass");
+}
+
+QString MainWindow::recoveryMetaPath() const {
+    return recoveryDirectoryPath() + QStringLiteral("/recovery.meta");
+}
+
+void MainWindow::setRecoveryDirectoryOverride(const QString& dirPath) {
+    m_recoveryDirOverride = dirPath;
+}
+
+bool MainWindow::performAutosave() {
+    if (!hasUnsavedChanges() || !m_model) {
+        return false;
+    }
+    QDir dir(recoveryDirectoryPath());
+    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
+        return false;
+    }
+
+    std::string err;
+    if (!m_model->document().saveToFile(recoveryAssPath().toStdString(), &err)) {
+        return false;
+    }
+
+    QFile meta(recoveryMetaPath());
+    if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        meta.write(m_currentFilePath.toUtf8());
+        meta.close();
+    }
+    return true;
+}
+
+void MainWindow::clearRecoveryFiles() {
+    QFile::remove(recoveryAssPath());
+    QFile::remove(recoveryMetaPath());
+}
+
+bool MainWindow::hasRecoveryFile() const {
+    const QFileInfo fi(recoveryAssPath());
+    return fi.exists() && fi.size() > 0;
+}
+
+bool MainWindow::restoreRecoveryFile() {
+    if (!hasRecoveryFile()) {
+        return false;
+    }
+    std::string err;
+    auto doc = core::AssDocument::loadFromFile(recoveryAssPath().toStdString(), &err);
+    if (!doc) {
+        statusBar()->showMessage(QStringLiteral("Recovery failed: %1").arg(QString::fromStdString(err)), 5000);
+        return false;
+    }
+
+    QString originalPath;
+    QFile meta(recoveryMetaPath());
+    if (meta.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        originalPath = QString::fromUtf8(meta.readAll()).trimmed();
+        meta.close();
+    }
+
+    m_model->setDocument(std::move(*doc));
+    m_undoStack->clear();
+    m_currentFilePath = originalPath;
+    m_recoveredUnsaved = true;
+    selectRow(m_model->rowCount() > 0 ? 0 : -1);
+    updateWindowTitle();
+    scheduleLiveAssSync();
+    statusBar()->showMessage(QStringLiteral("Recovered unsaved session from auto-save backup. Press Ctrl+S to save."), 6000);
+    return true;
+}
+
+void MainWindow::checkCrashRecovery() {
+    if (!hasRecoveryFile()) {
+        return;
+    }
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    const auto reply = QMessageBox::question(
+        this,
+        QStringLiteral("Recover Unsaved Session"),
+        QStringLiteral("An auto-saved subtitle backup from a previous session was found.\nDo you want to restore it?"),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::Yes
+    );
+    if (reply == QMessageBox::Yes) {
+        restoreRecoveryFile();
+    } else {
+        clearRecoveryFiles();
+    }
+}
+
+bool MainWindow::maybeSaveBeforeDiscard() {
+    if (!hasUnsavedChanges()) {
+        return true;
+    }
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return true;
+    }
+    const QString docName = m_currentFilePath.isEmpty()
+                                ? QStringLiteral("Untitled.ass")
+                                : QFileInfo(m_currentFilePath).fileName();
+    const auto choice = QMessageBox::warning(
+        this,
+        QStringLiteral("Unsaved Changes"),
+        QStringLiteral("The subtitle script \"%1\" has unsaved changes.\nDo you want to save before continuing?").arg(docName),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+        QMessageBox::Save
+    );
+    if (choice == QMessageBox::Save) {
+        QString targetPath = m_currentFilePath;
+        if (targetPath.isEmpty()) {
+            targetPath = QFileDialog::getSaveFileName(
+                this,
+                QStringLiteral("Save Subtitle Script"),
+                QStringLiteral("untitled.ass"),
+                QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+            );
+            if (targetPath.isEmpty()) {
+                return false;
+            }
+        }
+        return saveFile(targetPath);
+    }
+    return choice == QMessageBox::Discard;
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
+    if (!event || !event->mimeData() || !event->mimeData()->hasUrls()) {
+        return;
+    }
+    for (const QUrl& url : event->mimeData()->urls()) {
+        if (!url.isLocalFile()) {
+            continue;
+        }
+        const QString ext = QFileInfo(url.toLocalFile()).suffix().toLower();
+        if (isSubtitleExtension(ext) || isMediaExtension(ext)) {
+            event->acceptProposedAction();
+            return;
+        }
+    }
+}
+
+void MainWindow::dropEvent(QDropEvent* event) {
+    if (!event || !event->mimeData() || !event->mimeData()->hasUrls()) {
+        return;
+    }
+
+    QString subtitlePath;
+    QString mediaPath;
+    for (const QUrl& url : event->mimeData()->urls()) {
+        if (!url.isLocalFile()) {
+            continue;
+        }
+        const QString localPath = url.toLocalFile();
+        const QString ext = QFileInfo(localPath).suffix().toLower();
+        if (subtitlePath.isEmpty() && isSubtitleExtension(ext)) {
+            subtitlePath = localPath;
+        } else if (mediaPath.isEmpty() && isMediaExtension(ext)) {
+            mediaPath = localPath;
+        }
+    }
+
+    if (subtitlePath.isEmpty() && mediaPath.isEmpty()) {
+        return;
+    }
+
+    if (!subtitlePath.isEmpty()) {
+        if (maybeSaveBeforeDiscard()) {
+            openFile(subtitlePath);
+        }
+    }
+    if (!mediaPath.isEmpty()) {
+        openMediaFile(mediaPath);
+    }
+    event->acceptProposedAction();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (!maybeSaveBeforeDiscard()) {
+        event->ignore();
+        return;
+    }
+    clearRecoveryFiles();
+    event->accept();
 }
 
 bool MainWindow::isTextInputFocused() const {
@@ -440,6 +773,16 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     return QMainWindow::eventFilter(watched, event);
 }
 
+void MainWindow::jumpToAdjacentKeyframe(int direction) {
+    if (!m_programMonitor || !m_programMonitor->videoWidget()) {
+        return;
+    }
+    const auto& idx = m_programMonitor->videoWidget()->frameTimeIndex();
+    if (const auto target = idx.nearestKeyframeMs(m_playheadMs, direction)) {
+        setPlayheadMs(*target);
+    }
+}
+
 void MainWindow::applyShuttleKey(int direction) {
     if (direction == 0) {
         m_shuttleStep = 0;
@@ -469,8 +812,10 @@ void MainWindow::newDocument() {
     m_model->setDocument(core::AssDocument::createDefault());
     m_undoStack->clear();
     m_currentFilePath.clear();
+    m_recoveredUnsaved = false;
     m_timeline->clearMarkers();
     m_karaokeSession.reset();
+    clearRecoveryFiles();
     selectRow(0);
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("New ASS document created"), 3000);
@@ -487,6 +832,8 @@ bool MainWindow::openFile(const QString& filePath) {
     m_model->setDocument(std::move(*doc));
     m_undoStack->clear();
     m_currentFilePath = filePath;
+    m_recoveredUnsaved = false;
+    clearRecoveryFiles();
 
     if (const auto rx = m_model->document().scriptInfo("PlayResX")) {
         if (const auto ry = m_model->document().scriptInfo("PlayResY")) {
@@ -511,6 +858,8 @@ bool MainWindow::saveFile(const QString& filePath) {
     }
     m_currentFilePath = filePath;
     m_undoStack->setClean();
+    m_recoveredUnsaved = false;
+    clearRecoveryFiles();
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("Saved %1").arg(QFileInfo(filePath).fileName()), 3000);
     return true;
@@ -809,7 +1158,7 @@ void MainWindow::updateWindowTitle() {
     const QString name = m_currentFilePath.isEmpty()
                              ? QStringLiteral("Untitled.ass")
                              : QFileInfo(m_currentFilePath).fileName();
-    const QString dirtyMark = m_undoStack->isClean() ? QString() : QStringLiteral("*");
+    const QString dirtyMark = hasUnsavedChanges() ? QStringLiteral("*") : QString();
     setWindowTitle(QStringLiteral("%1%2 - AegiCut").arg(name, dirtyMark));
 }
 

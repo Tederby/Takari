@@ -11,6 +11,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 }
@@ -24,6 +25,36 @@ constexpr int kPeaksPerSecond = 200;
 constexpr int kFftSize = 512;
 constexpr int kSpecBins = 64;
 constexpr int kSpecColsPerSecond = 50;
+constexpr size_t kMaxIndexedVideoFrames = 2'000'000;
+
+bool isFontAttachment(const QString& filename, const QString& mimeType) {
+    const QString lowerMime = mimeType.toLower();
+    if (lowerMime.contains(QStringLiteral("font")) ||
+        lowerMime.contains(QStringLiteral("truetype")) ||
+        lowerMime.contains(QStringLiteral("opentype")) ||
+        lowerMime.contains(QStringLiteral("ttf")) ||
+        lowerMime.contains(QStringLiteral("otf")) ||
+        lowerMime.contains(QStringLiteral("woff"))) {
+        return true;
+    }
+    const QString lowerName = filename.toLower();
+    return lowerName.endsWith(QStringLiteral(".ttf")) ||
+           lowerName.endsWith(QStringLiteral(".otf")) ||
+           lowerName.endsWith(QStringLiteral(".ttc")) ||
+           lowerName.endsWith(QStringLiteral(".woff")) ||
+           lowerName.endsWith(QStringLiteral(".woff2"));
+}
+
+QString readMetadataTag(const AVDictionary* dict, const char* key) {
+    if (!dict || !key) {
+        return {};
+    }
+    if (const AVDictionaryEntry* entry = av_dict_get(dict, key, nullptr, 0);
+        entry && entry->value) {
+        return QString::fromUtf8(entry->value);
+    }
+    return {};
+}
 
 void radix2Fft(std::vector<std::complex<float>>& a) {
     const size_t n = a.size();
@@ -103,6 +134,8 @@ void computeSpectrogram(const std::vector<float>& monoPcm, AudioAnalysisData& ou
 AudioWaveformExtractor::AudioWaveformExtractor(QObject* parent)
     : QObject(parent) {
     qRegisterMetaType<std::shared_ptr<aegicut::media::AudioAnalysisData>>();
+    qRegisterMetaType<aegicut::media::AudioTrackInfo>();
+    qRegisterMetaType<QVector<aegicut::media::AudioTrackInfo>>();
 }
 
 AudioWaveformExtractor::~AudioWaveformExtractor() {
@@ -116,14 +149,14 @@ void AudioWaveformExtractor::cancel() {
     }
 }
 
-void AudioWaveformExtractor::analyzeFile(const QString& filePath) {
+void AudioWaveformExtractor::analyzeFile(const QString& filePath, int mpvAudioTrackId) {
     cancel();
     m_cancel.store(false);
     emit analysisStarted(filePath);
 
-    m_worker = std::thread([this, filePath]() {
+    m_worker = std::thread([this, filePath, mpvAudioTrackId]() {
         QString err;
-        auto data = runExtraction(filePath, m_cancel, err);
+        auto data = runExtraction(filePath, mpvAudioTrackId, m_cancel, err);
         if (m_cancel.load()) {
             return;
         }
@@ -149,6 +182,7 @@ void AudioWaveformExtractor::analyzeFile(const QString& filePath) {
 
 std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
     const QString& filePath,
+    int requestedMpvAudioTrackId,
     const std::atomic<bool>& cancelFlag,
     QString& errorOut
 ) {
@@ -180,7 +214,60 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
         result->durationMs = (fmtCtx->duration * 1000) / AV_TIME_BASE;
     }
 
-    const int audioIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    // Enumerate all audio tracks and MKV embedded font attachments
+    int audioOrdinal = 0;
+    for (unsigned int i = 0; i < fmtCtx->nb_streams; ++i) {
+        const AVStream* st = fmtCtx->streams[i];
+        if (!st || !st->codecpar) {
+            continue;
+        }
+        if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            ++audioOrdinal;
+            AudioTrackInfo info;
+            info.ffStreamIndex = static_cast<int>(i);
+            info.mpvTrackId = audioOrdinal;
+            info.language = readMetadataTag(st->metadata, "language");
+            info.title = readMetadataTag(st->metadata, "title");
+            if (const char* cname = avcodec_get_name(st->codecpar->codec_id)) {
+                info.codecName = QString::fromUtf8(cname);
+            }
+            info.channels = st->codecpar->ch_layout.nb_channels;
+            info.sampleRate = st->codecpar->sample_rate;
+            info.isDefault = (st->disposition & AV_DISPOSITION_DEFAULT) != 0;
+            result->audioTracks.push_back(std::move(info));
+        } else if (st->codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT) {
+            const QString filename = readMetadataTag(st->metadata, "filename");
+            const QString mimeType = readMetadataTag(st->metadata, "mimetype");
+            if (isFontAttachment(filename, mimeType)) {
+                EmbeddedFontInfo font;
+                font.filename = filename;
+                font.mimeType = mimeType;
+                font.sizeBytes = static_cast<int64_t>(st->codecpar->extradata_size);
+                result->embeddedFonts.push_back(std::move(font));
+            }
+        }
+    }
+
+    int audioIdx = -1;
+    if (requestedMpvAudioTrackId > 0) {
+        for (const auto& track : result->audioTracks) {
+            if (track.mpvTrackId == requestedMpvAudioTrackId) {
+                audioIdx = track.ffStreamIndex;
+                result->activeAudioTrackId = track.mpvTrackId;
+                break;
+            }
+        }
+    }
+    if (audioIdx < 0) {
+        audioIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+        for (const auto& track : result->audioTracks) {
+            if (track.ffStreamIndex == audioIdx) {
+                result->activeAudioTrackId = track.mpvTrackId;
+                break;
+            }
+        }
+    }
+
     const int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
 
     AVCodecContext* audioDecCtx = nullptr;
@@ -235,7 +322,7 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
     const size_t maxPcmSamples = static_cast<size_t>(16000) * 60 * 30; // 30 min cap for spectrogram PCM
 
     while (!cancelFlag.load() && av_read_frame(fmtCtx, pkt) >= 0) {
-        if (pkt->stream_index == videoIdx && (pkt->flags & AV_PKT_FLAG_KEY) != 0) {
+        if (pkt->stream_index == videoIdx) {
             const int64_t ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
             if (ts != AV_NOPTS_VALUE) {
                 const AVRational tb = fmtCtx->streams[videoIdx]->time_base;
@@ -243,7 +330,12 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
                     std::llround(static_cast<double>(ts) * av_q2d(tb) * 1000.0)
                 );
                 if (ms >= 0) {
-                    result->keyframeTimesMs.push_back(ms);
+                    if (result->frameTimesMs.size() < kMaxIndexedVideoFrames) {
+                        result->frameTimesMs.push_back(ms);
+                    }
+                    if ((pkt->flags & AV_PKT_FLAG_KEY) != 0) {
+                        result->keyframeTimesMs.push_back(ms);
+                    }
                 }
             }
         } else if (pkt->stream_index == audioIdx && audioDecCtx && swrCtx && monoPcm.size() < maxPcmSamples) {
@@ -328,6 +420,12 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
     if (cancelFlag.load()) {
         return nullptr;
     }
+
+    std::sort(result->frameTimesMs.begin(), result->frameTimesMs.end());
+    result->frameTimesMs.erase(
+        std::unique(result->frameTimesMs.begin(), result->frameTimesMs.end()),
+        result->frameTimesMs.end()
+    );
 
     std::sort(result->keyframeTimesMs.begin(), result->keyframeTimesMs.end());
     result->keyframeTimesMs.erase(

@@ -13,11 +13,13 @@
 #include <algorithm>
 #include <clocale>
 #include <cmath>
+#include <cstring>
 
 namespace aegicut::media {
 
 MpvVideoWidget::MpvVideoWidget(QWidget* parent)
     : QOpenGLWidget(parent) {
+    qRegisterMetaType<aegicut::media::HwDecMode>();
     m_offscreenMode = (QGuiApplication::platformName() == QLatin1String("offscreen"));
     setMinimumSize(320, 180);
     if (!m_offscreenMode) {
@@ -34,6 +36,27 @@ MpvVideoWidget::~MpvVideoWidget() {
     cleanupMpv();
 }
 
+const char* MpvVideoWidget::hwDecOptionValue(HwDecMode mode) noexcept {
+    switch (mode) {
+        case HwDecMode::AutoCopy:
+            return "auto-copy";
+        case HwDecMode::AutoSafe:
+            return "auto-safe";
+        case HwDecMode::Software:
+            return "no";
+    }
+    return "auto-copy";
+}
+
+size_t MpvVideoWidget::currentFrameIndex() const noexcept {
+    if (!m_frameIndex.empty()) {
+        return m_frameIndex.frameIndexForTimeMs(m_positionMs);
+    }
+    const double fpsVal = (m_fps > 1.0) ? m_fps : 23.976;
+    const double f = static_cast<double>(std::max<int64_t>(0, m_positionMs)) * fpsVal / 1000.0;
+    return static_cast<size_t>(std::max<int64_t>(0, static_cast<int64_t>(std::llround(f))));
+}
+
 void MpvVideoWidget::initMpvHandle() {
     if (m_mpv) {
         return;
@@ -43,22 +66,30 @@ void MpvVideoWidget::initMpvHandle() {
 
     m_mpv = mpv_create();
     if (!m_mpv) {
+        emit mediaError(QStringLiteral("libmpv failed to allocate player context."));
         return;
     }
 
     mpv_set_option_string(m_mpv, "terminal", "no");
     mpv_set_option_string(m_mpv, "vo", "libmpv");
-    mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
+    mpv_set_option_string(m_mpv, "hwdec", hwDecOptionValue(m_hwDecMode));
     mpv_set_option_string(m_mpv, "keep-open", "yes");
     mpv_set_option_string(m_mpv, "pause", "yes");
     mpv_set_option_string(m_mpv, "sub-auto", "no");
     mpv_set_option_string(m_mpv, "sub-ass", "yes");
     mpv_set_option_string(m_mpv, "sub-ass-override", "no");
+    mpv_set_option_string(m_mpv, "embeddedfonts", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
+    mpv_set_option_string(m_mpv, "audio-client-name", "AegiCut");
 
-    if (mpv_initialize(m_mpv) < 0) {
+    mpv_request_log_messages(m_mpv, "warn");
+
+    const int initErr = mpv_initialize(m_mpv);
+    if (initErr < 0) {
+        const QString errStr = QString::fromUtf8(mpv_error_string(initErr));
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
+        emit mediaError(QStringLiteral("libmpv initialization failed: %1").arg(errStr));
         return;
     }
 
@@ -68,6 +99,7 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_observe_property(m_mpv, 4, "width", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "container-fps", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 7, "aid", MPV_FORMAT_INT64);
 
     mpv_set_wakeup_callback(m_mpv, &MpvVideoWidget::onMpvWakeup, this);
 }
@@ -124,8 +156,21 @@ void MpvVideoWidget::initializeGL() {
         {MPV_RENDER_PARAM_INVALID, nullptr}
     };
 
-    if (mpv_render_context_create(&m_mpvGl, m_mpv, params) >= 0) {
-        mpv_render_context_set_update_callback(m_mpvGl, &MpvVideoWidget::onMpvRenderUpdate, this);
+    const int rc = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    if (rc < 0) {
+        m_mpvGl = nullptr;
+        emit mediaError(QStringLiteral("OpenGL video renderer failed to initialize (%1).")
+                            .arg(QString::fromUtf8(mpv_error_string(rc))));
+        return;
+    }
+
+    mpv_render_context_set_update_callback(m_mpvGl, &MpvVideoWidget::onMpvRenderUpdate, this);
+
+    // Flush any media loadfile request that arrived before the OpenGL context existed
+    if (!m_pendingMediaPath.isEmpty()) {
+        const QString queuedPath = m_pendingMediaPath;
+        m_pendingMediaPath.clear();
+        dispatchLoadFile(queuedPath);
     }
 }
 
@@ -177,6 +222,74 @@ void MpvVideoWidget::requestRenderUpdate() {
     }
 }
 
+void MpvVideoWidget::refreshAudioTracksFromMpv() {
+    if (!m_mpv) {
+        return;
+    }
+
+    mpv_node trackList{};
+    if (mpv_get_property(m_mpv, "track-list", MPV_FORMAT_NODE, &trackList) < 0) {
+        return;
+    }
+
+    QVector<AudioTrackInfo> tracks;
+    int selectedId = 0;
+
+    if (trackList.format == MPV_FORMAT_NODE_ARRAY && trackList.u.list) {
+        const int count = trackList.u.list->num;
+        for (int i = 0; i < count; ++i) {
+            const mpv_node& entry = trackList.u.list->values[i];
+            if (entry.format != MPV_FORMAT_NODE_MAP || !entry.u.list) {
+                continue;
+            }
+            bool isAudio = false;
+            bool isSelected = false;
+            AudioTrackInfo info;
+            for (int k = 0; k < entry.u.list->num; ++k) {
+                const char* key = entry.u.list->keys ? entry.u.list->keys[k] : nullptr;
+                const mpv_node& val = entry.u.list->values[k];
+                if (!key) {
+                    continue;
+                }
+                if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    isAudio = (std::strcmp(val.u.string, "audio") == 0);
+                } else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) {
+                    info.mpvTrackId = static_cast<int>(val.u.int64);
+                } else if (std::strcmp(key, "lang") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    info.language = QString::fromUtf8(val.u.string);
+                } else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    info.title = QString::fromUtf8(val.u.string);
+                } else if (std::strcmp(key, "codec") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    info.codecName = QString::fromUtf8(val.u.string);
+                } else if (std::strcmp(key, "demux-channel-count") == 0 && val.format == MPV_FORMAT_INT64) {
+                    info.channels = static_cast<int>(val.u.int64);
+                } else if (std::strcmp(key, "demux-samplerate") == 0 && val.format == MPV_FORMAT_INT64) {
+                    info.sampleRate = static_cast<int>(val.u.int64);
+                } else if (std::strcmp(key, "default") == 0 && val.format == MPV_FORMAT_FLAG) {
+                    info.isDefault = (val.u.flag != 0);
+                } else if (std::strcmp(key, "selected") == 0 && val.format == MPV_FORMAT_FLAG) {
+                    isSelected = (val.u.flag != 0);
+                }
+            }
+            if (isAudio && info.mpvTrackId > 0) {
+                if (isSelected) {
+                    selectedId = info.mpvTrackId;
+                }
+                tracks.push_back(std::move(info));
+            }
+        }
+    }
+
+    mpv_free_node_contents(&trackList);
+
+    if (selectedId == 0 && !tracks.isEmpty()) {
+        selectedId = tracks.front().mpvTrackId;
+    }
+    m_audioTracks = std::move(tracks);
+    m_activeAudioTrackId = selectedId;
+    emit audioTracksChanged(m_audioTracks, m_activeAudioTrackId);
+}
+
 void MpvVideoWidget::handleMpvEvents() {
     if (!m_mpv) {
         return;
@@ -193,12 +306,32 @@ void MpvVideoWidget::handleMpvEvents() {
         if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             m_fileLoaded = true;
             m_subTrackAdded = false;
+            emit mediaErrorCleared();
+            refreshAudioTracksFromMpv();
             applyPendingSubtitle();
             continue;
         }
         if (ev->event_id == MPV_EVENT_END_FILE) {
             m_fileLoaded = false;
             m_subTrackAdded = false;
+            if (const auto* eof = static_cast<const mpv_event_end_file*>(ev->data);
+                eof && eof->reason == MPV_END_FILE_REASON_ERROR) {
+                const QString errStr = QString::fromUtf8(mpv_error_string(eof->error));
+                emit mediaError(QStringLiteral("Playback error: %1").arg(errStr));
+            }
+            continue;
+        }
+        if (ev->event_id == MPV_EVENT_LOG_MESSAGE) {
+            if (const auto* logMsg = static_cast<const mpv_event_log_message*>(ev->data);
+                logMsg && logMsg->text &&
+                logMsg->log_level > MPV_LOG_LEVEL_NONE &&
+                logMsg->log_level <= MPV_LOG_LEVEL_ERROR) {
+                const QString prefix = logMsg->prefix ? QString::fromUtf8(logMsg->prefix) : QStringLiteral("mpv");
+                const QString msg = QString::fromUtf8(logMsg->text).trimmed();
+                if (!msg.isEmpty()) {
+                    emit mediaError(QStringLiteral("[%1] %2").arg(prefix, msg));
+                }
+            }
             continue;
         }
         if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
@@ -237,6 +370,12 @@ void MpvVideoWidget::handleMpvEvents() {
                 if (fpsVal > 1.0 && fpsVal < 240.0) {
                     m_fps = fpsVal;
                 }
+            } else if (ev->reply_userdata == 7 && prop->format == MPV_FORMAT_INT64) {
+                const int aid = static_cast<int>(*static_cast<const int64_t*>(prop->data));
+                if (aid != m_activeAudioTrackId) {
+                    m_activeAudioTrackId = aid;
+                    emit activeAudioTrackChanged(m_activeAudioTrackId);
+                }
             }
         }
     }
@@ -256,34 +395,72 @@ void MpvVideoWidget::handleMpvEvents() {
     }
 }
 
+bool MpvVideoWidget::dispatchLoadFile(const QString& filePath) {
+    if (!m_mpv) {
+        return false;
+    }
+    const QByteArray utf8Path = filePath.toUtf8();
+    const char* cmd[] = {"loadfile", utf8Path.constData(), "replace", nullptr};
+    const int rc = mpv_command_async(m_mpv, 0, cmd);
+    if (rc < 0) {
+        m_mediaLoaded = false;
+        emit mediaError(QStringLiteral("Failed to queue media file (%1).")
+                            .arg(QString::fromUtf8(mpv_error_string(rc))));
+        emit mediaLoadedChanged(false, QString());
+        return false;
+    }
+    setPaused(true);
+    m_mediaLoaded = true;
+    update();
+    return true;
+}
+
 bool MpvVideoWidget::loadMedia(const QString& filePath) {
     if (filePath.isEmpty()) {
         return false;
     }
     m_currentMediaPath = filePath;
+    m_pendingMediaPath.clear();
     m_fileLoaded = false;
     m_subTrackAdded = false;
+    m_frameIndex = core::FrameTimeIndex{};
+    m_audioTracks.clear();
+    m_activeAudioTrackId = 0;
+    emit mediaErrorCleared();
 
-    if (!m_mpv) {
+    if (m_offscreenMode) {
         // Offscreen / headless mode fallback
         m_mediaLoaded = true;
         emit mediaLoadedChanged(true, filePath);
         return true;
     }
 
-    const QByteArray utf8Path = filePath.toUtf8();
-    const char* cmd[] = {"loadfile", utf8Path.constData(), "replace", nullptr};
-    if (mpv_command_async(m_mpv, 0, cmd) < 0) {
+    if (!m_mpv) {
+        initMpvHandle();
+        if (!m_mpv) {
+            return false;
+        }
+    }
+
+    if (!m_mpvGl) {
+        // Defer loadfile until initializeGL() creates m_mpvGl so libmpv never
+        // races ahead of the QOpenGLWidget render context on first show.
+        m_pendingMediaPath = filePath;
+        m_mediaLoaded = true;
+        emit mediaLoadedChanged(true, filePath);
+        update();
+        return true;
+    }
+
+    if (!dispatchLoadFile(filePath)) {
         return false;
     }
-    setPaused(true);
-    m_mediaLoaded = true;
     emit mediaLoadedChanged(true, filePath);
-    update();
     return true;
 }
 
 void MpvVideoWidget::closeMedia() {
+    m_pendingMediaPath.clear();
     if (m_mpv) {
         const char* cmd[] = {"stop", nullptr};
         mpv_command_async(m_mpv, 0, cmd);
@@ -291,9 +468,43 @@ void MpvVideoWidget::closeMedia() {
     m_mediaLoaded = false;
     m_fileLoaded = false;
     m_subTrackAdded = false;
+    m_frameIndex = core::FrameTimeIndex{};
+    m_audioTracks.clear();
+    m_activeAudioTrackId = 0;
     m_currentMediaPath.clear();
+    emit audioTracksChanged(m_audioTracks, 0);
     emit mediaLoadedChanged(false, QString());
     update();
+}
+
+void MpvVideoWidget::setFrameTimeIndex(core::FrameTimeIndex index) {
+    m_frameIndex = std::move(index);
+    if (!m_frameIndex.empty() && m_frameIndex.averageFps() > 1.0) {
+        m_fps = m_frameIndex.averageFps();
+    }
+}
+
+void MpvVideoWidget::setHwDecMode(HwDecMode mode) {
+    if (m_hwDecMode == mode) {
+        return;
+    }
+    m_hwDecMode = mode;
+    if (m_mpv) {
+        mpv_set_property_string(m_mpv, "hwdec", hwDecOptionValue(m_hwDecMode));
+    }
+    emit hwDecModeChanged(m_hwDecMode);
+}
+
+void MpvVideoWidget::setAudioTrack(int mpvTrackId) {
+    if (mpvTrackId <= 0) {
+        return;
+    }
+    m_activeAudioTrackId = mpvTrackId;
+    if (m_mpv) {
+        int64_t val = mpvTrackId;
+        mpv_set_property_async(m_mpv, 0, "aid", MPV_FORMAT_INT64, &val);
+    }
+    emit activeAudioTrackChanged(m_activeAudioTrackId);
 }
 
 void MpvVideoWidget::updateAssSubtitleContent(const QByteArray& assUtf8) {
@@ -360,15 +571,37 @@ void MpvVideoWidget::seekMs(int64_t ms) {
     emit positionChanged(m_positionMs);
 }
 
+void MpvVideoWidget::seekToFrame(size_t frameIndex) {
+    if (!m_frameIndex.empty()) {
+        seekMs(m_frameIndex.timeMsForFrame(frameIndex));
+        return;
+    }
+    const double frameMs = (m_fps > 1.0) ? (1000.0 / m_fps) : 41.708;
+    seekMs(static_cast<int64_t>(std::llround(frameMs * static_cast<double>(frameIndex))));
+}
+
 void MpvVideoWidget::stepFrames(int frameDelta) {
     if (frameDelta == 0) {
         return;
     }
     setPaused(true);
 
-    if (m_mpv && m_mediaLoaded && std::abs(frameDelta) == 1) {
-        const char* cmdName = (frameDelta > 0) ? "frame-step" : "frame-back-step";
-        const char* cmd[] = {cmdName, nullptr};
+    // For +1 forward step with live libmpv, native frame-step advances 1 exact decoded frame
+    // without re-seeking. For backward or multi-frame steps, prefer exact CFR/VFR FrameTimeIndex.
+    if (m_mpv && m_mediaLoaded && frameDelta == 1) {
+        const char* cmd[] = {"frame-step", nullptr};
+        mpv_command_async(m_mpv, 0, cmd);
+        return;
+    }
+
+    if (!m_frameIndex.empty()) {
+        const int64_t targetMs = m_frameIndex.stepFrameTimeMs(m_positionMs, frameDelta);
+        seekMs(targetMs);
+        return;
+    }
+
+    if (m_mpv && m_mediaLoaded && frameDelta == -1) {
+        const char* cmd[] = {"frame-back-step", nullptr};
         mpv_command_async(m_mpv, 0, cmd);
         return;
     }

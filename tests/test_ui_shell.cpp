@@ -1,4 +1,5 @@
 #include "core/AssDocument.hpp"
+#include "core/FrameTimeIndex.hpp"
 #include "ui/MainWindow.hpp"
 
 #include <QTemporaryDir>
@@ -172,6 +173,81 @@ private slots:
 
         const QString kText = QString::fromStdString(win.model()->eventAt(0)->text);
         QVERIFY(kText.contains(QStringLiteral("\\kf30}Fu")));
+    }
+
+    void testPriority1MediaControlsVfrSteppingAndCrashRecovery() {
+        QTemporaryDir recoveryDir;
+        QVERIFY(recoveryDir.isValid());
+
+        MainWindow win;
+        win.setRecoveryDirectoryOverride(recoveryDir.path());
+
+        // 1. Default hardware decode mode must be AutoCopy, switchable to Software
+        QCOMPARE(win.programMonitor()->videoWidget()->hwDecMode(), aegicut::media::HwDecMode::AutoCopy);
+        win.programMonitor()->setHwDecMode(aegicut::media::HwDecMode::Software);
+        QCOMPARE(win.programMonitor()->videoWidget()->hwDecMode(), aegicut::media::HwDecMode::Software);
+
+        // 2. Diagnostic error banner visibility & clearing
+        win.programMonitor()->showMediaError(QStringLiteral("Test decoder error"));
+        QVERIFY(!win.programMonitor()->errorBanner()->isHidden());
+        QVERIFY(win.programMonitor()->errorBanner()->text().contains(QStringLiteral("Test decoder error")));
+        win.programMonitor()->clearMediaError();
+        QVERIFY(win.programMonitor()->errorBanner()->isHidden());
+
+        // 3. Offscreen media load + VFR FrameTimeIndex stepping + MKV font & audio track HUD
+        QVERIFY(win.programMonitor()->loadMedia(QStringLiteral("dummy_anime.mkv")));
+        FrameTimeIndex vfr({0, 42, 83, 125, 167, 200, 234, 267}, {0, 167});
+        win.programMonitor()->setFrameTimeIndex(vfr);
+        QVERIFY(win.programMonitor()->frameBadge()->text().contains(QStringLiteral("VFR")));
+
+        win.programMonitor()->seekMs(167);
+        win.programMonitor()->stepFrames(1);
+        QCOMPARE(win.programMonitor()->positionMs(), int64_t{200});
+        win.programMonitor()->stepFrames(2);
+        QCOMPARE(win.programMonitor()->positionMs(), int64_t{267});
+        win.jumpToAdjacentKeyframe(-1);
+        QCOMPARE(win.playheadMs(), int64_t{167});
+
+        QVector<aegicut::media::AudioTrackInfo> tracks;
+        aegicut::media::AudioTrackInfo t1;
+        t1.mpvTrackId = 1;
+        t1.language = QStringLiteral("jpn");
+        t1.title = QStringLiteral("Japanese");
+        t1.codecName = QStringLiteral("flac");
+        t1.channels = 2;
+        aegicut::media::AudioTrackInfo t2;
+        t2.mpvTrackId = 2;
+        t2.language = QStringLiteral("eng");
+        t2.title = QStringLiteral("English");
+        t2.codecName = QStringLiteral("aac");
+        t2.channels = 2;
+        tracks.push_back(t1);
+        tracks.push_back(t2);
+        win.programMonitor()->setAudioTracks(tracks, 1);
+        QCOMPARE(win.programMonitor()->audioTrackCombo()->count(), 2);
+        QVERIFY(!win.programMonitor()->audioTrackCombo()->isHidden());
+
+        win.programMonitor()->setEmbeddedFontCount(6);
+        QCOMPARE(win.programMonitor()->fontsBadge()->text(), QStringLiteral("6 MKV Fonts"));
+
+        // 4. Auto-save & crash recovery round-trip
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Recovered line text"));
+        QVERIFY(win.hasUnsavedChanges());
+        QVERIFY(win.performAutosave());
+        QVERIFY(win.hasRecoveryFile());
+
+        MainWindow win2;
+        win2.setRecoveryDirectoryOverride(recoveryDir.path());
+        QVERIFY(win2.hasRecoveryFile());
+        QVERIFY(win2.restoreRecoveryFile());
+        QVERIFY(win2.hasUnsavedChanges());
+        QCOMPARE(win2.rawAssEditor()->textEdit()->toPlainText(), QStringLiteral("Recovered line text"));
+
+        const QString savedPath = recoveryDir.filePath(QStringLiteral("saved_final.ass"));
+        QVERIFY(win2.saveFile(savedPath));
+        QVERIFY(!win2.hasUnsavedChanges());
+        QVERIFY(!win2.hasRecoveryFile());
     }
 };
 

@@ -80,6 +80,7 @@ add_library(aegicut_core STATIC
     src/core/AssDocument.cpp
     src/core/TimelineOps.cpp
     src/core/KaraokeEngine.cpp
+    src/core/FrameTimeIndex.cpp
 )
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
