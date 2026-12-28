@@ -139,6 +139,7 @@ QDockWidget[panelFocused="true"] {
 
 QDockWidget::title {
     background-color: #1f222d;
+    border-top: 2px solid transparent;
     border-bottom: 1px solid #2a2e3e;
     padding: 5px 10px;
     min-height: 20px;
@@ -149,6 +150,7 @@ QDockWidget::title {
 QDockWidget[panelFocused="true"]::title {
     background-color: #222636;
     border-top: 2px solid #3b8eea;
+    border-bottom: 1px solid #2a2e3e;
     color: #e9eaf0;
 }
 
@@ -203,7 +205,7 @@ QLabel#subtitleOverlayLabel {
     border-radius: 3px;
 }
 
-QLabel#timecodeLabel {
+QLabel#timecodeLabel, QLineEdit#timecodeEdit {
     color: #ffb224;
     font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
     font-size: 13px;
@@ -212,6 +214,36 @@ QLabel#timecodeLabel {
     background-color: #14161e;
     border: 1px solid #292d3d;
     border-radius: 3px;
+}
+
+QLineEdit#timecodeEdit:hover {
+    border-color: #464e6a;
+}
+
+QLineEdit#timecodeEdit:focus {
+    border-color: #ffb224;
+    background-color: #191c26;
+}
+
+QPushButton[modeToggle="true"] {
+    background-color: #1b1e29;
+    border: 1px solid #2d3142;
+    border-radius: 3px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #8e95ab;
+}
+
+QPushButton[modeToggle="true"]:hover {
+    color: #e9eaf0;
+    border-color: #424963;
+}
+
+QPushButton[modeToggle="true"]:checked {
+    background-color: #3b8eea;
+    border-color: #3b8eea;
+    color: #ffffff;
 }
 
 QLabel#mediaErrorBanner {

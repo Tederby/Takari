@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QFrame>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QVector>
@@ -14,6 +15,40 @@
 #include <cstdint>
 
 namespace aegicut::ui {
+
+// Premiere Pro-style independent mini scrub timeline inside Program Monitor.
+// Displays full media/sequence span regardless of Sequence Timeline zoom level.
+class MonitorScrubBar : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit MonitorScrubBar(QWidget* parent = nullptr);
+
+    void setDurationMs(int64_t durationMs);
+    void setPositionMs(int64_t positionMs);
+    void setLoopRange(int64_t inMs, int64_t outMs);
+    [[nodiscard]] int64_t durationMs() const noexcept { return m_durationMs; }
+    [[nodiscard]] int64_t positionMs() const noexcept { return m_positionMs; }
+
+signals:
+    void seekRequested(int64_t ms);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+    [[nodiscard]] int64_t xToMs(int x) const noexcept;
+    [[nodiscard]] int msToX(int64_t ms) const noexcept;
+
+    int64_t m_durationMs{30000};
+    int64_t m_positionMs{0};
+    int64_t m_loopInMs{-1};
+    int64_t m_loopOutMs{-1};
+    bool m_dragging{false};
+};
 
 class ProgramMonitorPanel : public QWidget {
     Q_OBJECT
@@ -24,6 +59,7 @@ public:
 
     void setPreviewSubtitleText(const QString& text);
     void setTimecode(const QString& timecode);
+    void setTimelineDurationMs(int64_t durationMs);
     void setResolution(int width, int height);
     void setPlaybackSpeedBadge(double speed);
     void setLoopRangeBadge(int64_t inMs, int64_t outMs);
@@ -54,6 +90,8 @@ public:
     [[nodiscard]] QLabel* frameBadge() const noexcept { return m_frameBadge; }
     [[nodiscard]] QLabel* fontsBadge() const noexcept { return m_fontsBadge; }
     [[nodiscard]] QFrame* viewportFrame() const noexcept { return m_viewportFrame; }
+    [[nodiscard]] QLineEdit* timecodeEdit() const noexcept { return m_timecodeEdit; }
+    [[nodiscard]] MonitorScrubBar* scrubBar() const noexcept { return m_scrubBar; }
     [[nodiscard]] bool isMediaLoaded() const noexcept;
     [[nodiscard]] bool isPaused() const noexcept;
     [[nodiscard]] int64_t positionMs() const noexcept;
@@ -61,6 +99,7 @@ public:
 
 signals:
     void positionChanged(int64_t positionMs);
+    void seekRequested(int64_t positionMs);
     void durationChanged(int64_t durationMs);
     void pausedChanged(bool paused);
     void mediaLoaded(const QString& filePath);
@@ -83,7 +122,8 @@ private:
     QLabel* m_viewportLabel{nullptr};
     QLabel* m_subtitleOverlayLabel{nullptr};
     media::MpvVideoWidget* m_videoWidget{nullptr};
-    QLabel* m_timecodeLabel{nullptr};
+    MonitorScrubBar* m_scrubBar{nullptr};
+    QLineEdit* m_timecodeEdit{nullptr};
     QPushButton* m_playButton{nullptr};
     QComboBox* m_audioTrackCombo{nullptr};
 };

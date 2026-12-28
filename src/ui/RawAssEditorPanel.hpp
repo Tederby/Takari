@@ -2,16 +2,24 @@
 
 #include "ui/SubtitleTableModel.hpp"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QSyntaxHighlighter>
 #include <QUndoStack>
 #include <QWidget>
 
 namespace aegicut::ui {
+
+enum class SubtitleEditorMode {
+    CleanText,
+    RawAss
+};
 
 class AssSyntaxHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
@@ -32,9 +40,15 @@ public:
     void setActiveRow(int row);
     void refreshFromModel();
     void focusTextEditor(bool selectAll = false);
+    void setEditorMode(SubtitleEditorMode mode);
+    [[nodiscard]] SubtitleEditorMode editorMode() const noexcept { return m_mode; }
 
     // Accessors for headless Qt widget tests
     [[nodiscard]] QPlainTextEdit* textEdit() const noexcept { return m_textEdit; }
+    [[nodiscard]] QPlainTextEdit* cleanTextEdit() const noexcept { return m_cleanTextEdit; }
+    [[nodiscard]] QPlainTextEdit* activeTextEdit() const noexcept {
+        return (m_mode == SubtitleEditorMode::CleanText && m_cleanTextEdit) ? m_cleanTextEdit : m_textEdit;
+    }
     [[nodiscard]] QLineEdit* startEdit() const noexcept { return m_startEdit; }
     [[nodiscard]] QLineEdit* endEdit() const noexcept { return m_endEdit; }
     [[nodiscard]] QLineEdit* styleEdit() const noexcept { return m_styleEdit; }
@@ -46,6 +60,7 @@ public:
 
 private:
     void commitTextChange();
+    void commitCleanTextChange();
     void commitMetadataChange();
     void updateStatusIndicators(const core::AssEvent& ev);
 
@@ -53,7 +68,11 @@ private:
     QUndoStack* m_undoStack{nullptr};
     int m_activeRow{-1};
     bool m_syncing{false};
+    SubtitleEditorMode m_mode{SubtitleEditorMode::CleanText};
 
+    QPushButton* m_cleanModeBtn{nullptr};
+    QPushButton* m_rawModeBtn{nullptr};
+    QStackedWidget* m_editorStack{nullptr};
     QCheckBox* m_commentCheck{nullptr};
     QSpinBox* m_layerSpin{nullptr};
     QLineEdit* m_startEdit{nullptr};
@@ -62,6 +81,7 @@ private:
     QLineEdit* m_actorEdit{nullptr};
     QLabel* m_cpsLabel{nullptr};
     QLabel* m_validationLabel{nullptr};
+    QPlainTextEdit* m_cleanTextEdit{nullptr};
     QPlainTextEdit* m_textEdit{nullptr};
     AssSyntaxHighlighter* m_highlighter{nullptr};
 };

@@ -16,6 +16,8 @@ public:
     [[nodiscard]] constexpr double seconds() const noexcept { return static_cast<double>(m_ms) / 1000.0; }
 
     [[nodiscard]] static std::optional<AssTime> parse(std::string_view text) noexcept;
+    // Flexible user-input parser accepting H:MM:SS.cc, H:MM:SS, MM:SS.cc, MM:SS, SS.cc, or SS.
+    [[nodiscard]] static std::optional<AssTime> parseFlexible(std::string_view text) noexcept;
     [[nodiscard]] std::string toString() const;
 
     [[nodiscard]] constexpr int64_t durationTo(AssTime end) const noexcept {

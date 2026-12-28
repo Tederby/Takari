@@ -1,8 +1,13 @@
 #include "ui/SubtitleTableModel.hpp"
 
+#include "ui/UndoCommands.hpp"
+
 #include <QBrush>
 #include <QColor>
 #include <QFont>
+
+#include <algorithm>
+#include <cmath>
 
 namespace aegicut::ui {
 
@@ -39,7 +44,7 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
 
     const auto& ev = m_document.eventAt(static_cast<size_t>(index.row()));
 
-    if (role == Qt::DisplayRole) {
+    if (role == Qt::DisplayRole || role == Qt::EditRole) {
         switch (index.column()) {
             case ColIndex:
                 return index.row() + 1;
@@ -50,7 +55,9 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
             case ColEnd:
                 return QString::fromStdString(ev.end.toString());
             case ColDuration:
-                return QString::number(static_cast<double>(ev.durationMs()) / 1000.0, 'f', 2) + QStringLiteral("s");
+                return (role == Qt::EditRole)
+                           ? QString::number(static_cast<double>(ev.durationMs()) / 1000.0, 'f', 2)
+                           : QString::number(static_cast<double>(ev.durationMs()) / 1000.0, 'f', 2) + QStringLiteral("s");
             case ColStyle:
                 return QString::fromStdString(ev.style);
             case ColActor:
@@ -102,6 +109,133 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
     }
 
     return {};
+}
+
+Qt::ItemFlags SubtitleTableModel::flags(const QModelIndex& index) const {
+    const Qt::ItemFlags base = QAbstractTableModel::flags(index);
+    if (!index.isValid()) {
+        return base;
+    }
+    switch (index.column()) {
+        case ColLayer:
+        case ColStart:
+        case ColEnd:
+        case ColDuration:
+        case ColStyle:
+        case ColActor:
+        case ColText:
+            return base | Qt::ItemIsEditable;
+        default:
+            return base;
+    }
+}
+
+bool SubtitleTableModel::setData(const QModelIndex& index, const QVariant& value, int role) {
+    if (role != Qt::EditRole || !index.isValid() || index.row() < 0 ||
+        static_cast<size_t>(index.row()) >= m_document.eventCount()) {
+        return false;
+    }
+
+    const int row = index.row();
+    const core::AssEvent before = m_document.eventAt(static_cast<size_t>(row));
+    core::AssEvent after = before;
+    const QString textVal = value.toString().trimmed();
+    QString undoLabel = QStringLiteral("Edit Subtitle Cell");
+
+    switch (index.column()) {
+        case ColLayer: {
+            bool ok = false;
+            const int parsed = textVal.toInt(&ok);
+            if (!ok) {
+                return false;
+            }
+            after.layer = std::max(0, parsed);
+            undoLabel = QStringLiteral("Edit Layer");
+            break;
+        }
+        case ColStart: {
+            const auto parsed = core::AssTime::parseFlexible(textVal.toStdString());
+            if (!parsed) {
+                return false;
+            }
+            after.start = *parsed;
+            if (after.end < after.start) {
+                after.end = after.start;
+            }
+            undoLabel = QStringLiteral("Edit Start Time");
+            break;
+        }
+        case ColEnd: {
+            const auto parsed = core::AssTime::parseFlexible(textVal.toStdString());
+            if (!parsed) {
+                return false;
+            }
+            after.end = std::max(after.start, *parsed);
+            undoLabel = QStringLiteral("Edit End Time");
+            break;
+        }
+        case ColDuration: {
+            QString cleaned = textVal;
+            bool isMs = false;
+            if (cleaned.endsWith(QLatin1String("ms"), Qt::CaseInsensitive)) {
+                cleaned.chop(2);
+                isMs = true;
+            } else if (cleaned.endsWith(QLatin1Char('s'), Qt::CaseInsensitive)) {
+                cleaned.chop(1);
+            }
+            cleaned = cleaned.trimmed();
+            bool ok = false;
+            const double num = cleaned.toDouble(&ok);
+            int64_t durMs = -1;
+            if (ok && num >= 0.0) {
+                durMs = isMs ? static_cast<int64_t>(std::llround(num))
+                             : static_cast<int64_t>(std::llround(num * 1000.0));
+            } else if (const auto parsed = core::AssTime::parseFlexible(textVal.toStdString())) {
+                durMs = parsed->milliseconds();
+            }
+            if (durMs < 0) {
+                return false;
+            }
+            after.end = after.start + durMs;
+            undoLabel = QStringLiteral("Edit Duration");
+            break;
+        }
+        case ColStyle:
+            after.style = textVal.toStdString();
+            undoLabel = QStringLiteral("Edit Style");
+            break;
+        case ColActor:
+            after.actor = textVal.toStdString();
+            undoLabel = QStringLiteral("Edit Actor");
+            break;
+        case ColText: {
+            QString raw = value.toString();
+            raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
+            raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+            raw.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
+            after.text = raw.toStdString();
+            undoLabel = QStringLiteral("Edit Subtitle Text");
+            break;
+        }
+        default:
+            return false;
+    }
+
+    if (after.layer == before.layer &&
+        after.start == before.start &&
+        after.end == before.end &&
+        after.style == before.style &&
+        after.actor == before.actor &&
+        after.text == before.text) {
+        return false;
+    }
+
+    if (m_undoStack) {
+        m_undoStack->push(new EditEventCommand(this, row, before, after, undoLabel));
+    } else {
+        replaceEvent(row, after);
+    }
+    return true;
 }
 
 QVariant SubtitleTableModel::headerData(int section, Qt::Orientation orientation, int role) const {

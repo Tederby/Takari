@@ -547,6 +547,49 @@ private slots:
         win.undoStack()->undo();
         QCOMPARE(win.model()->rowCount(), 2);
     }
+
+    void testM5MonitorTimecodeScrubGridInlineAndCleanTextEditor() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. Editable Program Monitor timecode jumps playhead on Enter (supports flexible MM:SS & SS.cc)
+        win.programMonitor()->timecodeEdit()->setText(QStringLiteral("1:05.50"));
+        emit win.programMonitor()->timecodeEdit()->returnPressed();
+        QCOMPARE(win.playheadMs(), int64_t{65500});
+
+        // 2. Insert Subtitle at Playhead places clip at playhead (not after previous end)
+        win.setPlayheadMs(12000);
+        win.insertLineAtPlayhead();
+        QCOMPARE(win.model()->rowCount(), 2);
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), int64_t{12000});
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{15000});
+
+        // 3. Inline Subtitle Grid editing (Start, Duration, Layer, Text) with Undo support
+        QVERIFY(win.model()->flags(win.model()->index(1, SubtitleTableModel::ColStart)) & Qt::ItemIsEditable);
+        QVERIFY(win.model()->setData(win.model()->index(1, SubtitleTableModel::ColStart), QStringLiteral("0:10.00")));
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), int64_t{10000});
+        QVERIFY(win.model()->setData(win.model()->index(1, SubtitleTableModel::ColDuration), QStringLiteral("2.5s")));
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{12500});
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{15000});
+
+        // 4. Clean Text editor hides {...} tags and preserves leading override block on edit
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\an8\\pos(960,120)}Original Text"));
+        QCOMPARE(win.rawAssEditor()->cleanTextEdit()->toPlainText(), QStringLiteral("Original Text"));
+        win.rawAssEditor()->cleanTextEdit()->setPlainText(QStringLiteral("Edited Clean"));
+        QCOMPARE(
+            QString::fromStdString(win.model()->eventAt(0)->text),
+            QStringLiteral("{\\an8\\pos(960,120)}Edited Clean")
+        );
+
+        // 5. Program Monitor independent scrub bar exists and seeks
+        QVERIFY(win.programMonitor()->scrubBar() != nullptr);
+        win.programMonitor()->setTimelineDurationMs(120000);
+        emit win.programMonitor()->scrubBar()->seekRequested(42000);
+        QCOMPARE(win.playheadMs(), int64_t{42000});
+    }
 };
 
 QTEST_MAIN(TestUiShell)

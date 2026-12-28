@@ -6,9 +6,15 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QSignalBlocker>
 #include <QStringList>
+#include <QToolTip>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 namespace aegicut::ui {
 
@@ -36,6 +42,133 @@ QString formatAudioTrackLabel(const media::AudioTrackInfo& track) {
 }
 
 } // namespace
+
+// ---------------- MonitorScrubBar ----------------
+
+MonitorScrubBar::MonitorScrubBar(QWidget* parent)
+    : QWidget(parent) {
+    setFixedHeight(20);
+    setMouseTracking(true);
+    setCursor(Qt::PointingHandCursor);
+    setToolTip(QStringLiteral("Program Monitor Timeline — click or drag to scrub full sequence independently of Timeline zoom"));
+}
+
+void MonitorScrubBar::setDurationMs(int64_t durationMs) {
+    m_durationMs = std::max<int64_t>(1000, durationMs);
+    update();
+}
+
+void MonitorScrubBar::setPositionMs(int64_t positionMs) {
+    m_positionMs = std::clamp<int64_t>(positionMs, 0, std::max(m_durationMs, positionMs));
+    update();
+}
+
+void MonitorScrubBar::setLoopRange(int64_t inMs, int64_t outMs) {
+    m_loopInMs = inMs;
+    m_loopOutMs = outMs;
+    update();
+}
+
+int64_t MonitorScrubBar::xToMs(int x) const noexcept {
+    constexpr int kPad = 8;
+    const int trackW = std::max(1, width() - kPad * 2);
+    const double frac = std::clamp(static_cast<double>(x - kPad) / static_cast<double>(trackW), 0.0, 1.0);
+    return static_cast<int64_t>(std::llround(frac * static_cast<double>(m_durationMs)));
+}
+
+int MonitorScrubBar::msToX(int64_t ms) const noexcept {
+    constexpr int kPad = 8;
+    const int trackW = std::max(1, width() - kPad * 2);
+    const double frac = std::clamp(static_cast<double>(ms) / static_cast<double>(std::max<int64_t>(1, m_durationMs)), 0.0, 1.0);
+    return kPad + static_cast<int>(std::lround(frac * static_cast<double>(trackW)));
+}
+
+void MonitorScrubBar::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    constexpr int kPad = 8;
+    const int trackW = std::max(1, width() - kPad * 2);
+    const int cy = height() / 2;
+
+    // Background trough
+    p.setPen(QColor(45, 49, 66));
+    p.setBrush(QColor(19, 20, 26));
+    p.drawRoundedRect(QRectF(kPad, cy - 3.0, trackW, 6.0), 3.0, 3.0);
+
+    // Subtle quarter tick marks
+    p.setPen(QColor(56, 62, 82));
+    for (int i = 1; i < 4; ++i) {
+        const int tx = kPad + (trackW * i) / 4;
+        p.drawLine(tx, cy - 6, tx, cy - 3);
+    }
+
+    // Loop In/Out range
+    if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs) {
+        const int lx1 = msToX(m_loopInMs);
+        const int lx2 = msToX(m_loopOutMs);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 178, 36, 95));
+        p.drawRoundedRect(QRectF(lx1, cy - 3.0, std::max(2, lx2 - lx1), 6.0), 2.0, 2.0);
+    }
+
+    // Played progress fill
+    const int px = msToX(m_positionMs);
+    if (px > kPad) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(59, 142, 234, 170));
+        p.drawRoundedRect(QRectF(kPad, cy - 3.0, px - kPad, 6.0), 3.0, 3.0);
+    }
+
+    // Takari Amber playhead handle
+    p.setPen(QPen(QColor(23, 24, 31), 1.2));
+    p.setBrush(QColor(255, 178, 36));
+    const QPolygonF head({
+        QPointF(px - 5.0, 2.0),
+        QPointF(px + 5.0, 2.0),
+        QPointF(px + 5.0, 9.0),
+        QPointF(px, 16.0),
+        QPointF(px - 5.0, 9.0)
+    });
+    p.drawPolygon(head);
+}
+
+void MonitorScrubBar::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        m_dragging = true;
+        const int64_t ms = xToMs(event->position().toPoint().x());
+        m_positionMs = ms;
+        update();
+        emit seekRequested(ms);
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void MonitorScrubBar::mouseMoveEvent(QMouseEvent* event) {
+    const int x = event->position().toPoint().x();
+    const int64_t hoverMs = xToMs(x);
+    if (m_dragging) {
+        m_positionMs = hoverMs;
+        update();
+        emit seekRequested(hoverMs);
+        event->accept();
+        return;
+    }
+    setToolTip(QStringLiteral("Seek to %1").arg(QString::fromStdString(core::AssTime(hoverMs).toString())));
+}
+
+void MonitorScrubBar::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && m_dragging) {
+        m_dragging = false;
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+// ---------------- ProgramMonitorPanel ----------------
 
 ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     : QWidget(parent) {
@@ -134,12 +267,19 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     frameLayout->addWidget(m_viewportStack);
     rootLayout->addWidget(m_viewportFrame, 1);
 
-    // Transport bar — monochrome vector SVG icons + tabular monospace timecode
+    // Independent Program Monitor mini timeline scrubber (Premiere Pro style)
+    m_scrubBar = new MonitorScrubBar(this);
+    rootLayout->addWidget(m_scrubBar);
+
+    // Transport bar — editable timecode + monochrome vector SVG icons
     auto* transportBar = new QHBoxLayout();
     transportBar->setSpacing(4);
 
-    m_timecodeLabel = new QLabel(QStringLiteral("0:00:00.00"), this);
-    m_timecodeLabel->setObjectName(QStringLiteral("timecodeLabel"));
+    m_timecodeEdit = new QLineEdit(QStringLiteral("0:00:00.00"), this);
+    m_timecodeEdit->setObjectName(QStringLiteral("timecodeEdit"));
+    m_timecodeEdit->setFixedWidth(96);
+    m_timecodeEdit->setAlignment(Qt::AlignCenter);
+    m_timecodeEdit->setToolTip(QStringLiteral("Click & type timecode (e.g. 0:01:23.45, 1:23, or 45.5) then press Enter to jump"));
 
     auto makeTransportBtn = [this](const QString& iconPath, const QString& fallback, const QString& tip) {
         auto* btn = new QPushButton(this);
@@ -185,7 +325,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     auto* zoomCombo = new QComboBox(this);
     zoomCombo->addItems({QStringLiteral("Fit"), QStringLiteral("50%"), QStringLiteral("100%"), QStringLiteral("200%")});
 
-    transportBar->addWidget(m_timecodeLabel);
+    transportBar->addWidget(m_timecodeEdit);
     transportBar->addStretch();
     transportBar->addWidget(prev5Btn);
     transportBar->addWidget(prevBtn);
@@ -197,6 +337,26 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     transportBar->addWidget(zoomCombo);
 
     rootLayout->addLayout(transportBar);
+
+    connect(m_scrubBar, &MonitorScrubBar::seekRequested, this, [this](int64_t ms) {
+        emit seekRequested(ms);
+    });
+    connect(m_timecodeEdit, &QLineEdit::returnPressed, this, [this]() {
+        const auto parsed = core::AssTime::parseFlexible(m_timecodeEdit->text().toStdString());
+        if (parsed) {
+            emit seekRequested(parsed->milliseconds());
+            m_timecodeEdit->setText(QString::fromStdString(parsed->toString()));
+        } else {
+            m_timecodeEdit->setText(QString::fromStdString(core::AssTime(positionMs()).toString()));
+        }
+        m_timecodeEdit->clearFocus();
+    });
+    connect(m_timecodeEdit, &QLineEdit::editingFinished, this, [this]() {
+        if (!m_timecodeEdit->hasFocus()) {
+            return;
+        }
+        m_timecodeEdit->setText(QString::fromStdString(core::AssTime(positionMs()).toString()));
+    });
 
     connect(prev5Btn, &QPushButton::clicked, this, [this]() { stepFrames(-5); });
     connect(prevBtn, &QPushButton::clicked, this, [this]() { stepFrames(-1); });
@@ -215,11 +375,19 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     });
 
     connect(m_videoWidget, &media::MpvVideoWidget::positionChanged, this, [this](int64_t ms) {
-        m_timecodeLabel->setText(QString::fromStdString(core::AssTime(ms).toString()));
+        setTimecode(QString::fromStdString(core::AssTime(ms).toString()));
+        if (m_scrubBar) {
+            m_scrubBar->setPositionMs(ms);
+        }
         updateFrameBadge();
         emit positionChanged(ms);
     });
-    connect(m_videoWidget, &media::MpvVideoWidget::durationChanged, this, &ProgramMonitorPanel::durationChanged);
+    connect(m_videoWidget, &media::MpvVideoWidget::durationChanged, this, [this](int64_t durMs) {
+        if (m_scrubBar && durMs > 0) {
+            m_scrubBar->setDurationMs(durMs);
+        }
+        emit durationChanged(durMs);
+    });
     connect(m_videoWidget, &media::MpvVideoWidget::pausedChanged, this, [this](bool paused) {
         const QIcon ic(paused ? QStringLiteral(":/icons/play.svg") : QStringLiteral(":/icons/pause.svg"));
         if (!ic.isNull()) {
@@ -252,7 +420,21 @@ void ProgramMonitorPanel::setPreviewSubtitleText(const QString& text) {
 }
 
 void ProgramMonitorPanel::setTimecode(const QString& timecode) {
-    m_timecodeLabel->setText(timecode);
+    if (m_timecodeEdit && !m_timecodeEdit->hasFocus()) {
+        const QSignalBlocker b(m_timecodeEdit);
+        m_timecodeEdit->setText(timecode);
+    }
+    if (m_scrubBar) {
+        if (const auto parsed = core::AssTime::parseFlexible(timecode.toStdString())) {
+            m_scrubBar->setPositionMs(parsed->milliseconds());
+        }
+    }
+}
+
+void ProgramMonitorPanel::setTimelineDurationMs(int64_t durationMs) {
+    if (m_scrubBar && durationMs > 0) {
+        m_scrubBar->setDurationMs(durationMs);
+    }
 }
 
 void ProgramMonitorPanel::setResolution(int width, int height) {
@@ -269,6 +451,9 @@ void ProgramMonitorPanel::setPlaybackSpeedBadge(double speed) {
 }
 
 void ProgramMonitorPanel::setLoopRangeBadge(int64_t inMs, int64_t outMs) {
+    if (m_scrubBar) {
+        m_scrubBar->setLoopRange(inMs, outMs);
+    }
     if (inMs >= 0 && outMs > inMs) {
         m_loopBadge->setText(QStringLiteral("Loop %1 - %2")
                                  .arg(QString::fromStdString(core::AssTime(inMs).toString()),

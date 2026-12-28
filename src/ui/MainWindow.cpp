@@ -32,6 +32,7 @@
 #include <QStyle>
 #include <QTextEdit>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUrl>
 #include <QWheelEvent>
 
@@ -104,6 +105,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_model = new SubtitleTableModel(this);
     m_undoStack = new QUndoStack(this);
+    m_model->setUndoStack(m_undoStack);
     m_audioExtractor = new media::AudioWaveformExtractor(this);
 
     m_assSyncTimer = new QTimer(this);
@@ -141,6 +143,11 @@ MainWindow::MainWindow(QWidget* parent)
     });
     connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
         scheduleLiveAssSync();
+        if (m_programMonitor && m_timeline && m_timeline->canvas()) {
+            m_programMonitor->setTimelineDurationMs(
+                static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0))
+            );
+        }
         if (m_subtitleGrid && m_subtitleGrid->currentIndex().row() == row) {
             if (const auto* ev = m_model->eventAt(row)) {
                 m_programMonitor->setPreviewSubtitleText(QString::fromStdString(ev->visibleText()));
@@ -150,6 +157,11 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_model, &SubtitleTableModel::documentReset, this, [this]() {
         scheduleLiveAssSync();
         reconcileSelectionAfterModelChange();
+        if (m_programMonitor && m_timeline && m_timeline->canvas()) {
+            m_programMonitor->setTimelineDurationMs(
+                static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0))
+            );
+        }
     });
     connect(m_model, &QAbstractItemModel::rowsInserted, this, &MainWindow::scheduleLiveAssSync);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
@@ -182,6 +194,9 @@ MainWindow::MainWindow(QWidget* parent)
                         m_programMonitor->setAudioTracks(tracks, data->activeAudioTrackId);
                     }
 
+                    if (data->durationMs > 0) {
+                        m_programMonitor->setTimelineDurationMs(data->durationMs);
+                    }
                     m_timeline->setAudioAnalysis(std::move(data));
 
                     QString msg = QStringLiteral("Media ready: %1 frames (%2), %3 keyframes")
@@ -267,11 +282,12 @@ void MainWindow::setupDockWorkspace() {
     m_effectDock->setWidget(m_effectControls);
     m_effectDock->setMinimumWidth(290);
 
-    // Right: Subtitle Grid (virtualized QTableView with multi-select ExtendedSelection)
+    // Right: Subtitle Grid (virtualized QTableView with multi-select ExtendedSelection + inline editing)
     m_subtitleGrid = new QTableView(this);
     m_subtitleGrid->setModel(m_model);
     m_subtitleGrid->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_subtitleGrid->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_subtitleGrid->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     m_subtitleGrid->setAlternatingRowColors(true);
     m_subtitleGrid->verticalHeader()->setVisible(false);
     m_subtitleGrid->verticalHeader()->setDefaultSectionSize(22);
@@ -289,9 +305,9 @@ void MainWindow::setupDockWorkspace() {
     m_gridDock->setObjectName(QStringLiteral("SubtitleGridDock"));
     m_gridDock->setWidget(m_subtitleGrid);
 
-    // Raw ASS Editor
+    // Subtitle Editor (Clean Text + Raw ASS dual mode)
     m_rawAssEditor = new RawAssEditorPanel(m_model, m_undoStack, this);
-    m_rawEditorDock = new QDockWidget(QStringLiteral("Raw ASS Editor"), this);
+    m_rawEditorDock = new QDockWidget(QStringLiteral("Subtitle Editor"), this);
     m_rawEditorDock->setObjectName(QStringLiteral("RawAssEditorDock"));
     m_rawEditorDock->setWidget(m_rawAssEditor);
 
@@ -315,6 +331,7 @@ void MainWindow::setupDockWorkspace() {
             });
 
     // Program Monitor <-> Timeline bidirectional sync
+    connect(m_programMonitor, &ProgramMonitorPanel::seekRequested, this, &MainWindow::setPlayheadMs);
     connect(m_programMonitor, &ProgramMonitorPanel::positionChanged, this, [this](int64_t ms) {
         m_playheadMs = ms;
         m_timeline->setPlayheadMs(ms);
@@ -491,8 +508,25 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::deselectAllLines);
     editMenu->addSeparator();
 
-    auto* insertAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/insert.svg")), QStringLiteral("&Insert Line"), QKeySequence(Qt::CTRL | Qt::Key_I),
-                                          this, &MainWindow::insertLineAfterSelected);
+    auto* insertAtPlayheadAct = editMenu->addAction(
+        QIcon(QStringLiteral(":/icons/insert.svg")),
+        QStringLiteral("&Insert Subtitle at Playhead"),
+        QKeySequence(Qt::CTRL | Qt::Key_I),
+        this,
+        &MainWindow::insertLineAtPlayhead
+    );
+    insertAtPlayheadAct->setToolTip(QStringLiteral("Insert Subtitle at Playhead (Ctrl+I)"));
+    auto* insertAfterAct = editMenu->addAction(
+        QStringLiteral("Insert Subtitle &After Selected"),
+        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I),
+        this,
+        &MainWindow::insertLineAfterSelected
+    );
+    auto* insertLoopAct = editMenu->addAction(
+        QStringLiteral("Insert Subtitle for &Loop Range (I..O)"),
+        this,
+        &MainWindow::insertLineForLoopRange
+    );
     editMenu->addAction(QStringLiteral("Du&plicate Selected"), QKeySequence(Qt::CTRL | Qt::Key_D),
                         this, &MainWindow::duplicateSelectedLines);
     auto* deleteAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/delete.svg")), QStringLiteral("&Delete Selected\tDel"), this, &MainWindow::deleteSelectedLine);
@@ -667,7 +701,15 @@ void MainWindow::setupMenusAndToolbar() {
     toolbar->addAction(undoAct);
     toolbar->addAction(redoAct);
     toolbar->addSeparator();
-    toolbar->addAction(insertAct);
+    auto* insertMenu = new QMenu(this);
+    insertMenu->addAction(insertAtPlayheadAct);
+    insertMenu->addAction(insertAfterAct);
+    insertMenu->addAction(insertLoopAct);
+    auto* insertToolBtn = new QToolButton(toolbar);
+    insertToolBtn->setDefaultAction(insertAtPlayheadAct);
+    insertToolBtn->setMenu(insertMenu);
+    insertToolBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    toolbar->addWidget(insertToolBtn);
     toolbar->addAction(deleteAct);
     toolbar->addAction(addEditAct);
 }
@@ -979,13 +1021,12 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 2. Tab / Shift+Tab: jump directly to Next / Previous subtitle
-    //    - Inside RawAssEditorPanel::m_textEdit: switches subtitle AND keeps text focus for rapid line-by-line typing
-    //    - Outside text inputs (Timeline / Monitor / Grid): switches subtitle & seeks playhead when paused
-    //    - Inside metadata/inspector form fields (QLineEdit/QSpinBox): preserves standard OS form tab order
     if ((ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_Backtab) && !hasCtrl && !hasAlt) {
         const bool isBacktab = (ke->key() == Qt::Key_Backtab) || hasShift;
-        const bool inMainTextEdit =
-            m_rawAssEditor && (focusWidget() == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit());
+        const bool inMainTextEdit = m_rawAssEditor && (
+            focusWidget() == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit() ||
+            focusWidget() == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
+        );
         if (inMainTextEdit) {
             if (isBacktab) {
                 selectPreviousSubtitle(true);
@@ -1005,10 +1046,11 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         return QMainWindow::eventFilter(watched, event);
     }
 
-    // 3. Inside main Raw ASS text editor, route Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y directly to QUndoStack
-    if (m_rawAssEditor &&
-        (focusWidget() == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit()) &&
-        hasCtrl && !hasAlt) {
+    // 3. Inside main Subtitle text editor (Text or Raw ASS), route Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y directly to QUndoStack
+    if (m_rawAssEditor && (
+            focusWidget() == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit() ||
+            focusWidget() == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
+        ) && hasCtrl && !hasAlt) {
         if (!hasShift && ke->key() == Qt::Key_Z) {
             m_undoStack->undo();
             return true;
@@ -2415,6 +2457,77 @@ void MainWindow::finalizeKaraokeTap() {
     m_timeline->updateKaraokeHud(m_karaokeSession);
     syncKaraokeSessionToModel(QStringLiteral("Finalize Karaoke Timing"), true);
     advanceKaraokeToNextLine();
+}
+
+void MainWindow::insertLineAtPlayhead() {
+    const int current = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    core::AssEvent ev;
+    ev.start = core::AssTime(m_playheadMs);
+    ev.end = ev.start + 3000;
+    if (const auto* cur = m_model->eventAt(current)) {
+        ev.style = cur->style;
+        ev.layer = cur->layer;
+    }
+
+    // Pick lowest targeted & unlocked layer if current layer is locked
+    if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(ev.layer)) {
+        const auto& layers = m_timeline->canvas()->laneLayout().layers;
+        for (const int l : layers) {
+            if (!m_timeline->canvas()->isLayerLocked(l) && m_timeline->canvas()->isLayerTargeted(l)) {
+                ev.layer = l;
+                break;
+            }
+        }
+    }
+
+    // Insert chronologically by start time so Grid and Timeline stay ordered
+    int insertAt = m_model->rowCount();
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        if (const auto* existing = m_model->eventAt(i); existing && existing->start > ev.start) {
+            insertAt = i;
+            break;
+        }
+    }
+
+    m_undoStack->push(new InsertEventCommand(
+        m_model,
+        insertAt,
+        ev,
+        QStringLiteral("Insert Subtitle at Playhead")
+    ));
+    selectRow(insertAt);
+    if (m_rawAssEditor) {
+        m_rawAssEditor->focusTextEditor(false);
+    }
+}
+
+void MainWindow::insertLineForLoopRange() {
+    if (m_loopInMs < 0 || m_loopOutMs <= m_loopInMs) {
+        statusBar()->showMessage(QStringLiteral("Set Loop In (I) and Loop Out (O) first"), 2500);
+        return;
+    }
+    const int current = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    core::AssEvent ev;
+    ev.start = core::AssTime(m_loopInMs);
+    ev.end = core::AssTime(m_loopOutMs);
+    if (const auto* cur = m_model->eventAt(current)) {
+        ev.style = cur->style;
+        ev.layer = cur->layer;
+    }
+    int insertAt = m_model->rowCount();
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        if (const auto* existing = m_model->eventAt(i); existing && existing->start > ev.start) {
+            insertAt = i;
+            break;
+        }
+    }
+    m_undoStack->push(new InsertEventCommand(
+        m_model,
+        insertAt,
+        ev,
+        QStringLiteral("Insert Subtitle for Loop Range")
+    ));
+    selectRow(insertAt);
 }
 
 void MainWindow::insertLineAfterSelected() {

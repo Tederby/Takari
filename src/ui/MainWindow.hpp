@@ -64,7 +64,9 @@ public:
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept { return m_selectionFollowsPlayhead; }
 
     // Line & multi-clip editing
+    void insertLineAtPlayhead();
     void insertLineAfterSelected();
+    void insertLineForLoopRange();
     void duplicateSelectedLines();
     void deleteSelectedLine();
     void rippleDeleteSelectedLines();

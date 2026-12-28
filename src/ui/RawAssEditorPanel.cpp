@@ -71,9 +71,26 @@ RawAssEditorPanel::RawAssEditorPanel(
     root->setContentsMargins(6, 6, 6, 6);
     root->setSpacing(6);
 
-    // Metadata / timing bar
+    // Metadata / timing bar + Text / Raw ASS mode toggle
     auto* metaBar = new QHBoxLayout();
     metaBar->setSpacing(6);
+
+    auto* modeGroup = new QButtonGroup(this);
+    modeGroup->setExclusive(true);
+
+    m_cleanModeBtn = new QPushButton(QStringLiteral("Text"), this);
+    m_cleanModeBtn->setProperty("modeToggle", true);
+    m_cleanModeBtn->setCheckable(true);
+    m_cleanModeBtn->setChecked(true);
+    m_cleanModeBtn->setToolTip(QStringLiteral("Clean Dialogue Editor — edit spoken text without {\\override} clutter (preserves leading style tags)"));
+
+    m_rawModeBtn = new QPushButton(QStringLiteral("Raw ASS"), this);
+    m_rawModeBtn->setProperty("modeToggle", true);
+    m_rawModeBtn->setCheckable(true);
+    m_rawModeBtn->setToolTip(QStringLiteral("Raw ASS Markup Editor — full syntax-highlighted {\\override} tag editing"));
+
+    modeGroup->addButton(m_cleanModeBtn);
+    modeGroup->addButton(m_rawModeBtn);
 
     m_commentCheck = new QCheckBox(QStringLiteral("Comment"), this);
 
@@ -92,11 +109,11 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_styleEdit = new QLineEdit(this);
     m_styleEdit->setPlaceholderText(QStringLiteral("Style"));
-    m_styleEdit->setFixedWidth(100);
+    m_styleEdit->setFixedWidth(96);
 
     m_actorEdit = new QLineEdit(this);
     m_actorEdit->setPlaceholderText(QStringLiteral("Actor"));
-    m_actorEdit->setFixedWidth(100);
+    m_actorEdit->setFixedWidth(92);
 
     m_cpsLabel = new QLabel(QStringLiteral("0.0 CPS"), this);
     m_cpsLabel->setProperty("badge", QStringLiteral("ok"));
@@ -104,6 +121,9 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_validationLabel = new QLabel(QStringLiteral("Tags OK"), this);
     m_validationLabel->setProperty("badge", QStringLiteral("ok"));
 
+    metaBar->addWidget(m_cleanModeBtn);
+    metaBar->addWidget(m_rawModeBtn);
+    metaBar->addSpacing(4);
     metaBar->addWidget(m_commentCheck);
     metaBar->addWidget(m_layerSpin);
     metaBar->addWidget(m_startEdit);
@@ -116,16 +136,32 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     root->addLayout(metaBar);
 
-    m_textEdit = new QPlainTextEdit(this);
-    m_textEdit->setPlaceholderText(QStringLiteral("Enter ASS dialogue text and {\\override} tags... (Tab: Next Line | Esc: Exit Text)"));
+    // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
+    m_editorStack = new QStackedWidget(this);
+
+    m_cleanTextEdit = new QPlainTextEdit(m_editorStack);
+    m_cleanTextEdit->setPlaceholderText(QStringLiteral("Type clean subtitle dialogue... (Shift+Enter/Enter = \\N • Tab: Next Line • Esc: Timeline)"));
+    m_cleanTextEdit->setMinimumHeight(64);
+    m_cleanTextEdit->setMaximumHeight(120);
+    m_cleanTextEdit->setUndoRedoEnabled(false);
+
+    m_textEdit = new QPlainTextEdit(m_editorStack);
+    m_textEdit->setPlaceholderText(QStringLiteral("Enter raw ASS dialogue and {\\override} tags... (Tab: Next Line • Esc: Timeline)"));
     m_textEdit->setMinimumHeight(64);
     m_textEdit->setMaximumHeight(120);
     // Let application QUndoStack own Undo/Redo so Ctrl+Z / Ctrl+Shift+Z stay 100% consistent
     m_textEdit->setUndoRedoEnabled(false);
     m_highlighter = new AssSyntaxHighlighter(m_textEdit->document());
 
-    root->addWidget(m_textEdit, 1);
+    m_editorStack->addWidget(m_cleanTextEdit);
+    m_editorStack->addWidget(m_textEdit);
+    m_editorStack->setCurrentIndex(0);
 
+    root->addWidget(m_editorStack, 1);
+
+    connect(m_cleanModeBtn, &QPushButton::clicked, this, [this]() { setEditorMode(SubtitleEditorMode::CleanText); });
+    connect(m_rawModeBtn, &QPushButton::clicked, this, [this]() { setEditorMode(SubtitleEditorMode::RawAss); });
+    connect(m_cleanTextEdit, &QPlainTextEdit::textChanged, this, &RawAssEditorPanel::commitCleanTextChange);
     connect(m_textEdit, &QPlainTextEdit::textChanged, this, &RawAssEditorPanel::commitTextChange);
     connect(m_commentCheck, &QCheckBox::toggled, this, [this](bool) { commitMetadataChange(); });
     connect(m_layerSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { commitMetadataChange(); });
@@ -151,17 +187,31 @@ void RawAssEditorPanel::setActiveRow(int row) {
     refreshFromModel();
 }
 
+void RawAssEditorPanel::setEditorMode(SubtitleEditorMode mode) {
+    m_mode = mode;
+    if (m_cleanModeBtn && m_rawModeBtn) {
+        const QSignalBlocker b1(m_cleanModeBtn);
+        const QSignalBlocker b2(m_rawModeBtn);
+        m_cleanModeBtn->setChecked(mode == SubtitleEditorMode::CleanText);
+        m_rawModeBtn->setChecked(mode == SubtitleEditorMode::RawAss);
+    }
+    if (m_editorStack) {
+        m_editorStack->setCurrentIndex(mode == SubtitleEditorMode::CleanText ? 0 : 1);
+    }
+}
+
 void RawAssEditorPanel::focusTextEditor(bool selectAll) {
-    if (!m_textEdit || !isEnabled()) {
+    QPlainTextEdit* editor = activeTextEdit();
+    if (!editor || !isEnabled()) {
         return;
     }
-    m_textEdit->setFocus(Qt::ShortcutFocusReason);
+    editor->setFocus(Qt::ShortcutFocusReason);
     if (selectAll) {
-        m_textEdit->selectAll();
+        editor->selectAll();
     } else {
-        auto c = m_textEdit->textCursor();
+        auto c = editor->textCursor();
         c.movePosition(QTextCursor::End);
-        m_textEdit->setTextCursor(c);
+        editor->setTextCursor(c);
     }
 }
 
@@ -174,11 +224,13 @@ void RawAssEditorPanel::refreshFromModel() {
     const QSignalBlocker b5(m_styleEdit);
     const QSignalBlocker b6(m_actorEdit);
     const QSignalBlocker b7(m_textEdit);
+    const QSignalBlocker b8(m_cleanTextEdit);
 
     const auto* ev = m_model ? m_model->eventAt(m_activeRow) : nullptr;
     setEnabled(ev != nullptr);
     if (!ev) {
         m_textEdit->clear();
+        m_cleanTextEdit->clear();
         m_syncing = false;
         return;
     }
@@ -190,17 +242,66 @@ void RawAssEditorPanel::refreshFromModel() {
     m_styleEdit->setText(QString::fromStdString(ev->style));
     m_actorEdit->setText(QString::fromStdString(ev->actor));
 
-    const QString newText = QString::fromStdString(ev->text);
-    if (m_textEdit->toPlainText() != newText) {
+    const QString newRaw = QString::fromStdString(ev->text);
+    if (m_textEdit->toPlainText() != newRaw) {
         const int oldCursor = m_textEdit->textCursor().position();
-        m_textEdit->setPlainText(newText);
+        m_textEdit->setPlainText(newRaw);
         auto cursor = m_textEdit->textCursor();
-        cursor.setPosition(std::min(oldCursor, static_cast<int>(newText.size())));
+        cursor.setPosition(std::min(oldCursor, static_cast<int>(newRaw.size())));
         m_textEdit->setTextCursor(cursor);
+    }
+
+    // Clean text view displays visible dialogue (converts \N to real line breaks for natural editing)
+    QString newClean = QString::fromStdString(ev->visibleText());
+    newClean.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
+    if (m_cleanTextEdit->toPlainText() != newClean) {
+        const int oldCursor = m_cleanTextEdit->textCursor().position();
+        m_cleanTextEdit->setPlainText(newClean);
+        auto cursor = m_cleanTextEdit->textCursor();
+        cursor.setPosition(std::min(oldCursor, static_cast<int>(newClean.size())));
+        m_cleanTextEdit->setTextCursor(cursor);
     }
 
     updateStatusIndicators(*ev);
     m_syncing = false;
+}
+
+void RawAssEditorPanel::commitCleanTextChange() {
+    if (m_syncing || !m_model || !m_undoStack) {
+        return;
+    }
+    const auto* current = m_model->eventAt(m_activeRow);
+    if (!current) {
+        return;
+    }
+
+    QString clean = m_cleanTextEdit->toPlainText();
+    clean.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
+    clean.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+    clean.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
+
+    // Preserve the leading override block (e.g. {\an8\pos(960,100)\fs64}) cleanly
+    std::string leadingBlock;
+    const auto rt = current->richText();
+    if (!rt.segments().empty() && rt.segments().front().isOverrideBlock) {
+        leadingBlock = rt.segments().front().serialize();
+    }
+
+    core::AssEvent updated = *current;
+    updated.text = leadingBlock + clean.toStdString();
+    if (updated.text == current->text) {
+        return;
+    }
+
+    updateStatusIndicators(updated);
+    m_undoStack->push(new EditEventCommand(
+        m_model,
+        m_activeRow,
+        *current,
+        updated,
+        QStringLiteral("Edit Subtitle Text"),
+        EditMergeGroup::RawText
+    ));
 }
 
 void RawAssEditorPanel::commitTextChange() {
@@ -277,12 +378,12 @@ void RawAssEditorPanel::commitMetadataChange() {
     updated.layer = m_layerSpin->value();
     bool startInvalid = false;
     bool endInvalid = false;
-    if (const auto s = core::AssTime::parse(m_startEdit->text().toStdString())) {
+    if (const auto s = core::AssTime::parseFlexible(m_startEdit->text().toStdString())) {
         updated.start = *s;
     } else {
         startInvalid = true;
     }
-    if (const auto e = core::AssTime::parse(m_endEdit->text().toStdString())) {
+    if (const auto e = core::AssTime::parseFlexible(m_endEdit->text().toStdString())) {
         updated.end = *e;
     } else {
         endInvalid = true;
