@@ -3,6 +3,7 @@
 #include "core/AssTime.hpp"
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,10 @@ struct KaraokeSyllable {
 // Concatenating all returned syllables reproduces `plainText` verbatim (preserving spaces & punctuation).
 [[nodiscard]] std::vector<std::string> autoSyllabify(std::string_view plainText);
 
+// Custom '|' delimited syllable split parser & formatter (e.g. "Fu|ke|ba |a|o").
+[[nodiscard]] std::vector<std::string> parsePipeSyllables(std::string_view delimitedText);
+[[nodiscard]] std::string formatPipeSyllables(const std::vector<std::string>& syllables);
+
 // Parses existing \k/\kf/\K/\ko/\kt syllables from a raw ASS dialogue text string.
 [[nodiscard]] std::vector<KaraokeSyllable> parseKaraokeSyllables(std::string_view rawAssText);
 
@@ -39,8 +44,10 @@ struct KaraokeSyllable {
 
 // Live 1-button "Tap-to-Syllable" session for rhythmic MV/OP/ED timing while playing audio.
 // Usage:
-//   Tap i (0 <= i < syllableCount) stamps the start time of syllable i.
-//   Tap syllableCount (or calling finalize(endTime)) stamps the end time of the final syllable.
+//   - Standard mode (anchorStartToLine = false): Tap 0 stamps start of syllable 0; Tap i stamps syllable i.
+//   - Anchor-Start mode (anchorStartToLine = true): Syllable 0 is pre-anchored at `lineStart`, so
+//     the first tap immediately stamps the transition from syllable 0 -> syllable 1.
+//   - Tap syllableCount (or calling finalize(endTime)) stamps the end time of the final syllable.
 class KaraokeTapSession {
 public:
     void start(
@@ -48,15 +55,28 @@ public:
         std::vector<std::string> syllables,
         AssTime lineStart,
         AssTime lineEnd,
-        KaraokeTagType tagType = KaraokeTagType::Kf
+        KaraokeTagType tagType = KaraokeTagType::Kf,
+        bool anchorStartToLine = false
+    );
+
+    // Loads already-timed \k syllables into the session so boundaries can be shifted or dragged visually.
+    void loadTimedSyllables(
+        std::string originalRawAssText,
+        const std::vector<KaraokeSyllable>& timedSyllables,
+        AssTime lineStart,
+        AssTime lineEnd
     );
 
     void reset();
 
     [[nodiscard]] bool isActive() const noexcept { return m_active; }
     [[nodiscard]] bool isComplete() const noexcept;
+    [[nodiscard]] bool isStartAnchored() const noexcept { return m_anchoredStart; }
+    [[nodiscard]] bool hasSingingSyllable() const noexcept;
+    [[nodiscard]] size_t currentSingingSyllableIndex() const noexcept;
     [[nodiscard]] size_t syllableCount() const noexcept { return m_syllables.size(); }
     [[nodiscard]] size_t tapCount() const noexcept { return m_tapTimes.size(); }
+    [[nodiscard]] std::optional<AssTime> lastTapTime() const noexcept;
 
     // Index of the syllable waiting to be tapped next (or syllableCount() when awaiting final end tap)
     [[nodiscard]] size_t nextSyllableIndex() const noexcept { return m_tapTimes.size(); }
@@ -68,11 +88,17 @@ public:
     // Stamps next syllable beat at `playhead`. Returns false if session inactive, complete, or non-monotonic.
     bool tap(AssTime playhead);
 
-    // Undoes the most recent beat tap.
+    // Undoes the most recent beat tap (never removes the pre-anchored start in Anchor-Start mode).
     bool undoTap();
 
     // Finalizes the remaining/last syllable at `endTime`.
     bool finalize(AssTime endTime);
+
+    // Shifts all interior syllable boundaries by `deltaMs` (clamped so every syllable stays >= 10ms).
+    bool shiftBoundariesMs(int64_t deltaMs);
+
+    // Moves a specific tap/divider boundary while preserving monotonic >= 10ms spacing.
+    bool setBoundaryTime(size_t tapIndex, AssTime newTime);
 
     [[nodiscard]] AssTime effectiveStart() const noexcept;
     [[nodiscard]] AssTime effectiveEnd() const noexcept;
@@ -81,6 +107,7 @@ public:
 
 private:
     bool m_active{false};
+    bool m_anchoredStart{false};
     std::string m_originalRawAssText;
     std::vector<std::string> m_syllables;
     std::vector<AssTime> m_tapTimes;

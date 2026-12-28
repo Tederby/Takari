@@ -161,8 +161,9 @@ private slots:
         win.liveTrimEndAtPlayhead();
         QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), 7500);
 
-        // Karaoke Tap Mode on clip 0 ("Fukeba ao arashi" -> 8 syllables)
+        // Karaoke Tap Mode (Tap-Sets-Line-Start mode) on clip 0 ("Fukeba ao arashi" -> 8 syllables)
         win.selectRow(0);
+        win.timeline()->setKaraokeAnchorStartEnabled(false);
         win.setKaraokeTapMode(true);
         win.setPlayheadMs(500);
         win.addMarkerOrTapKaraoke(); // Fu
@@ -372,27 +373,29 @@ private slots:
         win.setSelectionFollowsPlayhead(true);
         canvas->setViewStartSeconds(0.0);
         canvas->setPixelsPerSecond(60.0);
-        // Header width is 116px, ruler height is 30px -> x = 116 + 180 = 296px is t = 3.0s (Clip B)
-        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(116 + 180, 12));
+        const int hdrW = TimelineCanvasWidget::headerWidth();
+        const int rulH = TimelineCanvasWidget::rulerHeight();
+        // x = hdrW + 180 is t = 3.0s (Clip B)
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(hdrW + 180, 12));
         QVERIFY(win.timeline()->isScrubbingPlayhead());
         QVERIFY(!win.timeline()->isDraggingClipsOrMarquee());
         QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
-        // Drag ruler into empty gap at t = 6.0s (x = 116 + 360 = 476) -> clears selection
-        const QPointF gapPos(116.0 + 360.0, 12.0);
+        // Drag ruler into empty gap at t = 6.0s (x = hdrW + 360) -> clears selection
+        const QPointF gapPos(static_cast<qreal>(hdrW + 360), 12.0);
         QMouseEvent scrubMove(
             QEvent::MouseMove, gapPos, canvas->mapToGlobal(gapPos),
             Qt::NoButton, Qt::LeftButton, Qt::NoModifier
         );
         QApplication::sendEvent(canvas, &scrubMove);
         QCOMPARE(win.subtitleGrid()->currentIndex().row(), -1);
-        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(116 + 360, 12));
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(hdrW + 360, 12));
         win.setSelectionFollowsPlayhead(false);
 
         // 4. Clicking a clip with micro-jitter (<6px) must NOT move the clip or push Undo
         win.selectRow(0);
         const int64_t origStart = win.model()->eventAt(0)->start.milliseconds();
         const int undoBefore = win.undoStack()->index();
-        const QPoint clipCenter(116 + 60, 30 + 14); // t=1.0s on S1 Layer 0
+        const QPoint clipCenter(hdrW + 60, rulH + 14); // t=1.0s on S1 Layer 0
         QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, clipCenter);
         const QPointF jitterPos(static_cast<qreal>(clipCenter.x() + 2), static_cast<qreal>(clipCenter.y() + 1));
         QMouseEvent microJitter(
@@ -403,6 +406,74 @@ private slots:
         QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(clipCenter.x() + 2, clipCenter.y() + 1));
         QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), origStart);
         QCOMPARE(win.undoStack()->index(), undoBefore);
+    }
+
+    void testP1KaraokeOverhaulZoomBarAndOverlapSubLanes() {
+        MainWindow win;
+        win.resize(1280, 800);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // Set up 2 lines for Karaoke auto-advance + overlap test
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:01.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:04.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Fukeba ao"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:02.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:05.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Arashi"));
+
+        // 1. Overlapping clips on Layer 0 stack into separate visual sub-lanes
+        win.timeline()->canvas()->repaint();
+        const auto& layout = win.timeline()->canvas()->laneLayout();
+        QCOMPARE(layout.rowVisualLane.size(), size_t{2});
+        QVERIFY(layout.rowVisualLane[0] != layout.rowVisualLane[1]);
+        QVERIFY(layout.rowHasOverlap[0]);
+        QVERIFY(layout.rowHasOverlap[1]);
+
+        // Layer move (Alt+Up) moves row 1 to Layer 1
+        win.selectRow(1);
+        win.changeSelectedLayer(1);
+        QCOMPARE(win.model()->eventAt(1)->layer, 1);
+
+        // 2. Karaoke Mode: Anchor-Start default, Undo Tap syncs model, Custom '|', Auto-Advance, Follow indicator
+        win.selectRow(0);
+        QVERIFY(win.timeline()->isKaraokeAnchorStartEnabled());
+        win.setKaraokeTapMode(true);
+        QVERIFY(!win.timeline()->followPlayheadButton()->isEnabled());
+        QVERIFY(win.timeline()->followPlayheadButton()->text().contains(QStringLiteral("Karaoke")));
+
+        // Tap 1 at 1400ms on line [1000..4000] -> Fu = 40cs immediately!
+        win.setPlayheadMs(1400);
+        win.addMarkerOrTapKaraoke();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\kf40}Fu")));
+
+        // Undo Tap -> reverts Fu timing in model immediately
+        win.undoKaraokeTap();
+        QVERIFY(!QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\kf40}Fu")));
+
+        // Custom '|' split + tap + finalize -> auto-advances to row 1
+        win.applyKaraokeCustomSplit(QStringLiteral("Fu|ke|ba |ao"));
+        win.setPlayheadMs(1300);
+        win.addMarkerOrTapKaraoke(); // Fu = 30cs
+        win.setPlayheadMs(2500);
+        win.finalizeKaraokeTap();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\kf30}Fu")));
+        QCOMPARE(win.subtitleGrid()->currentIndex().row(), 1);
+
+        // Exiting Karaoke Mode restores Follow button
+        win.setKaraokeTapMode(false);
+        QVERIFY(win.timeline()->followPlayheadButton()->isEnabled());
+        QCOMPARE(win.timeline()->followPlayheadButton()->text(), QStringLiteral("Follow"));
+
+        // 3. TimelineZoomScrollBar exists and updates canvas range
+        QVERIFY(win.timeline()->zoomScrollBar() != nullptr);
+        win.timeline()->canvas()->setViewRange(2.0, 10.0);
+        QCOMPARE(win.timeline()->canvas()->viewStartSeconds(), 2.0);
     }
 };
 

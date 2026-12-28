@@ -427,4 +427,8 @@ int64_t ProgramMonitorPanel::positionMs() const noexcept {
     return m_videoWidget ? m_videoWidget->positionMs() : 0;
 }
 
+int64_t ProgramMonitorPanel::precisePositionMs() const {
+    return m_videoWidget ? m_videoWidget->precisePositionMs() : 0;
+}
+
 } // namespace aegicut::ui

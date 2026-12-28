@@ -1,15 +1,17 @@
 #pragma once
 
 #include "core/KaraokeEngine.hpp"
+#include "core/TimelineOps.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/SubtitleTableModel.hpp"
 
 #include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPoint>
 #include <QPushButton>
 #include <QRect>
-#include <QScrollBar>
+#include <QSpinBox>
 #include <QUndoStack>
 #include <QVector>
 #include <QWidget>
@@ -24,13 +26,75 @@ namespace aegicut::ui {
 
 enum class TimelineTool {
     Select,
+    TrackSelectForward,
+    RollingEdit,
     Razor,
-    Hand
+    Hand,
+    Zoom
 };
 
 enum class AudioDisplayMode {
     Waveform,
     Spectrogram
+};
+
+// Premiere Pro-style horizontal Zoom Scroll Bar:
+// - Dragging the center thumb pans horizontally without moving the playhead.
+// - Dragging the left or right circular handle zooms anchored to the opposite edge.
+// - Double-clicking the track resets to Zoom to Fit.
+class TimelineZoomScrollBar : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit TimelineZoomScrollBar(QWidget* parent = nullptr);
+
+    void setViewRange(double totalSec, double viewStartSec, double visibleSec);
+    [[nodiscard]] double totalSeconds() const noexcept { return m_totalSec; }
+    [[nodiscard]] double viewStartSeconds() const noexcept { return m_viewStartSec; }
+    [[nodiscard]] double visibleSeconds() const noexcept { return m_visibleSec; }
+
+signals:
+    void viewRangeRequested(double viewStartSec, double visibleSec);
+    void zoomToFitRequested();
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    enum class DragPart {
+        None,
+        ThumbPan,
+        LeftHandle,
+        RightHandle
+    };
+
+    struct ThumbGeom {
+        int trackLeft{0};
+        int trackWidth{1};
+        int thumbLeft{0};
+        int thumbRight{1};
+        QRect leftCircle;
+        QRect rightCircle;
+        QRect thumbRect;
+    };
+
+    [[nodiscard]] ThumbGeom computeGeometry() const noexcept;
+    [[nodiscard]] DragPart hitTest(const QPoint& pos) const noexcept;
+
+    double m_totalSec{30.0};
+    double m_viewStartSec{0.0};
+    double m_visibleSec{30.0};
+
+    DragPart m_dragPart{DragPart::None};
+    DragPart m_hoverPart{DragPart::None};
+    int m_dragOriginX{0};
+    double m_dragOriginStartSec{0.0};
+    double m_dragOriginVisibleSec{30.0};
 };
 
 class TimelineCanvasWidget : public QWidget {
@@ -74,6 +138,7 @@ public:
     [[nodiscard]] double pixelsPerSecond() const noexcept { return m_pxPerSec; }
 
     void setViewStartSeconds(double sec);
+    void setViewRange(double viewStartSec, double visibleSec);
     [[nodiscard]] double viewStartSeconds() const noexcept { return m_viewStartSec; }
     [[nodiscard]] double visibleTimelineSeconds() const noexcept;
     [[nodiscard]] double totalTimelineSeconds() const;
@@ -85,16 +150,31 @@ public:
         return m_dragMode == DragMode::MoveClips ||
                m_dragMode == DragMode::TrimLeft ||
                m_dragMode == DragMode::TrimRight ||
-               m_dragMode == DragMode::MarqueeSelect;
+               m_dragMode == DragMode::RollingEdit ||
+               m_dragMode == DragMode::MarqueeSelect ||
+               m_dragMode == DragMode::DragKaraokeDivider;
     }
     [[nodiscard]] bool isScrubbingPlayhead() const noexcept { return m_dragMode == DragMode::ScrubPlayhead; }
     void cancelActiveDrag();
+
+    // Track header states (per ASS layer)
+    [[nodiscard]] bool isLayerHidden(int layer) const noexcept { return m_hiddenLayers.contains(layer); }
+    [[nodiscard]] bool isLayerLocked(int layer) const noexcept { return m_lockedLayers.contains(layer); }
+    [[nodiscard]] bool isLayerTargeted(int layer) const noexcept { return !m_untargetedLayers.contains(layer); }
+    [[nodiscard]] const std::set<int>& hiddenLayers() const noexcept { return m_hiddenLayers; }
+    [[nodiscard]] const std::set<int>& lockedLayers() const noexcept { return m_lockedLayers; }
+    [[nodiscard]] const core::OverlapLaneLayout& laneLayout() const noexcept { return m_laneLayout; }
+    [[nodiscard]] static constexpr int headerWidth() noexcept { return kHeaderWidth; }
+    [[nodiscard]] static constexpr int rulerHeight() noexcept { return kRulerHeight; }
 
 signals:
     void playheadScrubbed(int64_t ms);
     void rowSelected(int row);
     void selectionChanged(const QVector<int>& rows, int primaryRow);
     void razorSplitRequested(int row, int64_t ms);
+    void razorSplitAllRequested(int64_t ms);
+    void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
+    void layerVisibilityChanged();
     void viewRangeChanged();
 
 protected:
@@ -104,6 +184,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
+    void leaveEvent(QEvent* event) override;
 
 private:
     enum class DragMode {
@@ -113,7 +194,9 @@ private:
         PanView,
         MoveClips,
         TrimLeft,
-        TrimRight
+        TrimRight,
+        RollingEdit,
+        DragKaraokeDivider
     };
 
     struct ClipHit {
@@ -121,22 +204,32 @@ private:
         DragMode edgeMode{DragMode::None};
     };
 
+    struct RollingHit {
+        int leftRow{-1};
+        int rightRow{-1};
+        int64_t boundaryMs{0};
+    };
+
+    void rebuildLaneLayout() const;
     [[nodiscard]] int timeToX(int64_t ms) const noexcept;
     [[nodiscard]] int64_t xToTime(int x) const noexcept;
-    [[nodiscard]] std::vector<int> distinctLayers() const;
-    [[nodiscard]] int laneIndexForLayer(const std::vector<int>& layers, int layer) const;
     [[nodiscard]] int subtitleViewportHeight() const noexcept;
-    [[nodiscard]] int maxVerticalScrollPx(const std::vector<int>& layers) const noexcept;
+    [[nodiscard]] int maxVerticalScrollPx() const noexcept;
+    [[nodiscard]] int audioLaneTopY() const noexcept;
     [[nodiscard]] ClipHit hitTestClip(const QPoint& pos) const;
+    [[nodiscard]] RollingHit hitTestRollingBoundary(const QPoint& pos) const;
+    [[nodiscard]] int hitTestKaraokeDivider(const QPoint& pos) const;
+    [[nodiscard]] bool handleTrackHeaderClick(const QPoint& pos);
     [[nodiscard]] int64_t applySnap(int64_t rawMs, const std::set<int>& ignoreRows, int64_t* snappedTargetOut = nullptr) const;
+    void selectTrackForwardFrom(int anchorRow, bool singleLayerOnly, bool backward);
     void updateMarqueeSelection(const QRect& marqueeRect, bool additive);
     void emitSelectionSnapshot();
     void drawAudioTrack(QPainter& p, const QRect& rect) const;
 
-    static constexpr int kHeaderWidth = 116;
-    static constexpr int kRulerHeight = 30;
-    static constexpr int kVideoLaneHeight = 26;
-    static constexpr int kAudioLaneHeight = 56;
+    static constexpr int kHeaderWidth = 148;
+    static constexpr int kRulerHeight = 28;
+    static constexpr int kVideoLaneHeight = 24;
+    static constexpr int kAudioLaneHeight = 58;
     static constexpr int kEdgeGrabPx = 7;
 
     SubtitleTableModel* m_model{nullptr};
@@ -153,6 +246,13 @@ private:
     bool m_snapEnabled{true};
     AudioDisplayMode m_audioMode{AudioDisplayMode::Waveform};
 
+    mutable core::OverlapLaneLayout m_laneLayout;
+    mutable bool m_laneLayoutDirty{true};
+
+    std::set<int> m_hiddenLayers;
+    std::set<int> m_lockedLayers;
+    std::set<int> m_untargetedLayers;
+
     std::shared_ptr<media::AudioAnalysisData> m_audioData;
     std::vector<int64_t> m_markersMs;
     std::vector<int64_t> m_karaokeTapMs;
@@ -160,15 +260,22 @@ private:
     int64_t m_loopInMs{-1};
     int64_t m_loopOutMs{-1};
 
-    // Active drag / marquee / pan state
+    // Active drag / marquee / pan / divider state
     DragMode m_dragMode{DragMode::None};
     int m_dragRow{-1};
+    int m_rollLeftRow{-1};
+    int m_rollRightRow{-1};
+    int64_t m_rollPreviewMs{0};
+    int m_dragKaraokeIdx{-1};
+    int64_t m_dragKaraokePreviewMs{0};
     QPoint m_dragStartPos;
     bool m_dragThresholdCrossed{false};
+    bool m_dragDuplicateOnRelease{false};
     int64_t m_dragAnchorMs{0};
     core::AssEvent m_dragOriginalEvent;
     std::map<int, core::AssEvent> m_dragGroupOriginals;
     int64_t m_dragGroupDeltaMs{0};
+    int m_dragLayerDelta{0};
     int64_t m_previewStartMs{0};
     int64_t m_previewEndMs{0};
     int64_t m_activeSnapGuideMs{-1};
@@ -180,6 +287,8 @@ private:
     double m_panOriginStartSec{0.0};
     int m_panOriginVertScroll{0};
     int m_hoverX{-1};
+    int m_hoverRow{-1};
+    int m_hoverKaraokeIdx{-1};
 };
 
 class TimelinePanel : public QWidget {
@@ -195,6 +304,7 @@ public:
     void ensureTimeVisible(int64_t ms);
 
     void setTool(TimelineTool tool);
+    [[nodiscard]] TimelineTool tool() const noexcept;
     void setSnappingEnabled(bool enabled);
     void toggleSnapping();
     void setSelectionFollowsPlayhead(bool enabled);
@@ -211,6 +321,12 @@ public:
     [[nodiscard]] bool isKaraokeTapMode() const noexcept { return m_karaokeTapMode; }
     void updateKaraokeHud(const core::KaraokeTapSession& session);
     [[nodiscard]] core::KaraokeTagType selectedKaraokeTagType() const;
+    [[nodiscard]] bool isKaraokeAnchorStartEnabled() const noexcept;
+    void setKaraokeAnchorStartEnabled(bool enabled);
+    [[nodiscard]] int karaokeLatencyOffsetMs() const noexcept;
+    void setKaraokeLatencyOffsetMs(int offsetMs);
+    [[nodiscard]] QLineEdit* karaokeSplitEdit() const noexcept { return m_karaokeSplitEdit; }
+    [[nodiscard]] QPushButton* followPlayheadButton() const noexcept { return m_followPlayheadBtn; }
 
     void zoomIn();
     void zoomOut();
@@ -221,12 +337,14 @@ public:
     [[nodiscard]] bool isScrubbingPlayhead() const noexcept;
 
     [[nodiscard]] TimelineCanvasWidget* canvas() const noexcept { return m_canvas; }
+    [[nodiscard]] TimelineZoomScrollBar* zoomScrollBar() const noexcept { return m_zoomScrollBar; }
 
 signals:
     void playheadScrubbed(int64_t ms);
     void rowSelected(int row);
     void selectionChanged(const QVector<int>& rows, int primaryRow);
     void razorSplitRequested(int row, int64_t ms);
+    void razorSplitAllRequested(int64_t ms);
     void liveSplitAtPlayheadRequested();
     void liveTrimStartRequested();
     void liveTrimEndRequested();
@@ -237,27 +355,44 @@ signals:
     void karaokeAutoSyllabifyRequested();
     void karaokeUndoTapRequested();
     void karaokeFinalizeRequested();
+    void karaokeAnchorStartToggled(bool enabled);
+    void karaokeShiftTimingRequested(int deltaMs);
+    void karaokeCustomSplitApplied(const QString& delimitedText);
+    void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
+    void layerVisibilityChanged();
 
 private:
     void syncScrollBar();
+    void updateFollowButtonForKaraokeMode();
 
     TimelineCanvasWidget* m_canvas{nullptr};
-    QScrollBar* m_hScrollBar{nullptr};
+    TimelineZoomScrollBar* m_zoomScrollBar{nullptr};
 
+    // Vertical Premiere Tools Palette
     QPushButton* m_selectBtn{nullptr};
+    QPushButton* m_trackSelectBtn{nullptr};
+    QPushButton* m_rollingBtn{nullptr};
     QPushButton* m_razorBtn{nullptr};
     QPushButton* m_handBtn{nullptr};
+    QPushButton* m_zoomToolBtn{nullptr};
+
+    // Top Header Controls
     QPushButton* m_snapBtn{nullptr};
     QPushButton* m_followPlayheadBtn{nullptr};
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_karaokeModeBtn{nullptr};
 
+    // Overhauled Karaoke Mode Panel
     QWidget* m_karaokeBar{nullptr};
     QComboBox* m_karaokeTagCombo{nullptr};
+    QPushButton* m_karaokeAnchorBtn{nullptr};
+    QSpinBox* m_karaokeOffsetSpin{nullptr};
+    QLineEdit* m_karaokeSplitEdit{nullptr};
     QLabel* m_karaokeHudLabel{nullptr};
 
     std::vector<int64_t> m_markersMs;
     bool m_karaokeTapMode{false};
+    bool m_savedFollowBeforeKaraoke{false};
 };
 
 } // namespace aegicut::ui

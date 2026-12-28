@@ -4,6 +4,7 @@
 #include "media/AudioWaveformExtractor.hpp"
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QOpenGLWidget>
 #include <QString>
 #include <QTemporaryFile>
@@ -34,6 +35,7 @@ public:
     [[nodiscard]] bool isMediaLoaded() const noexcept { return m_mediaLoaded; }
     [[nodiscard]] bool isPaused() const noexcept { return m_paused; }
     [[nodiscard]] int64_t positionMs() const noexcept { return m_positionMs; }
+    [[nodiscard]] int64_t precisePositionMs() const;
     [[nodiscard]] int64_t durationMs() const noexcept { return m_durationMs; }
     [[nodiscard]] double fps() const noexcept { return m_fps; }
     [[nodiscard]] double playbackSpeed() const noexcept { return m_speed; }
@@ -102,6 +104,7 @@ private:
     bool m_paused{true};
     bool m_subTrackAdded{false};
     int64_t m_positionMs{0};
+    QElapsedTimer m_positionClock;
     int64_t m_durationMs{0};
     double m_fps{23.976};
     double m_speed{1.0};

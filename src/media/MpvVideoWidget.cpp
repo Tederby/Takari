@@ -57,6 +57,22 @@ size_t MpvVideoWidget::currentFrameIndex() const noexcept {
     return static_cast<size_t>(std::max<int64_t>(0, static_cast<int64_t>(std::llround(f))));
 }
 
+int64_t MpvVideoWidget::precisePositionMs() const {
+    if (m_mpv && m_mediaLoaded && !m_offscreenMode) {
+        double liveSec = 0.0;
+        if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &liveSec) >= 0 &&
+            std::isfinite(liveSec) && liveSec >= 0.0) {
+            return static_cast<int64_t>(std::llround(liveSec * 1000.0));
+        }
+    }
+    if (!m_paused && m_positionClock.isValid()) {
+        const int64_t extrapolated =
+            m_positionMs + static_cast<int64_t>(std::llround(static_cast<double>(m_positionClock.elapsed()) * m_speed));
+        return std::max<int64_t>(0, extrapolated);
+    }
+    return m_positionMs;
+}
+
 void MpvVideoWidget::initMpvHandle() {
     if (m_mpv) {
         return;
@@ -376,6 +392,7 @@ void MpvVideoWidget::handleMpvEvents() {
             if (ev->reply_userdata == 1 && prop->format == MPV_FORMAT_DOUBLE) {
                 const double sec = *static_cast<const double*>(prop->data);
                 const int64_t ms = std::max<int64_t>(0, static_cast<int64_t>(std::llround(sec * 1000.0)));
+                m_positionClock.restart();
                 if (ms != m_positionMs) {
                     m_positionMs = ms;
                     emit positionChanged(m_positionMs);
@@ -583,6 +600,7 @@ void MpvVideoWidget::applyPendingSubtitle() {
 
 void MpvVideoWidget::setPaused(bool paused) {
     m_paused = paused;
+    m_positionClock.restart();
     if (m_mpv) {
         int flag = paused ? 1 : 0;
         mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
@@ -597,6 +615,7 @@ void MpvVideoWidget::togglePlayPause() {
 void MpvVideoWidget::seekMs(int64_t ms) {
     const int64_t clamped = std::max<int64_t>(0, ms);
     m_positionMs = clamped;
+    m_positionClock.restart();
     if (m_mpv && m_mediaLoaded) {
         const QByteArray secStr = QByteArray::number(static_cast<double>(clamped) / 1000.0, 'f', 3);
         const char* cmd[] = {"seek", secStr.constData(), "absolute", "exact", nullptr};

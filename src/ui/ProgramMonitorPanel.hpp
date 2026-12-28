@@ -55,6 +55,7 @@ public:
     [[nodiscard]] bool isMediaLoaded() const noexcept;
     [[nodiscard]] bool isPaused() const noexcept;
     [[nodiscard]] int64_t positionMs() const noexcept;
+    [[nodiscard]] int64_t precisePositionMs() const;
 
 signals:
     void positionChanged(int64_t positionMs);

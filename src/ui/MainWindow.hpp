@@ -68,17 +68,22 @@ public:
     void deleteSelectedLine();
     void toggleSelectedComment();
     void nudgeSelectedLines(int frameDelta);
+    void changeSelectedLayer(int deltaLayer);
 
     // Signature Premiere Pro Live-Cut, Marker & Karaoke Tap-to-Syllable actions
     void liveSplitAtPlayhead();
     void liveSplitAllTracksAtPlayhead();
+    void liveSplitAllTracksAtTime(int64_t ms);
     void liveTrimStartAtPlayhead();
     void liveTrimEndAtPlayhead();
     void addMarkerOrTapKaraoke();
     void jumpToAdjacentMarker(int direction);
     void splitSelectedAtMarkers();
     void setKaraokeTapMode(bool enabled);
-    void startKaraokeAutoSyllabify();
+    void startKaraokeAutoSyllabify(bool forceAutoSplit = true);
+    void applyKaraokeCustomSplit(const QString& delimitedText);
+    void shiftKaraokeTiming(int deltaMs);
+    void handleKaraokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void undoKaraokeTap();
     void finalizeKaraokeTap();
     void jumpToAdjacentKeyframe(int direction);
@@ -115,6 +120,9 @@ private:
     void scheduleLiveAssSync();
     void syncLiveAssToPlayer();
     void handleRazorSplit(int row, int64_t ms);
+    void loadKaraokeRow(int row, bool forceAutoSplit);
+    void syncKaraokeSessionToModel(const QString& undoDescription, bool updateEndTime);
+    void advanceKaraokeToNextLine();
     void applyShuttleKey(int direction, bool slow = false); // -1 = J, 0 = K, +1 = L
     [[nodiscard]] bool isTextInputFocused() const;
     [[nodiscard]] int resolveTargetRowForPlayhead(bool requireSpanningForSplit = false) const;

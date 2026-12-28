@@ -234,3 +234,104 @@ TEST(TimelineOpsTest, SplitAllTracksAndNudgeClip) {
     EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
     EXPECT_EQ(doc.eventAt(0).end, AssTime(2000));
 }
+
+TEST(KaraokeEngineTest, AnchorStartPipeSplitBoundaryShiftAndDividerDrag) {
+    // 1. Custom '|' split round-trip
+    const auto custom = parsePipeSyllables("Fu|ke|ba |a|o");
+    const std::vector<std::string> expected = {"Fu", "ke", "ba ", "a", "o"};
+    EXPECT_EQ(custom, expected);
+    EXPECT_EQ(formatPipeSyllables(custom), "Fu|ke|ba |a|o");
+
+    // 2. Anchor-Start mode: syllable 0 ("Fu") is pre-anchored at lineStart (1000ms),
+    //    so tap 1 immediately marks transition Fu -> ke
+    KaraokeTapSession session;
+    session.start("{\\an2}Fukeba ao", custom, AssTime(1000), AssTime(3000), KaraokeTagType::Kf, true);
+    EXPECT_TRUE(session.isActive());
+    EXPECT_TRUE(session.isStartAnchored());
+    EXPECT_EQ(session.tapCount(), 1u);
+    EXPECT_EQ(session.nextSyllableIndex(), 1u);
+    EXPECT_EQ(session.currentSingingSyllableIndex(), 0u);
+    // Cannot undo past the anchored start
+    EXPECT_FALSE(session.undoTap());
+
+    // First tap marks "ke" at 1300ms -> Fu = 30cs
+    EXPECT_TRUE(session.tap(AssTime(1300)));
+    EXPECT_EQ(session.nextSyllableIndex(), 2u);
+    EXPECT_EQ(session.currentSingingSyllableIndex(), 1u);
+
+    // Undo tap -> returns to anchored start
+    EXPECT_TRUE(session.undoTap());
+    EXPECT_EQ(session.tapCount(), 1u);
+    EXPECT_TRUE(session.tap(AssTime(1250))); // Fu = 25cs
+    EXPECT_TRUE(session.tap(AssTime(1500))); // ke = 25cs
+    EXPECT_TRUE(session.tap(AssTime(1800))); // ba  = 30cs
+    EXPECT_TRUE(session.tap(AssTime(2000))); // a = 20cs
+    EXPECT_TRUE(session.finalize(AssTime(2400))); // o = 40cs
+
+    EXPECT_EQ(session.buildAssText(), "{\\an2\\kf25}Fu{\\kf25}ke{\\kf30}ba {\\kf20}a{\\kf40}o");
+
+    // 3. Shift interior boundaries by -20ms -> Fu shrinks by 2cs, last syllable grows by 2cs
+    EXPECT_TRUE(session.shiftBoundariesMs(-20));
+    EXPECT_EQ(session.buildAssText(), "{\\an2\\kf23}Fu{\\kf25}ke{\\kf30}ba {\\kf20}a{\\kf42}o");
+
+    // 4. Draggable syllable divider moves boundary 1 (between Fu and ke) to 1350ms
+    EXPECT_TRUE(session.setBoundaryTime(1, AssTime(1350)));
+    const auto syls = session.buildSyllables();
+    ASSERT_EQ(syls.size(), 5u);
+    EXPECT_EQ(syls[0].durationCs, 35);
+    EXPECT_EQ(syls[1].durationCs, 13);
+
+    // 5. Load already-timed syllables back into session
+    KaraokeTapSession loaded;
+    loaded.loadTimedSyllables(session.buildAssText(), parseKaraokeSyllables(session.buildAssText()), AssTime(1000), AssTime(2400));
+    EXPECT_TRUE(loaded.isActive());
+    EXPECT_EQ(loaded.syllableCount(), 5u);
+    EXPECT_EQ(loaded.tapTimes().size(), 6u);
+}
+
+TEST(TimelineOpsTest, OverlapSubLanesLayerChangeAndRollingEdit) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.layer = 0;
+    ev0.start = AssTime(1000);
+    ev0.end = AssTime(4000);
+    ev0.text = "Main Vocal";
+    doc.setEvent(0, ev0);
+
+    // Overlapping clip on the SAME layer (0)
+    AssEvent ev1 = ev0;
+    ev1.layer = 0;
+    ev1.start = AssTime(2000);
+    ev1.end = AssTime(5000);
+    ev1.text = "Backing Vocal";
+    doc.insertEvent(1, ev1);
+
+    // Contiguous non-overlapping clip on layer 0 starting at 4000ms (fits back in sub-lane 0!)
+    AssEvent ev2 = ev0;
+    ev2.layer = 0;
+    ev2.start = AssTime(4000);
+    ev2.end = AssTime(6000);
+    ev2.text = "Next Line";
+    doc.insertEvent(2, ev2);
+
+    const auto layout = computeOverlapSubLanes(doc);
+    ASSERT_EQ(layout.rowVisualLane.size(), 3u);
+    EXPECT_EQ(layout.rowVisualLane[0], 0); // Layer 0 sub-lane 0
+    EXPECT_EQ(layout.rowVisualLane[1], 1); // Layer 0 sub-lane 1 (overlap)
+    EXPECT_EQ(layout.rowVisualLane[2], 0); // Layer 0 sub-lane 0 (reuses lane after ev0 ends)
+    EXPECT_TRUE(layout.rowHasOverlap[0]);
+    EXPECT_TRUE(layout.rowHasOverlap[1]);
+    EXPECT_TRUE(layout.rowHasOverlap[2]); // overlaps ev1 [2000..5000]
+
+    // Layer change (Alt+Up / Alt+Down)
+    EXPECT_TRUE(changeEventLayer(doc, 1, 1).changed);
+    EXPECT_EQ(doc.eventAt(1).layer, 1);
+    EXPECT_FALSE(changeEventLayer(doc, 0, -1).changed); // clamped >= 0
+    EXPECT_EQ(doc.eventAt(0).layer, 0);
+
+    // Rolling Edit (N) between ev0 [1000..4000] and ev2 [4000..6000] -> move boundary to 3500ms
+    const auto roll = rollingEditBoundary(doc, 0, 2, AssTime(3500));
+    ASSERT_TRUE(roll.changed);
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(3500));
+    EXPECT_EQ(doc.eventAt(2).start, AssTime(3500));
+}

@@ -242,6 +242,38 @@ std::vector<std::string> autoSyllabify(std::string_view plainText) {
     return result;
 }
 
+std::vector<std::string> parsePipeSyllables(std::string_view delimitedText) {
+    std::vector<std::string> result;
+    if (delimitedText.empty()) {
+        return result;
+    }
+    size_t start = 0;
+    while (start <= delimitedText.size()) {
+        const size_t sep = delimitedText.find('|', start);
+        const size_t end = (sep == std::string_view::npos) ? delimitedText.size() : sep;
+        const std::string_view part = delimitedText.substr(start, end - start);
+        if (!part.empty()) {
+            result.emplace_back(part);
+        }
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        start = sep + 1;
+    }
+    return result;
+}
+
+std::string formatPipeSyllables(const std::vector<std::string>& syllables) {
+    std::string out;
+    for (size_t i = 0; i < syllables.size(); ++i) {
+        if (i > 0) {
+            out.push_back('|');
+        }
+        out += syllables[i];
+    }
+    return out;
+}
+
 std::vector<KaraokeSyllable> parseKaraokeSyllables(std::string_view rawAssText) {
     const auto rt = AssRichText::parse(rawAssText);
     std::vector<KaraokeSyllable> syllables;
@@ -326,7 +358,8 @@ void KaraokeTapSession::start(
     std::vector<std::string> syllables,
     AssTime lineStart,
     AssTime lineEnd,
-    KaraokeTagType tagType
+    KaraokeTagType tagType,
+    bool anchorStartToLine
 ) {
     m_originalRawAssText = std::move(originalRawAssText);
     m_syllables = std::move(syllables);
@@ -335,10 +368,46 @@ void KaraokeTapSession::start(
     m_lineEnd = lineEnd;
     m_tagType = tagType;
     m_active = !m_syllables.empty();
+    m_anchoredStart = m_active && anchorStartToLine;
+    if (m_anchoredStart) {
+        m_tapTimes.push_back(m_lineStart);
+    }
+}
+
+void KaraokeTapSession::loadTimedSyllables(
+    std::string originalRawAssText,
+    const std::vector<KaraokeSyllable>& timedSyllables,
+    AssTime lineStart,
+    AssTime lineEnd
+) {
+    m_originalRawAssText = std::move(originalRawAssText);
+    m_syllables.clear();
+    m_tapTimes.clear();
+    m_lineStart = lineStart;
+    m_lineEnd = lineEnd;
+    m_anchoredStart = true;
+
+    if (timedSyllables.empty()) {
+        m_active = false;
+        return;
+    }
+    m_tagType = timedSyllables.front().tagType;
+    m_syllables.reserve(timedSyllables.size());
+    m_tapTimes.reserve(timedSyllables.size() + 1);
+
+    int64_t cursorMs = lineStart.milliseconds();
+    m_tapTimes.push_back(AssTime(cursorMs));
+    for (const auto& s : timedSyllables) {
+        m_syllables.push_back(s.text);
+        cursorMs += static_cast<int64_t>(std::max(1, s.durationCs)) * 10;
+        m_tapTimes.push_back(AssTime(cursorMs));
+    }
+    m_active = true;
 }
 
 void KaraokeTapSession::reset() {
     m_active = false;
+    m_anchoredStart = false;
     m_originalRawAssText.clear();
     m_syllables.clear();
     m_tapTimes.clear();
@@ -348,6 +417,24 @@ void KaraokeTapSession::reset() {
 
 bool KaraokeTapSession::isComplete() const noexcept {
     return m_active && !m_syllables.empty() && m_tapTimes.size() > m_syllables.size();
+}
+
+bool KaraokeTapSession::hasSingingSyllable() const noexcept {
+    return m_active && !m_syllables.empty() && !m_tapTimes.empty() && !isComplete();
+}
+
+size_t KaraokeTapSession::currentSingingSyllableIndex() const noexcept {
+    if (m_syllables.empty() || m_tapTimes.empty()) {
+        return 0;
+    }
+    return std::min(m_tapTimes.size() - 1, m_syllables.size() - 1);
+}
+
+std::optional<AssTime> KaraokeTapSession::lastTapTime() const noexcept {
+    if (m_tapTimes.empty()) {
+        return std::nullopt;
+    }
+    return m_tapTimes.back();
 }
 
 bool KaraokeTapSession::tap(AssTime playhead) {
@@ -363,10 +450,69 @@ bool KaraokeTapSession::tap(AssTime playhead) {
 }
 
 bool KaraokeTapSession::undoTap() {
-    if (!m_active || m_tapTimes.empty()) {
+    const size_t minTaps = m_anchoredStart ? 1u : 0u;
+    if (!m_active || m_tapTimes.size() <= minTaps) {
         return false;
     }
     m_tapTimes.pop_back();
+    return true;
+}
+
+bool KaraokeTapSession::shiftBoundariesMs(int64_t deltaMs) {
+    if (!m_active || deltaMs == 0 || m_tapTimes.size() < 2) {
+        return false;
+    }
+
+    const int64_t startMs = m_tapTimes.front().milliseconds();
+    const int64_t endLimitMs = effectiveEnd().milliseconds();
+    const size_t lastInterior = std::min(m_tapTimes.size() - 1, m_syllables.size() - 1);
+    if (lastInterior < 1) {
+        return false;
+    }
+
+    bool changed = false;
+    if (deltaMs < 0) {
+        for (size_t i = 1; i <= lastInterior; ++i) {
+            const int64_t minAllowed = m_tapTimes[i - 1].milliseconds() + 10;
+            const int64_t candidate = std::max(minAllowed, m_tapTimes[i].milliseconds() + deltaMs);
+            if (candidate != m_tapTimes[i].milliseconds()) {
+                m_tapTimes[i] = AssTime(candidate);
+                changed = true;
+            }
+        }
+    } else {
+        for (size_t i = lastInterior; i >= 1; --i) {
+            const int64_t nextBound = (i + 1 < m_tapTimes.size())
+                                          ? m_tapTimes[i + 1].milliseconds()
+                                          : std::max(endLimitMs, m_tapTimes[i].milliseconds() + deltaMs + 10);
+            const int64_t maxAllowed = std::max(startMs + static_cast<int64_t>(i) * 10, nextBound - 10);
+            const int64_t candidate = std::min(maxAllowed, m_tapTimes[i].milliseconds() + deltaMs);
+            if (candidate != m_tapTimes[i].milliseconds()) {
+                m_tapTimes[i] = AssTime(candidate);
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+bool KaraokeTapSession::setBoundaryTime(size_t tapIndex, AssTime newTime) {
+    if (!m_active || tapIndex >= m_tapTimes.size()) {
+        return false;
+    }
+    int64_t minMs = 0;
+    if (tapIndex > 0) {
+        minMs = m_tapTimes[tapIndex - 1].milliseconds() + 10;
+    }
+    int64_t maxMs = std::max(minMs, newTime.milliseconds());
+    if (tapIndex + 1 < m_tapTimes.size()) {
+        maxMs = std::max(minMs, m_tapTimes[tapIndex + 1].milliseconds() - 10);
+    }
+    const int64_t clamped = std::clamp(newTime.milliseconds(), minMs, maxMs);
+    if (clamped == m_tapTimes[tapIndex].milliseconds()) {
+        return false;
+    }
+    m_tapTimes[tapIndex] = AssTime(clamped);
     return true;
 }
 

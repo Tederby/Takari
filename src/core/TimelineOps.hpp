@@ -67,4 +67,37 @@ struct TimelineOpResult {
     int64_t deltaMs
 );
 
+// Premiere Pro Alt+Up/Down & Vertical Lane Drag:
+// Changes event[row].layer by `deltaLayer`, clamping at >= 0.
+[[nodiscard]] TimelineOpResult changeEventLayer(
+    AssDocument& doc,
+    size_t row,
+    int deltaLayer
+);
+
+// Premiere Pro Rolling Edit (N) / Aegisub Ctrl+Drag shared boundary:
+// Moves leftRow.end and rightRow.start together to `newBoundary` while keeping both >= 10ms.
+[[nodiscard]] TimelineOpResult rollingEditBoundary(
+    AssDocument& doc,
+    size_t leftRow,
+    size_t rightRow,
+    AssTime newBoundary
+);
+
+// Greedy interval-partitioning sub-lane layout for overlapping clips on the same ASS Layer.
+struct OverlapLaneLayout {
+    struct VisualLane {
+        int assLayer{0};
+        int subLane{0};
+        int totalSubLanes{1};
+    };
+
+    std::vector<int> layers;             // Sorted distinct ASS layers (always includes at least 0 and 1)
+    std::vector<VisualLane> visualLanes; // Flattened top-to-bottom lanes (S1a, S1b, S2, ...)
+    std::vector<int> rowVisualLane;      // Per-event index into `visualLanes`
+    std::vector<bool> rowHasOverlap;     // Per-event flag: overlaps another clip on the same layer
+};
+
+[[nodiscard]] OverlapLaneLayout computeOverlapSubLanes(const AssDocument& doc);
+
 } // namespace aegicut::core

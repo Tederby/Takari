@@ -1,6 +1,8 @@
 #include "core/TimelineOps.hpp"
 
 #include <algorithm>
+#include <map>
+#include <set>
 
 namespace aegicut::core {
 
@@ -241,6 +243,151 @@ TimelineOpResult nudgeEventByMs(
     res.activeRow = row;
     res.affectedRows = {row};
     return res;
+}
+
+TimelineOpResult changeEventLayer(
+    AssDocument& doc,
+    size_t row,
+    int deltaLayer
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount() || deltaLayer == 0) {
+        return res;
+    }
+    const AssEvent orig = doc.eventAt(row);
+    const int nextLayer = std::max(0, orig.layer + deltaLayer);
+    if (nextLayer == orig.layer) {
+        return res;
+    }
+    AssEvent updated = orig;
+    updated.layer = nextLayer;
+    doc.setEvent(row, std::move(updated));
+    res.changed = true;
+    res.activeRow = row;
+    res.affectedRows = {row};
+    return res;
+}
+
+TimelineOpResult rollingEditBoundary(
+    AssDocument& doc,
+    size_t leftRow,
+    size_t rightRow,
+    AssTime newBoundary
+) {
+    TimelineOpResult res;
+    res.activeRow = leftRow;
+    if (leftRow >= doc.eventCount() || rightRow >= doc.eventCount() || leftRow == rightRow) {
+        return res;
+    }
+    const AssEvent leftOrig = doc.eventAt(leftRow);
+    const AssEvent rightOrig = doc.eventAt(rightRow);
+    const int64_t minMs = leftOrig.start.milliseconds() + kMinClipDurationMs;
+    const int64_t maxMs = rightOrig.end.milliseconds() - kMinClipDurationMs;
+    if (maxMs < minMs) {
+        return res;
+    }
+    const int64_t clamped = std::clamp(newBoundary.milliseconds(), minMs, maxMs);
+    if (clamped == leftOrig.end.milliseconds() && clamped == rightOrig.start.milliseconds()) {
+        return res;
+    }
+
+    AssEvent leftUpdated = leftOrig;
+    leftUpdated.end = AssTime(clamped);
+    AssEvent rightUpdated = rightOrig;
+    rightUpdated.start = AssTime(clamped);
+
+    doc.setEvent(leftRow, std::move(leftUpdated));
+    doc.setEvent(rightRow, std::move(rightUpdated));
+
+    res.changed = true;
+    res.activeRow = leftRow;
+    res.affectedRows = {leftRow, rightRow};
+    return res;
+}
+
+OverlapLaneLayout computeOverlapSubLanes(const AssDocument& doc) {
+    OverlapLaneLayout layout;
+    const size_t n = doc.eventCount();
+    layout.rowVisualLane.assign(n, 0);
+    layout.rowHasOverlap.assign(n, false);
+
+    std::set<int> layerSet;
+    layerSet.insert(0);
+    std::map<int, std::vector<size_t>> rowsByLayer;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& ev = doc.eventAt(i);
+        layerSet.insert(ev.layer);
+        rowsByLayer[ev.layer].push_back(i);
+    }
+    if (layerSet.size() < 2) {
+        layerSet.insert(1);
+    }
+    layout.layers.assign(layerSet.begin(), layerSet.end());
+
+    for (const int layer : layout.layers) {
+        auto it = rowsByLayer.find(layer);
+        if (it == rowsByLayer.end() || it->second.empty()) {
+            layout.visualLanes.push_back(OverlapLaneLayout::VisualLane{layer, 0, 1});
+            continue;
+        }
+
+        auto& indices = it->second;
+        std::sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+            const auto& ea = doc.eventAt(a);
+            const auto& eb = doc.eventAt(b);
+            if (ea.start != eb.start) return ea.start < eb.start;
+            if (ea.end != eb.end) return ea.end < eb.end;
+            return a < b;
+        });
+
+        // Greedy interval partitioning into non-overlapping sub-lanes
+        std::vector<int64_t> subLaneEndMs;
+        std::vector<int> assignedSubLane(indices.size(), 0);
+        int64_t runningMaxEnd = -1;
+        size_t runningMaxRow = 0;
+
+        for (size_t k = 0; k < indices.size(); ++k) {
+            const size_t rowIdx = indices[k];
+            const auto& ev = doc.eventAt(rowIdx);
+            const int64_t sMs = ev.start.milliseconds();
+            const int64_t eMs = std::max(sMs + 1, ev.end.milliseconds());
+
+            if (k > 0 && sMs < runningMaxEnd) {
+                layout.rowHasOverlap[rowIdx] = true;
+                layout.rowHasOverlap[runningMaxRow] = true;
+            }
+            if (eMs > runningMaxEnd) {
+                runningMaxEnd = eMs;
+                runningMaxRow = rowIdx;
+            }
+
+            int chosen = -1;
+            for (size_t sl = 0; sl < subLaneEndMs.size(); ++sl) {
+                if (subLaneEndMs[sl] <= sMs) {
+                    chosen = static_cast<int>(sl);
+                    subLaneEndMs[sl] = eMs;
+                    break;
+                }
+            }
+            if (chosen < 0) {
+                chosen = static_cast<int>(subLaneEndMs.size());
+                subLaneEndMs.push_back(eMs);
+            }
+            assignedSubLane[k] = chosen;
+        }
+
+        const int totalSub = std::max(1, static_cast<int>(subLaneEndMs.size()));
+        const int baseVisualLane = static_cast<int>(layout.visualLanes.size());
+        for (int sl = 0; sl < totalSub; ++sl) {
+            layout.visualLanes.push_back(OverlapLaneLayout::VisualLane{layer, sl, totalSub});
+        }
+        for (size_t k = 0; k < indices.size(); ++k) {
+            layout.rowVisualLane[indices[k]] = baseVisualLane + assignedSubLane[k];
+        }
+    }
+
+    return layout;
 }
 
 } // namespace aegicut::core
