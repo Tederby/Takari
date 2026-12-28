@@ -319,11 +319,24 @@ void TimelineCanvasWidget::rebuildLaneLayout() const {
         m_laneLayout.layers = {0, 1};
         m_laneLayout.visualLanes = {{0, 0, 1}, {1, 0, 1}};
     }
-    // Include explicitly added empty tracks so right-click "Add Subtitle Track" persists visibly
+    // Include explicitly added empty tracks in sorted ASS layer order while keeping rowVisualLane indices aligned
     for (const int extraLayer : m_explicitLayers) {
         if (std::find(m_laneLayout.layers.begin(), m_laneLayout.layers.end(), extraLayer) == m_laneLayout.layers.end()) {
             m_laneLayout.layers.push_back(extraLayer);
-            m_laneLayout.visualLanes.push_back(core::OverlapLaneLayout::VisualLane{extraLayer, 0, 1});
+            auto insertIt = std::find_if(
+                m_laneLayout.visualLanes.begin(),
+                m_laneLayout.visualLanes.end(),
+                [extraLayer](const core::OverlapLaneLayout::VisualLane& vl) {
+                    return vl.assLayer > extraLayer;
+                }
+            );
+            const int insertIdx = static_cast<int>(std::distance(m_laneLayout.visualLanes.begin(), insertIt));
+            m_laneLayout.visualLanes.insert(insertIt, core::OverlapLaneLayout::VisualLane{extraLayer, 0, 1});
+            for (int& rowLane : m_laneLayout.rowVisualLane) {
+                if (rowLane >= insertIdx) {
+                    ++rowLane;
+                }
+            }
         }
     }
     std::sort(m_laneLayout.layers.begin(), m_laneLayout.layers.end());
@@ -1942,6 +1955,7 @@ void TimelineCanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
         const QPoint pos = event->position().toPoint();
         const int mIdx = hitTestMarker(pos);
         if (mIdx >= 0 && static_cast<size_t>(mIdx) < m_markers.size()) {
+            cancelActiveDrag();
             bool ok = false;
             const QString newLabel = QInputDialog::getText(
                 this,
@@ -2883,12 +2897,23 @@ void TimelinePanel::moveMarker(int index, int64_t newMs) {
     if (index < 0 || static_cast<size_t>(index) >= m_markers.size()) {
         return;
     }
-    m_markers[static_cast<size_t>(index)].timeMs = std::max<int64_t>(0, newMs);
-    std::sort(m_markers.begin(), m_markers.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
-        return a.timeMs < b.timeMs;
-    });
+    const bool wasSelected = m_canvas && (m_canvas->selectedMarkerIndex() == index);
+    TimelineMarker moved = m_markers[static_cast<size_t>(index)];
+    moved.timeMs = std::max<int64_t>(0, newMs);
+    m_markers.erase(m_markers.begin() + index);
+    auto insertIt = std::upper_bound(
+        m_markers.begin(),
+        m_markers.end(),
+        moved.timeMs,
+        [](int64_t t, const TimelineMarker& m) { return t < m.timeMs; }
+    );
+    const int newIdx = static_cast<int>(std::distance(m_markers.begin(), insertIt));
+    m_markers.insert(insertIt, std::move(moved));
     if (m_canvas) {
         m_canvas->setMarkers(m_markers);
+        if (wasSelected) {
+            m_canvas->setSelectedMarkerIndex(newIdx);
+        }
     }
 }
 

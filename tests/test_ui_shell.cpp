@@ -128,7 +128,7 @@ private slots:
             "\n"
             "[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
-        script.reserve(10500 * 64);
+        script.reserve(size_t{10500} * 64);
         for (int i = 0; i < 10500; ++i) {
             script += "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Row " + std::to_string(i) + "\n";
         }

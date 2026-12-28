@@ -134,6 +134,10 @@ public:
     void setMarkers(const std::vector<TimelineMarker>& markers);
     [[nodiscard]] const std::vector<TimelineMarker>& markers() const noexcept { return m_markers; }
     [[nodiscard]] int selectedMarkerIndex() const noexcept { return m_selectedMarkerIdx; }
+    void setSelectedMarkerIndex(int idx) noexcept {
+        m_selectedMarkerIdx = (idx >= 0 && static_cast<size_t>(idx) < m_markers.size()) ? idx : -1;
+        update();
+    }
     void clearSelectedMarker() noexcept { m_selectedMarkerIdx = -1; update(); }
     void setKaraokeTapMarkers(const std::vector<int64_t>& tapTimesMs, const std::vector<std::string>& syllables);
 

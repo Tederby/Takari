@@ -32,6 +32,27 @@ bool parseUInt(std::string_view sv, int64_t& out) noexcept {
     return true;
 }
 
+bool parseFractionMs(std::string_view fracStr, int64_t& msOut) noexcept {
+    if (fracStr.empty()) {
+        return false;
+    }
+    for (const char ch : fracStr) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+    }
+    int64_t ms = 0;
+    const size_t digits = fracStr.size() < 3 ? fracStr.size() : 3;
+    for (size_t i = 0; i < digits; ++i) {
+        ms = ms * 10 + (fracStr[i] - '0');
+    }
+    for (size_t i = digits; i < 3; ++i) {
+        ms *= 10;
+    }
+    msOut = ms;
+    return true;
+}
+
 } // namespace
 
 std::optional<AssTime> AssTime::parse(std::string_view text) noexcept {
@@ -52,33 +73,15 @@ std::optional<AssTime> AssTime::parse(std::string_view text) noexcept {
     int64_t hours = 0;
     int64_t minutes = 0;
     int64_t seconds = 0;
-    int64_t frac = 0;
-
     if (!parseUInt(text.substr(0, c1), hours) ||
         !parseUInt(text.substr(c1 + 1, c2 - c1 - 1), minutes) ||
         !parseUInt(text.substr(c2 + 1, dot - c2 - 1), seconds)) {
         return std::nullopt;
     }
 
-    const auto fracStr = text.substr(dot + 1);
-    if (!parseUInt(fracStr, frac)) {
-        return std::nullopt;
-    }
-
     int64_t msFrac = 0;
-    if (fracStr.size() == 1) {
-        msFrac = frac * 100;
-    } else if (fracStr.size() == 2) {
-        msFrac = frac * 10;
-    } else if (fracStr.size() == 3) {
-        msFrac = frac;
-    } else {
-        // Truncate beyond milliseconds
-        int64_t div = 1;
-        for (size_t i = 3; i < fracStr.size(); ++i) {
-            div *= 10;
-        }
-        msFrac = frac / div;
+    if (!parseFractionMs(text.substr(dot + 1), msFrac)) {
+        return std::nullopt;
     }
 
     const int64_t totalMs = ((hours * 60 + minutes) * 60 + seconds) * 1000 + msFrac;
@@ -104,23 +107,8 @@ std::optional<AssTime> AssTime::parseFlexible(std::string_view text) noexcept {
     const std::string_view mainPart = (fracSep == std::string_view::npos) ? text : text.substr(0, fracSep);
     int64_t msFrac = 0;
     if (fracSep != std::string_view::npos) {
-        const std::string_view fracStr = text.substr(fracSep + 1);
-        int64_t frac = 0;
-        if (!parseUInt(fracStr, frac)) {
+        if (!parseFractionMs(text.substr(fracSep + 1), msFrac)) {
             return std::nullopt;
-        }
-        if (fracStr.size() == 1) {
-            msFrac = frac * 100;
-        } else if (fracStr.size() == 2) {
-            msFrac = frac * 10;
-        } else if (fracStr.size() == 3) {
-            msFrac = frac;
-        } else {
-            int64_t div = 1;
-            for (size_t i = 3; i < fracStr.size(); ++i) {
-                div *= 10;
-            }
-            msFrac = frac / div;
         }
     }
 
