@@ -109,4 +109,14 @@ if(AEGICUT_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
     find_package(GTest REQUIRED)
+    include(GoogleTest)
+
+    add_executable(test_ass_core tests/test_ass_core.cpp)
+    target_link_libraries(test_ass_core
+        PRIVATE
+            aegicut_core
+            GTest::gtest_main
+            aegicut_warnings
+    )
+    gtest_discover_tests(test_ass_core)
 endif()
