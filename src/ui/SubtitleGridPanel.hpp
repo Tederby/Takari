@@ -30,6 +30,7 @@ public:
     void setSearchText(const QString& text);
     void setStyleFilter(const QString& styleName);
     void setFilterKind(GridFilterKind kind);
+    void refreshFilter() { invalidateFilter(); }
 
     [[nodiscard]] bool isFilterActive() const noexcept;
     [[nodiscard]] int mapProxyToSourceRow(int proxyRow) const;

@@ -3198,8 +3198,12 @@ void MainWindow::onGridSelectionChanged() {
     if (primary < 0 || !rowSet.contains(primary)) {
         primary = rowSet.empty() ? -1 : *rowSet.begin();
     }
-    m_timeline->setSelectedRows(rowSet, primary);
-    m_effectControls->setSelectedRows(rowsVec, primary);
+    if (m_timeline) {
+        m_timeline->setSelectedRows(rowSet, primary);
+    }
+    if (m_effectControls) {
+        m_effectControls->setSelectedRows(rowsVec, primary);
+    }
 }
 
 void MainWindow::onActiveRowChanged(int row) {

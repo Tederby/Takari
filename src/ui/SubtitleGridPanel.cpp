@@ -228,7 +228,7 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
         connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() { updateCountLabel(); });
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
             if (m_proxy->isFilterActive()) {
-                m_proxy->invalidateFilter();
+                m_proxy->refreshFilter();
             }
             updateCountLabel();
         });
@@ -350,6 +350,9 @@ void SubtitleGridPanel::refreshStyleOptions() {
         }
     }
     m_styleFilter->setCurrentIndex(restoreIdx);
+    if (!prev.isEmpty() && restoreIdx == 0 && m_proxy) {
+        m_proxy->setStyleFilter(QString());
+    }
 }
 
 void SubtitleGridPanel::updateCountLabel() {
