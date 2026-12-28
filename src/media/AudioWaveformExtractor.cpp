@@ -268,7 +268,11 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
         }
     }
 
-    const int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoIdx >= 0 && fmtCtx->streams[videoIdx] &&
+        (fmtCtx->streams[videoIdx]->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+        videoIdx = -1;
+    }
 
     AVCodecContext* audioDecCtx = nullptr;
     SwrContext* swrCtx = nullptr;
