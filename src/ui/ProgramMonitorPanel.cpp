@@ -3,6 +3,7 @@
 #include "core/AssTime.hpp"
 
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QSignalBlocker>
 #include <QStringList>
@@ -127,10 +128,19 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     placeholderLayout->addWidget(m_subtitleOverlayLabel);
 
     // Page 1: Live libmpv OpenGL video + libass subtitle widget
-    m_videoWidget = new media::MpvVideoWidget(m_viewportStack);
-
+    // Under headless offscreen QPA (Qt 6.4), attaching a QOpenGLWidget child taints
+    // the top-level QWidgetRepaintManager with RHI compositing and segfaults in rhiFlush()
+    // on expose. Keep MpvVideoWidget unparented (still live for state/API) in offscreen mode.
+    const bool isOffscreen = (QGuiApplication::platformName() == QLatin1String("offscreen"));
     m_viewportStack->addWidget(placeholderPage);
-    m_viewportStack->addWidget(m_videoWidget);
+    if (isOffscreen) {
+        m_videoWidget = new media::MpvVideoWidget(nullptr);
+        auto* offscreenVideoPage = new QWidget(m_viewportStack);
+        m_viewportStack->addWidget(offscreenVideoPage);
+    } else {
+        m_videoWidget = new media::MpvVideoWidget(m_viewportStack);
+        m_viewportStack->addWidget(m_videoWidget);
+    }
     m_viewportStack->setCurrentIndex(0);
 
     frameLayout->addWidget(m_viewportStack);
@@ -204,6 +214,13 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     connect(m_videoWidget, &media::MpvVideoWidget::activeAudioTrackChanged, this, &ProgramMonitorPanel::setActiveAudioTrack);
     connect(m_videoWidget, &media::MpvVideoWidget::mediaError, this, &ProgramMonitorPanel::showMediaError);
     connect(m_videoWidget, &media::MpvVideoWidget::mediaErrorCleared, this, &ProgramMonitorPanel::clearMediaError);
+}
+
+ProgramMonitorPanel::~ProgramMonitorPanel() {
+    if (m_videoWidget && !m_videoWidget->parent()) {
+        delete m_videoWidget;
+        m_videoWidget = nullptr;
+    }
 }
 
 void ProgramMonitorPanel::setPreviewSubtitleText(const QString& text) {

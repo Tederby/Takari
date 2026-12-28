@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <set>
 
@@ -1326,7 +1327,9 @@ void MainWindow::deselectAllLines() {
         selModel->clearSelection();
         selModel->setCurrentIndex(QModelIndex(), QItemSelectionModel::NoUpdate);
     }
-    m_timeline->setSelectedRows({}, -1);
+    if (m_timeline) {
+        m_timeline->setSelectedRows({}, -1);
+    }
     m_syncingSelection = false;
     onActiveRowChanged(-1);
 }
@@ -1633,9 +1636,21 @@ void MainWindow::nudgeSelectedLines(int frameDelta) {
 
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
+    int64_t earliestStart = std::numeric_limits<int64_t>::max();
+    for (const int r : rows) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            earliestStart = std::min(earliestStart, after.eventAt(static_cast<size_t>(r)).start.milliseconds());
+        }
+    }
+    const int64_t groupDeltaMs = (earliestStart < std::numeric_limits<int64_t>::max())
+                                     ? std::max(deltaMs, -earliestStart)
+                                     : deltaMs;
+    if (groupDeltaMs == 0) {
+        return;
+    }
     bool anyChanged = false;
     for (const int r : rows) {
-        const auto res = core::nudgeEventByMs(after, static_cast<size_t>(r), deltaMs);
+        const auto res = core::nudgeEventByMs(after, static_cast<size_t>(r), groupDeltaMs);
         anyChanged = anyChanged || res.changed;
     }
     if (!anyChanged) {
@@ -1705,10 +1720,10 @@ void MainWindow::duplicateSelectedLines() {
     }
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
-    const size_t insertBase = static_cast<size_t>(rows.back() + 1);
+    const size_t insertBase = static_cast<size_t>(rows.back()) + 1;
     std::set<int> newSelection;
     for (size_t i = 0; i < rows.size(); ++i) {
-        const core::AssEvent copy = before.eventAt(static_cast<size_t>(rows[i]));
+        const core::AssEvent& copy = before.eventAt(static_cast<size_t>(rows[i]));
         const size_t dst = insertBase + i;
         after.insertEvent(dst, copy);
         newSelection.insert(static_cast<int>(dst));

@@ -533,13 +533,12 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     else if (rawStep <= 5.0) stepSec = 5.0;
     else stepSec = 10.0;
 
-    const double firstTick = std::floor(m_viewStartSec / stepSec) * stepSec;
+    const int64_t firstTickIdx = std::max<int64_t>(0, static_cast<int64_t>(std::floor(m_viewStartSec / stepSec)));
     const double endSec = m_viewStartSec + static_cast<double>(w - kHeaderWidth) / m_pxPerSec;
+    const int64_t endTickIdx = static_cast<int64_t>(std::ceil(endSec / stepSec)) + 1;
     p.setPen(QColor(140, 140, 140));
-    for (double t = firstTick; t <= endSec + stepSec; t += stepSec) {
-        if (t < 0.0) {
-            continue;
-        }
+    for (int64_t tickIdx = firstTickIdx; tickIdx <= endTickIdx; ++tickIdx) {
+        const double t = static_cast<double>(tickIdx) * stepSec;
         const int x = kHeaderWidth + static_cast<int>(std::lround((t - m_viewStartSec) * m_pxPerSec));
         if (x < kHeaderWidth) {
             continue;
@@ -1382,9 +1381,7 @@ void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
     for (size_t i = 0; i < syls.size(); ++i) {
         const QString s = QString::fromStdString(syls[i]).trimmed();
         const QString display = s.isEmpty() ? QStringLiteral("_") : s;
-        if (i < nextIdx) {
-            preview += QStringLiteral("%1 ").arg(display);
-        } else if (i == nextIdx) {
+        if (i == nextIdx) {
             preview += QStringLiteral("[>>> %1 <<<] ").arg(display);
         } else {
             preview += QStringLiteral("%1 ").arg(display);

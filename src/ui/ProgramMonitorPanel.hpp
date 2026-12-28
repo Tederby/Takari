@@ -19,6 +19,7 @@ class ProgramMonitorPanel : public QWidget {
 
 public:
     explicit ProgramMonitorPanel(QWidget* parent = nullptr);
+    ~ProgramMonitorPanel() override;
 
     void setPreviewSubtitleText(const QString& text);
     void setTimecode(const QString& timecode);
