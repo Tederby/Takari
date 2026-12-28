@@ -22,7 +22,23 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets Svg)
 find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(LIBASS REQUIRED IMPORTED_TARGET libass)
-pkg_check_modules(LIBMPV REQUIRED IMPORTED_TARGET mpv)
+
+# MSYS2 UCRT64's luajit ships lua5.1.pc with version 2.1.x, which trips mpv.pc's
+# "Requires.private: lua5.1 >= 5.1.0" check even though libmpv itself is installed.
+# Fall back to direct header + library lookup when pkg-config rejects mpv.pc.
+pkg_check_modules(LIBMPV IMPORTED_TARGET mpv)
+if(LIBMPV_FOUND)
+    add_library(aegicut_libmpv INTERFACE)
+    target_link_libraries(aegicut_libmpv INTERFACE PkgConfig::LIBMPV)
+else()
+    find_path(AEGICUT_MPV_INCLUDE_DIR NAMES mpv/client.h REQUIRED)
+    find_library(AEGICUT_MPV_LIBRARY NAMES mpv libmpv-2 mpv-2 REQUIRED)
+    message(STATUS "Using direct libmpv fallback: ${AEGICUT_MPV_LIBRARY} (${AEGICUT_MPV_INCLUDE_DIR})")
+    add_library(aegicut_libmpv INTERFACE)
+    target_include_directories(aegicut_libmpv INTERFACE ${AEGICUT_MPV_INCLUDE_DIR})
+    target_link_libraries(aegicut_libmpv INTERFACE ${AEGICUT_MPV_LIBRARY})
+endif()
+
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavformat
     libavcodec
@@ -94,7 +110,7 @@ add_library(aegicut_media STATIC
 )
 target_include_directories(aegicut_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_media
-    PUBLIC PkgConfig::LIBASS PkgConfig::LIBMPV PkgConfig::FFMPEG
+    PUBLIC PkgConfig::LIBASS aegicut_libmpv PkgConfig::FFMPEG
     PRIVATE aegicut_warnings
 )
 

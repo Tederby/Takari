@@ -56,8 +56,9 @@ jobs:
           mkdir -p "$DIST_DIR"
           cp build/windows-ucrt64/AegiCut.exe "$DIST_DIR/"
 
-          # Deploy Qt6 plugins and runtime DLLs
-          windeployqt6 --release --no-translations --no-compiler-runtime "$DIST_DIR/AegiCut.exe"
+          # Deploy Qt6 plugins and runtime DLLs (handle MSYS2 binary naming variants)
+          WINDEPLOYQT=$(command -v windeployqt-qt6 || command -v windeployqt6 || command -v windeployqt)
+          "$WINDEPLOYQT" --release --no-translations --no-compiler-runtime "$DIST_DIR/AegiCut.exe"
 
           # Collect recursive MSYS2 UCRT64 DLL dependencies (libass, mpv, ffmpeg, luajit, gcc runtime)
           collect_dlls() {
