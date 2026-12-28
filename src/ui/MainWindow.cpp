@@ -23,13 +23,13 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringList>
-#include <QStyle>
 #include <QTextEdit>
 #include <QToolBar>
 #include <QToolButton>
@@ -87,6 +87,50 @@ QString loadPremiereDarkStyleSheet() {
         return QString::fromUtf8(fallback.readAll());
     }
     return {};
+}
+
+// ---------------- TakariDockTitleBar ----------------
+
+TakariDockTitleBar::TakariDockTitleBar(const QString& title, QWidget* parent)
+    : QWidget(parent), m_title(title) {
+    setFixedHeight(26);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+}
+
+void TakariDockTitleBar::setFocused(bool focused) {
+    if (m_focused == focused) {
+        return;
+    }
+    m_focused = focused;
+    update();
+}
+
+void TakariDockTitleBar::setTitle(const QString& title) {
+    if (m_title == title) {
+        return;
+    }
+    m_title = title;
+    update();
+}
+
+void TakariDockTitleBar::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.fillRect(rect(), m_focused ? QColor(34, 38, 54) : QColor(31, 34, 45));
+
+    // Top 2px Steel Blue focus indicator (zero layout reflow; pure repaint)
+    if (m_focused) {
+        p.fillRect(0, 0, width(), 2, QColor(59, 142, 234));
+    }
+
+    // Bottom hairline
+    p.setPen(QColor(42, 46, 62));
+    p.drawLine(0, height() - 1, width(), height() - 1);
+
+    QFont f = font();
+    f.setWeight(QFont::DemiBold);
+    p.setFont(f);
+    p.setPen(m_focused ? QColor(233, 234, 240) : QColor(155, 162, 184));
+    p.drawText(rect().adjusted(10, 2, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, m_title);
 }
 
 MainWindow::MainWindow(QWidget* parent)
@@ -279,8 +323,10 @@ void MainWindow::setupDockWorkspace() {
     m_effectControls = new EffectControlsPanel(m_model, m_undoStack, this);
     m_effectDock = new QDockWidget(QStringLiteral("Effect Controls"), this);
     m_effectDock->setObjectName(QStringLiteral("EffectControlsDock"));
+    m_effectTitleBar = new TakariDockTitleBar(QStringLiteral("Effect Controls"), m_effectDock);
+    m_effectDock->setTitleBarWidget(m_effectTitleBar);
     m_effectDock->setWidget(m_effectControls);
-    m_effectDock->setMinimumWidth(290);
+    m_effectDock->setMinimumWidth(270);
 
     // Right: Subtitle Grid (virtualized QTableView with multi-select ExtendedSelection + inline editing)
     m_subtitleGrid = new QTableView(this);
@@ -303,18 +349,26 @@ void MainWindow::setupDockWorkspace() {
 
     m_gridDock = new QDockWidget(QStringLiteral("Subtitle Grid"), this);
     m_gridDock->setObjectName(QStringLiteral("SubtitleGridDock"));
+    m_gridTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Grid"), m_gridDock);
+    m_gridDock->setTitleBarWidget(m_gridTitleBar);
     m_gridDock->setWidget(m_subtitleGrid);
+    m_gridDock->setMinimumWidth(260);
 
     // Subtitle Editor (Clean Text + Raw ASS dual mode)
     m_rawAssEditor = new RawAssEditorPanel(m_model, m_undoStack, this);
     m_rawEditorDock = new QDockWidget(QStringLiteral("Subtitle Editor"), this);
     m_rawEditorDock->setObjectName(QStringLiteral("RawAssEditorDock"));
+    m_rawEditorTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Editor"), m_rawEditorDock);
+    m_rawEditorDock->setTitleBarWidget(m_rawEditorTitleBar);
     m_rawEditorDock->setWidget(m_rawAssEditor);
+    m_rawEditorDock->setMinimumWidth(260);
 
     // Bottom: Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
     m_timelineDock->setObjectName(QStringLiteral("TimelineDock"));
+    m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
+    m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
     m_timelineDock->setWidget(m_timeline);
 
     connect(m_subtitleGrid->selectionModel(), &QItemSelectionModel::currentRowChanged,
@@ -1717,8 +1771,6 @@ void MainWindow::selectRows(const std::set<int>& rows, int primaryRow) {
     m_timeline->setSelectedRows(valid, resolvedPrimary);
     m_syncingSelection = false;
 
-    std::vector<int> vecRows(valid.begin(), valid.end());
-    m_effectControls->setSelectedRows(vecRows, resolvedPrimary);
     onActiveRowChanged(resolvedPrimary);
 }
 
@@ -2817,30 +2869,24 @@ void MainWindow::syncLiveAssToPlayer() {
 }
 
 void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
-    auto setPanelFocused = [](QWidget* panel, bool focused) {
-        if (!panel) {
-            return;
-        }
-        if (panel->property("panelFocused").toBool() != focused) {
-            panel->setProperty("panelFocused", focused);
-            if (auto* st = panel->style()) {
-                st->unpolish(panel);
-                st->polish(panel);
-            }
-            panel->update();
-        }
-    };
-
     auto containsWidget = [](QWidget* container, QWidget* w) -> bool {
         return container && w && (w == container || container->isAncestorOf(w));
     };
 
-    setPanelFocused(m_effectDock, containsWidget(m_effectDock, newFocusWidget));
-    setPanelFocused(m_gridDock, containsWidget(m_gridDock, newFocusWidget));
-    setPanelFocused(m_rawEditorDock, containsWidget(m_rawEditorDock, newFocusWidget));
-    setPanelFocused(m_timelineDock, containsWidget(m_timelineDock, newFocusWidget));
-    if (m_programMonitor && m_programMonitor->viewportFrame()) {
-        setPanelFocused(m_programMonitor->viewportFrame(), containsWidget(m_programMonitor, newFocusWidget));
+    if (m_effectTitleBar) {
+        m_effectTitleBar->setFocused(containsWidget(m_effectDock, newFocusWidget));
+    }
+    if (m_gridTitleBar) {
+        m_gridTitleBar->setFocused(containsWidget(m_gridDock, newFocusWidget));
+    }
+    if (m_rawEditorTitleBar) {
+        m_rawEditorTitleBar->setFocused(containsWidget(m_rawEditorDock, newFocusWidget));
+    }
+    if (m_timelineTitleBar) {
+        m_timelineTitleBar->setFocused(containsWidget(m_timelineDock, newFocusWidget));
+    }
+    if (m_programMonitor) {
+        m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));
     }
 }
 

@@ -95,6 +95,7 @@ EffectControlsPanel::EffectControlsPanel(
 
     m_multiClipBanner = new QLabel(QString(), container);
     m_multiClipBanner->setProperty("badge", QStringLiteral("accent"));
+    m_multiClipBanner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_multiClipBanner->setVisible(false);
     root->addWidget(m_multiClipBanner);
 
@@ -117,6 +118,9 @@ EffectControlsPanel::EffectControlsPanel(
 
     m_fontCombo = new QFontComboBox(container);
     m_fontCombo->setEditable(true);
+    m_fontCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_fontCombo->setMinimumContentsLength(10);
+    m_fontCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     typoForm->addRow(QStringLiteral("Font"), m_fontCombo);
 
     auto* sizeStyleRow = new QHBoxLayout();
@@ -635,6 +639,10 @@ void EffectControlsPanel::refreshFromModel() {
         m_fontCombo->setEditText(QStringLiteral("—"));
     } else {
         m_fontCombo->setCurrentFont(QFont(fontFirst));
+        if (m_fontCombo->currentFont().family().compare(fontFirst, Qt::CaseInsensitive) != 0) {
+            // Preserve custom/MKV-embedded font names not installed on OS
+            m_fontCombo->setEditText(fontFirst);
+        }
     }
     m_boldBtn->setChecked(boldFirst);
     m_italicBtn->setChecked(italicFirst);

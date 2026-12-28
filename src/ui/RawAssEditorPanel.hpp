@@ -21,6 +21,31 @@ enum class SubtitleEditorMode {
     RawAss
 };
 
+enum class BadgeLevel {
+    Ok,
+    Warn,
+    Error,
+    Info
+};
+
+// Fixed-size QPainter-drawn status pill inheriting QLabel:
+// Changing text or color level calls ONLY update() — zero unpolish/polish, zero layout reflow.
+class FixedBadgeLabel : public QLabel {
+    Q_OBJECT
+
+public:
+    FixedBadgeLabel(const QString& text, int fixedW, int fixedH, QWidget* parent = nullptr);
+
+    void setBadge(const QString& text, BadgeLevel level);
+    [[nodiscard]] BadgeLevel badgeLevel() const noexcept { return m_level; }
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    BadgeLevel m_level{BadgeLevel::Ok};
+};
+
 class AssSyntaxHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
 
@@ -79,8 +104,8 @@ private:
     QLineEdit* m_endEdit{nullptr};
     QLineEdit* m_styleEdit{nullptr};
     QLineEdit* m_actorEdit{nullptr};
-    QLabel* m_cpsLabel{nullptr};
-    QLabel* m_validationLabel{nullptr};
+    FixedBadgeLabel* m_cpsLabel{nullptr};
+    FixedBadgeLabel* m_validationLabel{nullptr};
     QPlainTextEdit* m_cleanTextEdit{nullptr};
     QPlainTextEdit* m_textEdit{nullptr};
     AssSyntaxHighlighter* m_highlighter{nullptr};

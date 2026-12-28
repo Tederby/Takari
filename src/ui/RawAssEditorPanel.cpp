@@ -1,19 +1,82 @@
 #include "ui/RawAssEditorPanel.hpp"
 
+#include "core/KaraokeEngine.hpp"
 #include "core/OverrideTag.hpp"
 #include "ui/UndoCommands.hpp"
 
 #include <QColor>
 #include <QHBoxLayout>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QSignalBlocker>
-#include <QStyle>
+#include <QSizePolicy>
 #include <QTextCharFormat>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
 namespace aegicut::ui {
+
+// ---------------- FixedBadgeLabel ----------------
+
+FixedBadgeLabel::FixedBadgeLabel(const QString& text, int fixedW, int fixedH, QWidget* parent)
+    : QLabel(text, parent) {
+    setFixedSize(fixedW, fixedH);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    setAlignment(Qt::AlignCenter);
+}
+
+void FixedBadgeLabel::setBadge(const QString& newText, BadgeLevel level) {
+    const bool changed = (text() != newText) || (m_level != level);
+    if (!changed) {
+        return;
+    }
+    m_level = level;
+    // Update stored QLabel text without triggering parent layout geometry invalidation
+    QLabel::setText(newText);
+    update();
+}
+
+void FixedBadgeLabel::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    QColor bg, border, fg;
+    switch (m_level) {
+        case BadgeLevel::Error:
+            bg = QColor(51, 28, 32);
+            border = QColor(107, 45, 54);
+            fg = QColor(240, 118, 128);
+            break;
+        case BadgeLevel::Warn:
+            bg = QColor(45, 37, 24);
+            border = QColor(92, 73, 34);
+            fg = QColor(255, 178, 36);
+            break;
+        case BadgeLevel::Info:
+            bg = QColor(33, 36, 48);
+            border = QColor(46, 51, 70);
+            fg = QColor(180, 199, 228);
+            break;
+        case BadgeLevel::Ok:
+        default:
+            bg = QColor(25, 41, 34);
+            border = QColor(40, 71, 56);
+            fg = QColor(123, 214, 162);
+            break;
+    }
+
+    p.setPen(QPen(border, 1.0));
+    p.setBrush(bg);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
+
+    QFont f = font();
+    f.setPointSizeF(8.5);
+    f.setWeight(QFont::DemiBold);
+    p.setFont(f);
+    p.setPen(fg);
+    p.drawText(rect().adjusted(3, 0, -3, 0), Qt::AlignCenter, text());
+}
 
 AssSyntaxHighlighter::AssSyntaxHighlighter(QTextDocument* parent)
     : QSyntaxHighlighter(parent) {}
@@ -69,11 +132,11 @@ RawAssEditorPanel::RawAssEditorPanel(
     : QWidget(parent), m_model(model), m_undoStack(undoStack) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(6);
+    root->setSpacing(5);
 
-    // Metadata / timing bar + Text / Raw ASS mode toggle
-    auto* metaBar = new QHBoxLayout();
-    metaBar->setSpacing(6);
+    // Row 1: Mode toggle + Comment + Fixed-width status badges (zero reflow on CPS/tag updates!)
+    auto* topBar = new QHBoxLayout();
+    topBar->setSpacing(6);
 
     auto* modeGroup = new QButtonGroup(this);
     modeGroup->setExclusive(true);
@@ -94,46 +157,49 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_commentCheck = new QCheckBox(QStringLiteral("Comment"), this);
 
+    m_validationLabel = new FixedBadgeLabel(QStringLiteral("Tags OK"), 86, 22, this);
+    m_cpsLabel = new FixedBadgeLabel(QStringLiteral("0.0 CPS"), 76, 22, this);
+
+    topBar->addWidget(m_cleanModeBtn);
+    topBar->addWidget(m_rawModeBtn);
+    topBar->addSpacing(4);
+    topBar->addWidget(m_commentCheck);
+    topBar->addStretch();
+    topBar->addWidget(m_validationLabel);
+    topBar->addWidget(m_cpsLabel);
+
+    // Row 2: Compact Timing & Metadata fields (fits cleanly inside narrow right dock without forcing resize)
+    auto* metaBar = new QHBoxLayout();
+    metaBar->setSpacing(5);
+
     m_layerSpin = new QSpinBox(this);
     m_layerSpin->setRange(0, 999);
     m_layerSpin->setPrefix(QStringLiteral("L:"));
-    m_layerSpin->setFixedWidth(64);
+    m_layerSpin->setFixedWidth(56);
 
     m_startEdit = new QLineEdit(this);
     m_startEdit->setPlaceholderText(QStringLiteral("0:00:00.00"));
-    m_startEdit->setFixedWidth(92);
+    m_startEdit->setFixedWidth(84);
 
     m_endEdit = new QLineEdit(this);
     m_endEdit->setPlaceholderText(QStringLiteral("0:00:05.00"));
-    m_endEdit->setFixedWidth(92);
+    m_endEdit->setFixedWidth(84);
 
     m_styleEdit = new QLineEdit(this);
     m_styleEdit->setPlaceholderText(QStringLiteral("Style"));
-    m_styleEdit->setFixedWidth(96);
+    m_styleEdit->setMinimumWidth(48);
 
     m_actorEdit = new QLineEdit(this);
     m_actorEdit->setPlaceholderText(QStringLiteral("Actor"));
-    m_actorEdit->setFixedWidth(92);
+    m_actorEdit->setMinimumWidth(48);
 
-    m_cpsLabel = new QLabel(QStringLiteral("0.0 CPS"), this);
-    m_cpsLabel->setProperty("badge", QStringLiteral("ok"));
-
-    m_validationLabel = new QLabel(QStringLiteral("Tags OK"), this);
-    m_validationLabel->setProperty("badge", QStringLiteral("ok"));
-
-    metaBar->addWidget(m_cleanModeBtn);
-    metaBar->addWidget(m_rawModeBtn);
-    metaBar->addSpacing(4);
-    metaBar->addWidget(m_commentCheck);
     metaBar->addWidget(m_layerSpin);
     metaBar->addWidget(m_startEdit);
     metaBar->addWidget(m_endEdit);
-    metaBar->addWidget(m_styleEdit);
-    metaBar->addWidget(m_actorEdit);
-    metaBar->addStretch();
-    metaBar->addWidget(m_validationLabel);
-    metaBar->addWidget(m_cpsLabel);
+    metaBar->addWidget(m_styleEdit, 1);
+    metaBar->addWidget(m_actorEdit, 1);
 
+    root->addLayout(topBar);
     root->addLayout(metaBar);
 
     // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
@@ -280,11 +346,12 @@ void RawAssEditorPanel::commitCleanTextChange() {
     clean.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
     clean.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
 
-    // Preserve the leading override block (e.g. {\an8\pos(960,100)\fs64}) cleanly
+    // Preserve leading non-karaoke override tags (e.g. {\an8\pos(960,100)\fs64}) cleanly
+    // while stripping stale leading \k tags if the user replaced the spoken dialogue text.
     std::string leadingBlock;
     const auto rt = current->richText();
     if (!rt.segments().empty() && rt.segments().front().isOverrideBlock) {
-        leadingBlock = rt.segments().front().serialize();
+        leadingBlock = core::stripKaraokeTags(rt.segments().front().serialize());
     }
 
     core::AssEvent updated = *current;
@@ -426,35 +493,21 @@ void RawAssEditorPanel::commitMetadataChange() {
 }
 
 void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
-    auto applyBadge = [](QLabel* lbl, const char* level) {
-        if (!lbl) return;
-        const QString val = QString::fromLatin1(level);
-        if (lbl->property("badge").toString() != val) {
-            lbl->setProperty("badge", val);
-            if (auto* st = lbl->style()) {
-                st->unpolish(lbl);
-                st->polish(lbl);
-            }
-        }
-    };
-
     const double cps = ev.charactersPerSecond();
-    m_cpsLabel->setText(QStringLiteral("%1 CPS").arg(cps, 0, 'f', 1));
+    const QString cpsText = QStringLiteral("%1 CPS").arg(cps, 0, 'f', 1);
     if (cps > 20.0) {
-        applyBadge(m_cpsLabel, "error");
+        m_cpsLabel->setBadge(cpsText, BadgeLevel::Error);
     } else if (cps > 15.0) {
-        applyBadge(m_cpsLabel, "warn");
+        m_cpsLabel->setBadge(cpsText, BadgeLevel::Warn);
     } else {
-        applyBadge(m_cpsLabel, "ok");
+        m_cpsLabel->setBadge(cpsText, BadgeLevel::Ok);
     }
 
     const auto rt = ev.richText();
     if (rt.hasUnclosedBraces()) {
-        m_validationLabel->setText(QStringLiteral("Unclosed '{'"));
-        applyBadge(m_validationLabel, "error");
+        m_validationLabel->setBadge(QStringLiteral("Unclosed '{'"), BadgeLevel::Error);
     } else {
-        m_validationLabel->setText(QStringLiteral("Tags OK"));
-        applyBadge(m_validationLabel, "ok");
+        m_validationLabel->setBadge(QStringLiteral("Tags OK"), BadgeLevel::Ok);
     }
 }
 

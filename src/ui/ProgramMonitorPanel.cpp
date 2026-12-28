@@ -8,7 +8,9 @@
 #include <QIcon>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QStringList>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -176,7 +178,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     rootLayout->setContentsMargins(6, 6, 6, 6);
     rootLayout->setSpacing(6);
 
-    // Top HUD bar — quiet monospaced metadata styled via takari_dark.qss
+    // Top HUD bar — fixed/ignored-min-width badges so digit/text updates NEVER resize ProgramMonitor
     auto* topBar = new QHBoxLayout();
     topBar->setSpacing(6);
     auto* titleLabel = new QLabel(QStringLiteral("Program Monitor"), this);
@@ -184,29 +186,43 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
 
     m_speedBadge = new QLabel(QStringLiteral("1.0x"), this);
     m_speedBadge->setProperty("badge", QStringLiteral("accent"));
+    m_speedBadge->setFixedWidth(48);
+    m_speedBadge->setAlignment(Qt::AlignCenter);
 
     m_frameBadge = new QLabel(QString(), this);
     m_frameBadge->setProperty("badge", QStringLiteral("info"));
+    m_frameBadge->setFixedWidth(124);
+    m_frameBadge->setAlignment(Qt::AlignCenter);
     m_frameBadge->setVisible(false);
 
     m_fontsBadge = new QLabel(QString(), this);
     m_fontsBadge->setProperty("badge", QStringLiteral("ok"));
+    m_fontsBadge->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     m_fontsBadge->setVisible(false);
 
     m_loopBadge = new QLabel(QString(), this);
     m_loopBadge->setProperty("badge", QStringLiteral("warn"));
+    m_loopBadge->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     m_loopBadge->setVisible(false);
 
     m_resolutionBadge = new QLabel(QStringLiteral("1920 x 1080 • libmpv + libass"), this);
     m_resolutionBadge->setObjectName(QStringLiteral("subtleLabel"));
+    m_resolutionBadge->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_resolutionBadge->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     topBar->addWidget(titleLabel);
     topBar->addWidget(m_speedBadge);
     topBar->addWidget(m_frameBadge);
     topBar->addWidget(m_fontsBadge);
     topBar->addWidget(m_loopBadge);
-    topBar->addStretch();
-    topBar->addWidget(m_resolutionBadge);
+    topBar->addWidget(m_resolutionBadge, 1);
+
+    // Zero-reflow 2px focus indicator strip (avoids QStyle::unpolish/polish layout jitter)
+    m_focusBar = new QWidget(this);
+    m_focusBar->setFixedHeight(2);
+    m_focusBar->setAutoFillBackground(true);
+    setPanelFocused(false);
+    rootLayout->addWidget(m_focusBar);
     rootLayout->addLayout(topBar);
 
     // Fatal media/OpenGL error banner (hidden unless a fatal playback/init error occurs)
@@ -241,6 +257,10 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_subtitleOverlayLabel->setObjectName(QStringLiteral("subtitleOverlayLabel"));
     m_subtitleOverlayLabel->setAlignment(Qt::AlignCenter);
     m_subtitleOverlayLabel->setWordWrap(true);
+    m_subtitleOverlayLabel->setFixedHeight(44);
+    QSizePolicy overlaySp(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    overlaySp.setRetainSizeWhenHidden(true);
+    m_subtitleOverlayLabel->setSizePolicy(overlaySp);
     m_subtitleOverlayLabel->setVisible(false);
 
     placeholderLayout->addStretch();
@@ -344,18 +364,17 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     connect(m_timecodeEdit, &QLineEdit::returnPressed, this, [this]() {
         const auto parsed = core::AssTime::parseFlexible(m_timecodeEdit->text().toStdString());
         if (parsed) {
-            emit seekRequested(parsed->milliseconds());
+            m_lastDisplayedMs = parsed->milliseconds();
+            emit seekRequested(m_lastDisplayedMs);
             m_timecodeEdit->setText(QString::fromStdString(parsed->toString()));
         } else {
-            m_timecodeEdit->setText(QString::fromStdString(core::AssTime(positionMs()).toString()));
+            m_timecodeEdit->setText(QString::fromStdString(core::AssTime(m_lastDisplayedMs).toString()));
         }
         m_timecodeEdit->clearFocus();
     });
     connect(m_timecodeEdit, &QLineEdit::editingFinished, this, [this]() {
-        if (!m_timecodeEdit->hasFocus()) {
-            return;
-        }
-        m_timecodeEdit->setText(QString::fromStdString(core::AssTime(positionMs()).toString()));
+        const QSignalBlocker b(m_timecodeEdit);
+        m_timecodeEdit->setText(QString::fromStdString(core::AssTime(m_lastDisplayedMs).toString()));
     });
 
     connect(prev5Btn, &QPushButton::clicked, this, [this]() { stepFrames(-5); });
@@ -420,15 +439,26 @@ void ProgramMonitorPanel::setPreviewSubtitleText(const QString& text) {
 }
 
 void ProgramMonitorPanel::setTimecode(const QString& timecode) {
+    if (const auto parsed = core::AssTime::parseFlexible(timecode.toStdString())) {
+        m_lastDisplayedMs = parsed->milliseconds();
+        if (m_scrubBar) {
+            m_scrubBar->setPositionMs(m_lastDisplayedMs);
+        }
+    }
     if (m_timecodeEdit && !m_timecodeEdit->hasFocus()) {
         const QSignalBlocker b(m_timecodeEdit);
         m_timecodeEdit->setText(timecode);
     }
-    if (m_scrubBar) {
-        if (const auto parsed = core::AssTime::parseFlexible(timecode.toStdString())) {
-            m_scrubBar->setPositionMs(parsed->milliseconds());
-        }
+}
+
+void ProgramMonitorPanel::setPanelFocused(bool focused) {
+    if (!m_focusBar) {
+        return;
     }
+    QPalette pal = m_focusBar->palette();
+    pal.setColor(QPalette::Window, focused ? QColor(59, 142, 234) : QColor(25, 27, 35));
+    m_focusBar->setPalette(pal);
+    m_focusBar->update();
 }
 
 void ProgramMonitorPanel::setTimelineDurationMs(int64_t durationMs) {

@@ -73,6 +73,7 @@ public:
     void showMediaError(const QString& errorMessage);
     void showMediaDiagnostic(const QString& diagnosticMessage);
     void clearMediaError();
+    void setPanelFocused(bool focused);
     [[nodiscard]] const QString& lastDiagnosticMessage() const noexcept { return m_lastDiagnostic; }
 
     bool loadMedia(const QString& filePath);
@@ -117,7 +118,9 @@ private:
     QLabel* m_loopBadge{nullptr};
     QLabel* m_errorBanner{nullptr};
     QFrame* m_viewportFrame{nullptr};
+    QWidget* m_focusBar{nullptr};
     QString m_lastDiagnostic;
+    int64_t m_lastDisplayedMs{0};
     QStackedWidget* m_viewportStack{nullptr};
     QLabel* m_viewportLabel{nullptr};
     QLabel* m_subtitleOverlayLabel{nullptr};

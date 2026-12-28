@@ -2381,6 +2381,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_followPlayheadBtn->setCheckable(true);
     m_followPlayheadBtn->setChecked(false);
     m_followPlayheadBtn->setProperty("compact", true);
+    m_followPlayheadBtn->setFixedWidth(104);
     m_followPlayheadBtn->setIcon(QIcon(QStringLiteral(":/icons/follow.svg")));
     m_followPlayheadBtn->setToolTip(QStringLiteral("<b>Selection Follows Playhead</b><br>Automatically select the subtitle clip under the playhead during scrub or playback."));
 
@@ -2557,6 +2558,8 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
 
     m_karaokeStatusLabel = new QLabel(QStringLiteral("Ready"), m_karaokeBar);
     m_karaokeStatusLabel->setProperty("badge", QStringLiteral("info"));
+    m_karaokeStatusLabel->setFixedWidth(170);
+    m_karaokeStatusLabel->setAlignment(Qt::AlignCenter);
 
     kRow2->addWidget(splitLbl);
     kRow2->addWidget(m_karaokeSplitEdit, 1);

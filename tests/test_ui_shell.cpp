@@ -686,6 +686,63 @@ private slots:
         QVERIFY(raw.contains(QStringLiteral("\\fscx135")));
         QVERIFY(raw.contains(QStringLiteral("\\fscy135")));
     }
+
+    void testZeroLayoutReflowOnFocusAndSubtitleSelection() {
+        MainWindow win;
+        win.resize(1366, 800);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // Create 3 lines with drastically different CPS (0.0 vs 45.0) and tag validity
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:00.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:05.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Hi"));
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:05.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:06.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(
+            QStringLiteral("This is a very fast 45 CPS subtitle line that turns red!")
+        );
+
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:06.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:08.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\an8Unclosed brace test"));
+
+        QCoreApplication::processEvents();
+        const QRect monitorRectBefore = win.programMonitor()->geometry();
+        const QRect editorRectBefore = win.rawAssEditor()->geometry();
+        const QRect gridRectBefore = win.subtitleGrid()->geometry();
+        const QRect timelineRectBefore = win.timeline()->geometry();
+
+        // Cycle selections & Follow mode scrubs across all 3 lines + empty gap
+        win.setSelectionFollowsPlayhead(true);
+        for (const int64_t tMs : {int64_t{1000}, int64_t{5500}, int64_t{7000}, int64_t{9500}, int64_t{5500}}) {
+            win.setPlayheadMs(tMs);
+            QCoreApplication::processEvents();
+            QCOMPARE(win.programMonitor()->geometry(), monitorRectBefore);
+            QCOMPARE(win.rawAssEditor()->geometry(), editorRectBefore);
+            QCOMPARE(win.subtitleGrid()->geometry(), gridRectBefore);
+            QCOMPARE(win.timeline()->geometry(), timelineRectBefore);
+        }
+
+        // Cycle focus across panels -> zero pixel shift
+        win.timeline()->canvas()->setFocus();
+        QCoreApplication::processEvents();
+        win.subtitleGrid()->setFocus();
+        QCoreApplication::processEvents();
+        win.rawAssEditor()->focusTextEditor(false);
+        QCoreApplication::processEvents();
+        QCOMPARE(win.programMonitor()->geometry(), monitorRectBefore);
+        QCOMPARE(win.rawAssEditor()->geometry(), editorRectBefore);
+        QCOMPARE(win.subtitleGrid()->geometry(), gridRectBefore);
+        QCOMPARE(win.timeline()->geometry(), timelineRectBefore);
+    }
 };
 
 QTEST_MAIN(TestUiShell)

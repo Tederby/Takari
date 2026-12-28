@@ -29,6 +29,26 @@ namespace aegicut::ui {
 void initUiResources();
 QString loadPremiereDarkStyleSheet();
 
+// Zero-reflow custom QDockWidget title bar painted directly with QPainter.
+// Toggling focus only calls update() — never QStyle::unpolish/polish or QMainWindowLayout invalidation.
+class TakariDockTitleBar : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit TakariDockTitleBar(const QString& title, QWidget* parent = nullptr);
+
+    void setFocused(bool focused);
+    [[nodiscard]] bool isFocused() const noexcept { return m_focused; }
+    void setTitle(const QString& title);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    QString m_title;
+    bool m_focused{false};
+};
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
@@ -200,6 +220,10 @@ private:
     QDockWidget* m_gridDock{nullptr};
     QDockWidget* m_rawEditorDock{nullptr};
     QDockWidget* m_timelineDock{nullptr};
+    TakariDockTitleBar* m_effectTitleBar{nullptr};
+    TakariDockTitleBar* m_gridTitleBar{nullptr};
+    TakariDockTitleBar* m_rawEditorTitleBar{nullptr};
+    TakariDockTitleBar* m_timelineTitleBar{nullptr};
 };
 
 } // namespace aegicut::ui
