@@ -54,6 +54,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endif()
 endif()
 
+# Core ASS/SSA engine (pure C++20, zero UI dependency)
+add_library(aegicut_core STATIC
+    src/core/AssTime.cpp
+    src/core/AssColor.cpp
+    src/core/OverrideTag.cpp
+    src/core/AssStyle.cpp
+    src/core/AssEvent.cpp
+    src/core/AssDocument.cpp
+)
+target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
+
 # Placeholder media & automation libraries (wired for upcoming phases)
 add_library(aegicut_media STATIC
     src/media/MediaEnginePlaceholder.cpp
@@ -73,7 +85,7 @@ target_link_libraries(aegicut_automation
     PRIVATE aegicut_warnings
 )
 
-# Application executable (bootstrap entry point)
+# Application executable
 add_executable(AegiCut
     src/main.cpp
 )
@@ -83,6 +95,7 @@ target_link_libraries(AegiCut
         Qt6::Widgets
         Qt6::OpenGLWidgets
         Qt6::Svg
+        aegicut_core
         aegicut_media
         aegicut_automation
         aegicut_warnings

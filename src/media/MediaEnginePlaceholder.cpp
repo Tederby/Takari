@@ -8,7 +8,7 @@ extern "C" {
 
 namespace aegicut::media {
 
-unsigned int libassVersion() noexcept {
+int libassVersion() noexcept {
     return ass_library_version();
 }
 
