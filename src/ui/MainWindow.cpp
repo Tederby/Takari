@@ -19,6 +19,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStringList>
@@ -494,15 +495,22 @@ bool MainWindow::performAutosave() {
         return false;
     }
 
-    std::string err;
-    if (!m_model->document().saveToFile(recoveryAssPath().toStdString(), &err)) {
+    const std::string serialized = m_model->document().serialize();
+    QSaveFile assFile(recoveryAssPath());
+    if (!assFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    if (assFile.write(serialized.data(), static_cast<qint64>(serialized.size())) !=
+            static_cast<qint64>(serialized.size()) ||
+        !assFile.commit()) {
+        assFile.cancelWriting();
         return false;
     }
 
-    QFile meta(recoveryMetaPath());
+    QSaveFile meta(recoveryMetaPath());
     if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
         meta.write(m_currentFilePath.toUtf8());
-        meta.close();
+        meta.commit();
     }
     return true;
 }
@@ -521,12 +529,14 @@ bool MainWindow::restoreRecoveryFile() {
     if (!hasRecoveryFile()) {
         return false;
     }
-    std::string err;
-    auto doc = core::AssDocument::loadFromFile(recoveryAssPath().toStdString(), &err);
-    if (!doc) {
-        statusBar()->showMessage(QStringLiteral("Recovery failed: %1").arg(QString::fromStdString(err)), 5000);
+    QFile assFile(recoveryAssPath());
+    if (!assFile.open(QIODevice::ReadOnly)) {
+        statusBar()->showMessage(QStringLiteral("Recovery failed: cannot open backup file."), 5000);
         return false;
     }
+    const QByteArray rawBytes = assFile.readAll();
+    assFile.close();
+    auto doc = core::AssDocument::parse(std::string_view(rawBytes.constData(), static_cast<size_t>(rawBytes.size())));
 
     QString originalPath;
     QFile meta(recoveryMetaPath());
@@ -535,7 +545,7 @@ bool MainWindow::restoreRecoveryFile() {
         meta.close();
     }
 
-    m_model->setDocument(std::move(*doc));
+    m_model->setDocument(std::move(doc));
     m_undoStack->clear();
     m_currentFilePath = originalPath;
     m_recoveredUnsaved = true;

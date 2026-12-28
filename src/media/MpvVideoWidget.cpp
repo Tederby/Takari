@@ -82,7 +82,7 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "audio-client-name", "AegiCut");
 
-    mpv_request_log_messages(m_mpv, "warn");
+    mpv_request_log_messages(m_mpv, "error");
 
     const int initErr = mpv_initialize(m_mpv);
     if (initErr < 0) {
@@ -143,7 +143,7 @@ void MpvVideoWidget::initializeGL() {
     }
 
     if (auto* ctx = context()) {
-        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, &MpvVideoWidget::releaseGlContext, Qt::DirectConnection);
+        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, &MpvVideoWidget::releaseGlContext, static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
     }
 
     mpv_opengl_init_params glInitParams{};
@@ -159,6 +159,11 @@ void MpvVideoWidget::initializeGL() {
     const int rc = mpv_render_context_create(&m_mpvGl, m_mpv, params);
     if (rc < 0) {
         m_mpvGl = nullptr;
+        m_pendingMediaPath.clear();
+        if (m_mediaLoaded) {
+            m_mediaLoaded = false;
+            emit mediaLoadedChanged(false, QString());
+        }
         emit mediaError(QStringLiteral("OpenGL video renderer failed to initialize (%1).")
                             .arg(QString::fromUtf8(mpv_error_string(rc))));
         return;
