@@ -13,11 +13,15 @@
 
 namespace aegicut::ui {
 
+void initUiResources();
+QString loadPremiereDarkStyleSheet();
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
 
     bool openFile(const QString& filePath);
     bool saveFile(const QString& filePath);

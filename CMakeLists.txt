@@ -138,4 +138,14 @@ if(AEGICUT_BUILD_TESTS)
             aegicut_warnings
     )
     gtest_discover_tests(test_ass_core)
+
+    add_executable(test_ui_shell tests/test_ui_shell.cpp)
+    target_link_libraries(test_ui_shell
+        PRIVATE
+            aegicut_ui
+            Qt6::Test
+            aegicut_warnings
+    )
+    add_test(NAME TestUiShell COMMAND test_ui_shell)
+    set_tests_properties(TestUiShell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

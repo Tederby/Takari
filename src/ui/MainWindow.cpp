@@ -2,6 +2,7 @@
 
 #include "ui/UndoCommands.hpp"
 
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -10,10 +11,32 @@
 #include <QStatusBar>
 #include <QToolBar>
 
+static void initAegiCutQtResources() {
+    Q_INIT_RESOURCE(resources);
+}
+
 namespace aegicut::ui {
+
+void initUiResources() {
+    static const bool initialized = []() {
+        initAegiCutQtResources();
+        return true;
+    }();
+    (void)initialized;
+}
+
+QString loadPremiereDarkStyleSheet() {
+    initUiResources();
+    QFile qssFile(QStringLiteral(":/themes/premiere_dark.qss"));
+    if (qssFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return QString::fromUtf8(qssFile.readAll());
+    }
+    return {};
+}
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
+    initUiResources();
     setDockNestingEnabled(true);
     resize(1440, 900);
 
@@ -39,6 +62,18 @@ MainWindow::MainWindow(QWidget* parent)
     selectRow(0);
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("AegiCut Ready | Phase 1 Core & Workspace"));
+}
+
+MainWindow::~MainWindow() {
+    if (m_undoStack) {
+        m_undoStack->disconnect(this);
+    }
+    if (m_model) {
+        m_model->disconnect(this);
+    }
+    if (m_subtitleGrid && m_subtitleGrid->selectionModel()) {
+        m_subtitleGrid->selectionModel()->disconnect(this);
+    }
 }
 
 void MainWindow::setupDockWorkspace() {
