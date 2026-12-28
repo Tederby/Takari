@@ -1,0 +1,318 @@
+#include "media/AudioWaveformExtractor.hpp"
+
+#include <QMetaObject>
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <numbers>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
+#include <libswresample/swresample.h>
+}
+
+namespace aegicut::media {
+
+namespace {
+
+constexpr int kTargetSampleRate = 16000;
+constexpr int kPeaksPerSecond = 200;
+constexpr int kFftSize = 512;
+constexpr int kSpecBins = 64;
+constexpr int kSpecColsPerSecond = 50;
+
+void radix2Fft(std::vector<std::complex<float>>& a) {
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1u;
+        for (; j & bit; bit >>= 1u) {
+            j ^= bit;
+        }
+        j ^= bit;
+        if (i < j) {
+            std::swap(a[i], a[j]);
+        }
+    }
+
+    for (size_t len = 2; len <= n; len <<= 1u) {
+        const float ang = -2.0f * std::numbers::pi_v<float> / static_cast<float>(len);
+        const std::complex<float> wlen(std::cos(ang), std::sin(ang));
+        for (size_t i = 0; i < n; i += len) {
+            std::complex<float> w(1.0f, 0.0f);
+            for (size_t j = 0; j < len / 2; ++j) {
+                const auto u = a[i + j];
+                const auto v = a[i + j + len / 2] * w;
+                a[i + j] = u + v;
+                a[i + j + len / 2] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+}
+
+void computeSpectrogram(const std::vector<float>& monoPcm, AudioAnalysisData& out) {
+    if (monoPcm.size() < static_cast<size_t>(kFftSize)) {
+        return;
+    }
+
+    const size_t hop = static_cast<size_t>(kTargetSampleRate / kSpecColsPerSecond);
+    const size_t numCols = (monoPcm.size() - static_cast<size_t>(kFftSize)) / hop + 1;
+    out.spectrogramBins = kSpecBins;
+    out.spectrogramColumnsPerSecond = kSpecColsPerSecond;
+    out.spectrogramData.assign(numCols * static_cast<size_t>(kSpecBins), 0);
+
+    std::vector<float> hann(static_cast<size_t>(kFftSize));
+    for (size_t i = 0; i < hann.size(); ++i) {
+        hann[i] = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> * static_cast<float>(i) /
+                                          static_cast<float>(kFftSize - 1)));
+    }
+
+    std::vector<std::complex<float>> buf(static_cast<size_t>(kFftSize));
+    const size_t usableBins = static_cast<size_t>(kFftSize / 2);
+
+    for (size_t col = 0; col < numCols; ++col) {
+        const size_t offset = col * hop;
+        for (size_t i = 0; i < static_cast<size_t>(kFftSize); ++i) {
+            buf[i] = std::complex<float>(monoPcm[offset + i] * hann[i], 0.0f);
+        }
+        radix2Fft(buf);
+
+        for (size_t b = 0; b < static_cast<size_t>(kSpecBins); ++b) {
+            const size_t binStart = (b * usableBins) / static_cast<size_t>(kSpecBins);
+            const size_t binEnd = std::max(binStart + 1, ((b + 1) * usableBins) / static_cast<size_t>(kSpecBins));
+            float magSum = 0.0f;
+            for (size_t k = binStart; k < binEnd && k < usableBins; ++k) {
+                magSum += std::abs(buf[k]);
+            }
+            const float avgMag = magSum / static_cast<float>(binEnd - binStart);
+            // Convert magnitude to dB range [-60 dB .. 0 dB] -> [0..255]
+            const float db = 20.0f * std::log10(avgMag / static_cast<float>(kFftSize / 4) + 1e-6f);
+            const float norm = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+            out.spectrogramData[col * static_cast<size_t>(kSpecBins) + b] =
+                static_cast<uint8_t>(std::lround(norm * 255.0f));
+        }
+    }
+}
+
+} // namespace
+
+AudioWaveformExtractor::AudioWaveformExtractor(QObject* parent)
+    : QObject(parent) {
+    qRegisterMetaType<std::shared_ptr<aegicut::media::AudioAnalysisData>>();
+}
+
+AudioWaveformExtractor::~AudioWaveformExtractor() {
+    cancel();
+}
+
+void AudioWaveformExtractor::cancel() {
+    m_cancel.store(true);
+    if (m_worker.joinable()) {
+        m_worker.join();
+    }
+}
+
+void AudioWaveformExtractor::analyzeFile(const QString& filePath) {
+    cancel();
+    m_cancel.store(false);
+    emit analysisStarted(filePath);
+
+    m_worker = std::thread([this, filePath]() {
+        QString err;
+        auto data = runExtraction(filePath, m_cancel, err);
+        if (m_cancel.load()) {
+            return;
+        }
+        if (data) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, data = std::move(data)]() {
+                    emit analysisFinished(data);
+                },
+                Qt::QueuedConnection
+            );
+        } else {
+            QMetaObject::invokeMethod(
+                this,
+                [this, err]() {
+                    emit analysisFailed(err);
+                },
+                Qt::QueuedConnection
+            );
+        }
+    });
+}
+
+std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
+    const QString& filePath,
+    const std::atomic<bool>& cancelFlag,
+    QString& errorOut
+) {
+    AVFormatContext* fmtCtx = nullptr;
+    const QByteArray utf8Path = filePath.toUtf8();
+    if (avformat_open_input(&fmtCtx, utf8Path.constData(), nullptr, nullptr) < 0) {
+        errorOut = QStringLiteral("FFmpeg failed to open media: %1").arg(filePath);
+        return nullptr;
+    }
+
+    struct AvFormatDeleter {
+        void operator()(AVFormatContext* p) const noexcept {
+            if (p) {
+                avformat_close_input(&p);
+            }
+        }
+    };
+    std::unique_ptr<AVFormatContext, AvFormatDeleter> fmtGuard(fmtCtx);
+
+    if (avformat_find_stream_info(fmtCtx, nullptr) < 0) {
+        errorOut = QStringLiteral("FFmpeg failed to inspect stream info.");
+        return nullptr;
+    }
+
+    auto result = std::make_shared<AudioAnalysisData>();
+    result->sampleRate = kTargetSampleRate;
+    result->peaksPerSecond = kPeaksPerSecond;
+    if (fmtCtx->duration > 0) {
+        result->durationMs = (fmtCtx->duration * 1000) / AV_TIME_BASE;
+    }
+
+    const int audioIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    const int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+
+    AVCodecContext* audioDecCtx = nullptr;
+    SwrContext* swrCtx = nullptr;
+
+    if (audioIdx >= 0) {
+        const AVStream* aStream = fmtCtx->streams[audioIdx];
+        const AVCodec* decoder = avcodec_find_decoder(aStream->codecpar->codec_id);
+        if (decoder) {
+            audioDecCtx = avcodec_alloc_context3(decoder);
+            if (audioDecCtx &&
+                avcodec_parameters_to_context(audioDecCtx, aStream->codecpar) >= 0 &&
+                avcodec_open2(audioDecCtx, decoder, nullptr) >= 0) {
+                AVChannelLayout outLayout{};
+                av_channel_layout_default(&outLayout, 1);
+                if (swr_alloc_set_opts2(
+                        &swrCtx,
+                        &outLayout,
+                        AV_SAMPLE_FMT_FLT,
+                        kTargetSampleRate,
+                        &audioDecCtx->ch_layout,
+                        audioDecCtx->sample_fmt,
+                        audioDecCtx->sample_rate,
+                        0,
+                        nullptr
+                    ) >= 0) {
+                    if (swr_init(swrCtx) < 0) {
+                        swr_free(&swrCtx);
+                    }
+                }
+                av_channel_layout_uninit(&outLayout);
+            }
+        }
+    }
+
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    std::vector<float> monoPcm;
+    if (result->durationMs > 0) {
+        const size_t estSamples = static_cast<size_t>((result->durationMs * kTargetSampleRate) / 1000);
+        // Cap PCM buffer at ~20 minutes of 16kHz float (~76 MB) to stay memory-bounded
+        monoPcm.reserve(std::min<size_t>(estSamples, 16000u * 60u * 20u));
+    }
+
+    const size_t maxPcmSamples = 16000u * 60u * 30u; // 30 min cap for spectrogram PCM
+
+    while (!cancelFlag.load() && av_read_frame(fmtCtx, pkt) >= 0) {
+        if (pkt->stream_index == videoIdx && (pkt->flags & AV_PKT_FLAG_KEY) != 0) {
+            const int64_t ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+            if (ts != AV_NOPTS_VALUE) {
+                const AVRational tb = fmtCtx->streams[videoIdx]->time_base;
+                const int64_t ms = static_cast<int64_t>(
+                    std::llround(static_cast<double>(ts) * av_q2d(tb) * 1000.0)
+                );
+                if (ms >= 0) {
+                    result->keyframeTimesMs.push_back(ms);
+                }
+            }
+        } else if (pkt->stream_index == audioIdx && audioDecCtx && swrCtx && monoPcm.size() < maxPcmSamples) {
+            if (avcodec_send_packet(audioDecCtx, pkt) >= 0) {
+                while (avcodec_receive_frame(audioDecCtx, frame) == 0) {
+                    const int outSamples = swr_get_out_samples(swrCtx, frame->nb_samples);
+                    if (outSamples > 0) {
+                        std::vector<float> chunk(static_cast<size_t>(outSamples));
+                        uint8_t* outPlanes[1] = {reinterpret_cast<uint8_t*>(chunk.data())};
+                        const int converted = swr_convert(
+                            swrCtx,
+                            outPlanes,
+                            outSamples,
+                            const_cast<const uint8_t**>(frame->extended_data),
+                            frame->nb_samples
+                        );
+                        if (converted > 0) {
+                            const size_t toAppend = std::min<size_t>(
+                                static_cast<size_t>(converted),
+                                maxPcmSamples - monoPcm.size()
+                            );
+                            monoPcm.insert(monoPcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(toAppend));
+                        }
+                    }
+                    av_frame_unref(frame);
+                }
+            }
+        }
+        av_packet_unref(pkt);
+    }
+
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    if (swrCtx) {
+        swr_free(&swrCtx);
+    }
+    if (audioDecCtx) {
+        avcodec_free_context(&audioDecCtx);
+    }
+
+    if (cancelFlag.load()) {
+        return nullptr;
+    }
+
+    std::sort(result->keyframeTimesMs.begin(), result->keyframeTimesMs.end());
+    result->keyframeTimesMs.erase(
+        std::unique(result->keyframeTimesMs.begin(), result->keyframeTimesMs.end()),
+        result->keyframeTimesMs.end()
+    );
+
+    if (!monoPcm.empty()) {
+        const int64_t audioDurMs = static_cast<int64_t>((monoPcm.size() * 1000u) / static_cast<size_t>(kTargetSampleRate));
+        result->durationMs = std::max(result->durationMs, audioDurMs);
+
+        const size_t samplesPerBucket = static_cast<size_t>(kTargetSampleRate / kPeaksPerSecond);
+        const size_t bucketCount = (monoPcm.size() + samplesPerBucket - 1) / samplesPerBucket;
+        result->peakMin.resize(bucketCount, 0.0f);
+        result->peakMax.resize(bucketCount, 0.0f);
+
+        for (size_t b = 0; b < bucketCount; ++b) {
+            const size_t start = b * samplesPerBucket;
+            const size_t end = std::min(monoPcm.size(), start + samplesPerBucket);
+            float mn = 0.0f;
+            float mx = 0.0f;
+            for (size_t i = start; i < end; ++i) {
+                mn = std::min(mn, monoPcm[i]);
+                mx = std::max(mx, monoPcm[i]);
+            }
+            result->peakMin[b] = mn;
+            result->peakMax[b] = mx;
+        }
+
+        computeSpectrogram(monoPcm, *result);
+    }
+
+    return result;
+}
+
+} // namespace aegicut::media

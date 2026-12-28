@@ -78,9 +78,29 @@ add_library(aegicut_core STATIC
     src/core/AssStyle.cpp
     src/core/AssEvent.cpp
     src/core/AssDocument.cpp
+    src/core/TimelineOps.cpp
+    src/core/KaraokeEngine.cpp
 )
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
+
+# Media engine (libmpv OpenGL video + FFmpeg audio waveform/FFT/keyframes + libass)
+add_library(aegicut_media STATIC
+    src/media/MediaEnginePlaceholder.cpp
+    src/media/AudioWaveformExtractor.cpp
+    src/media/MpvVideoWidget.cpp
+)
+target_include_directories(aegicut_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(aegicut_media
+    PUBLIC
+        Qt6::Widgets
+        Qt6::OpenGLWidgets
+        PkgConfig::LIBASS
+        aegicut_libmpv
+        PkgConfig::FFMPEG
+    PRIVATE
+        aegicut_warnings
+)
 
 # UI library (Qt 6 Widgets + QSS resources)
 add_library(aegicut_ui STATIC
@@ -100,18 +120,9 @@ target_link_libraries(aegicut_ui
         Qt6::OpenGLWidgets
         Qt6::Svg
         aegicut_core
+        aegicut_media
     PRIVATE
         aegicut_warnings
-)
-
-# Placeholder media & automation libraries (wired for upcoming phases)
-add_library(aegicut_media STATIC
-    src/media/MediaEnginePlaceholder.cpp
-)
-target_include_directories(aegicut_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(aegicut_media
-    PUBLIC PkgConfig::LIBASS aegicut_libmpv PkgConfig::FFMPEG
-    PRIVATE aegicut_warnings
 )
 
 add_library(aegicut_automation STATIC
@@ -154,6 +165,15 @@ if(AEGICUT_BUILD_TESTS)
             aegicut_warnings
     )
     gtest_discover_tests(test_ass_core)
+
+    add_executable(test_karaoke_timeline tests/test_karaoke_timeline.cpp)
+    target_link_libraries(test_karaoke_timeline
+        PRIVATE
+            aegicut_core
+            GTest::gtest_main
+            aegicut_warnings
+    )
+    gtest_discover_tests(test_karaoke_timeline)
 
     add_executable(test_ui_shell tests/test_ui_shell.cpp)
     target_link_libraries(test_ui_shell

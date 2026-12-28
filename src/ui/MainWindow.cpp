@@ -1,15 +1,24 @@
 #include "ui/MainWindow.hpp"
 
+#include "core/TimelineOps.hpp"
 #include "ui/UndoCommands.hpp"
 
+#include <QAbstractSpinBox>
+#include <QApplication>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QStatusBar>
+#include <QTextEdit>
 #include <QToolBar>
+
+#include <algorithm>
 
 static void initAegiCutQtResources() {
     Q_INIT_RESOURCE(resources);
@@ -42,6 +51,12 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_model = new SubtitleTableModel(this);
     m_undoStack = new QUndoStack(this);
+    m_audioExtractor = new media::AudioWaveformExtractor(this);
+
+    m_assSyncTimer = new QTimer(this);
+    m_assSyncTimer->setSingleShot(true);
+    m_assSyncTimer->setInterval(60);
+    connect(m_assSyncTimer, &QTimer::timeout, this, &MainWindow::syncLiveAssToPlayer);
 
     setupDockWorkspace();
     setupMenusAndToolbar();
@@ -51,20 +66,51 @@ MainWindow::MainWindow(QWidget* parent)
         updateWindowTitle();
     });
     connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
+        scheduleLiveAssSync();
         if (m_subtitleGrid && m_subtitleGrid->currentIndex().row() == row) {
             if (const auto* ev = m_model->eventAt(row)) {
                 m_programMonitor->setPreviewSubtitleText(QString::fromStdString(ev->visibleText()));
-                m_programMonitor->setTimecode(QString::fromStdString(ev->start.toString()));
             }
         }
     });
+    connect(m_model, &SubtitleTableModel::documentReset, this, &MainWindow::scheduleLiveAssSync);
+    connect(m_model, &QAbstractItemModel::rowsInserted, this, &MainWindow::scheduleLiveAssSync);
+    connect(m_model, &QAbstractItemModel::rowsRemoved, this, &MainWindow::scheduleLiveAssSync);
+
+    connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisStarted, this, [this](const QString& path) {
+        statusBar()->showMessage(QStringLiteral("Analyzing audio waveform, FFT spectrum & keyframes: %1...")
+                                     .arg(QFileInfo(path).fileName()));
+    });
+    connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisFinished, this,
+            [this](std::shared_ptr<media::AudioAnalysisData> data) {
+                const size_t kfCount = data ? data->keyframeTimesMs.size() : 0;
+                m_timeline->setAudioAnalysis(std::move(data));
+                statusBar()->showMessage(
+                    QStringLiteral("Audio waveform, FFT spectrogram & %1 video keyframes ready").arg(kfCount),
+                    4000
+                );
+            });
+    connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisFailed, this, [this](const QString& err) {
+        statusBar()->showMessage(err, 5000);
+    });
+
+    if (qApp) {
+        qApp->installEventFilter(this);
+    }
 
     selectRow(0);
     updateWindowTitle();
-    statusBar()->showMessage(QStringLiteral("AegiCut Ready | Phase 1 Core & Workspace"));
+    statusBar()->showMessage(QStringLiteral("AegiCut Ready | Premiere Pro Shortcuts Active (Space/J/K/L, V/C/S, [/], Ctrl+K, M)"));
 }
 
 MainWindow::~MainWindow() {
+    if (qApp) {
+        qApp->removeEventFilter(this);
+    }
+    if (m_audioExtractor) {
+        m_audioExtractor->disconnect(this);
+        m_audioExtractor->cancel();
+    }
     if (m_undoStack) {
         m_undoStack->disconnect(this);
     }
@@ -88,7 +134,7 @@ void MainWindow::setupDockWorkspace() {
     m_effectDock->setWidget(m_effectControls);
     m_effectDock->setMinimumWidth(290);
 
-    // Right / Center-Lower: Subtitle Grid (virtualized QTableView)
+    // Right: Subtitle Grid (virtualized QTableView)
     m_subtitleGrid = new QTableView(this);
     m_subtitleGrid->setModel(m_model);
     m_subtitleGrid->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -117,7 +163,7 @@ void MainWindow::setupDockWorkspace() {
     m_rawEditorDock->setWidget(m_rawAssEditor);
 
     // Bottom: Multi-Track NLE Timeline
-    m_timeline = new TimelinePanel(m_model, this);
+    m_timeline = new TimelinePanel(m_model, m_undoStack, this);
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
     m_timelineDock->setObjectName(QStringLiteral("TimelineDock"));
     m_timelineDock->setWidget(m_timeline);
@@ -126,6 +172,36 @@ void MainWindow::setupDockWorkspace() {
             this, [this](const QModelIndex& current, const QModelIndex&) {
                 onActiveRowChanged(current.isValid() ? current.row() : -1);
             });
+
+    // Program Monitor <-> Timeline bidirectional sync
+    connect(m_programMonitor, &ProgramMonitorPanel::positionChanged, this, [this](int64_t ms) {
+        m_playheadMs = ms;
+        m_timeline->setPlayheadMs(ms);
+        if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs && ms >= m_loopOutMs && !m_programMonitor->isPaused()) {
+            m_programMonitor->seekMs(m_loopInMs);
+        }
+    });
+    connect(m_timeline, &TimelinePanel::playheadScrubbed, this, [this](int64_t ms) {
+        setPlayheadMs(ms);
+    });
+    connect(m_timeline, &TimelinePanel::rowSelected, this, &MainWindow::selectRow);
+    connect(m_timeline, &TimelinePanel::razorSplitRequested, this, &MainWindow::handleRazorSplit);
+    connect(m_timeline, &TimelinePanel::liveSplitAtPlayheadRequested, this, &MainWindow::liveSplitAtPlayhead);
+    connect(m_timeline, &TimelinePanel::liveTrimStartRequested, this, &MainWindow::liveTrimStartAtPlayhead);
+    connect(m_timeline, &TimelinePanel::liveTrimEndRequested, this, &MainWindow::liveTrimEndAtPlayhead);
+    connect(m_timeline, &TimelinePanel::addMarkerOrTapRequested, this, &MainWindow::addMarkerOrTapKaraoke);
+    connect(m_timeline, &TimelinePanel::splitAtMarkersRequested, this, &MainWindow::splitSelectedAtMarkers);
+    connect(m_timeline, &TimelinePanel::karaokeTapModeToggled, this, [this](bool enabled) {
+        if (enabled) {
+            startKaraokeAutoSyllabify();
+        } else {
+            m_karaokeSession.reset();
+            m_karaokeTargetRow = -1;
+        }
+    });
+    connect(m_timeline, &TimelinePanel::karaokeAutoSyllabifyRequested, this, &MainWindow::startKaraokeAutoSyllabify);
+    connect(m_timeline, &TimelinePanel::karaokeUndoTapRequested, this, &MainWindow::undoKaraokeTap);
+    connect(m_timeline, &TimelinePanel::karaokeFinalizeRequested, this, &MainWindow::finalizeKaraokeTap);
 }
 
 void MainWindow::resetPremiereLayout() {
@@ -156,6 +232,22 @@ void MainWindow::setupMenusAndToolbar() {
             QMessageBox::warning(this, QStringLiteral("Open Failed"), QStringLiteral("Could not open subtitle file."));
         }
     });
+    auto* openMediaAct = fileMenu->addAction(
+        QStringLiteral("Open &Video / Audio..."),
+        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
+        this,
+        [this]() {
+            const QString path = QFileDialog::getOpenFileName(
+                this,
+                QStringLiteral("Open Video or Audio Media"),
+                QString(),
+                QStringLiteral("Media Files (*.mkv *.mp4 *.webm *.mov *.avi *.mp3 *.flac *.wav *.ogg *.m4a);;All Files (*)")
+            );
+            if (!path.isEmpty() && !openMediaFile(path)) {
+                QMessageBox::warning(this, QStringLiteral("Media Failed"), QStringLiteral("Could not load media file."));
+            }
+        }
+    );
     auto* saveAct = fileMenu->addAction(QStringLiteral("&Save"), QKeySequence::Save, this, [this]() {
         if (m_currentFilePath.isEmpty()) {
             const QString path = QFileDialog::getSaveFileName(
@@ -197,6 +289,12 @@ void MainWindow::setupMenusAndToolbar() {
                                           this, &MainWindow::insertLineAfterSelected);
     auto* deleteAct = editMenu->addAction(QStringLiteral("&Delete Line"), QKeySequence::Delete,
                                           this, &MainWindow::deleteSelectedLine);
+    editMenu->addSeparator();
+    auto* addEditAct = editMenu->addAction(QStringLiteral("Add Edit / Split at Playhead"), QKeySequence(Qt::CTRL | Qt::Key_K),
+                                           this, &MainWindow::liveSplitAtPlayhead);
+    editMenu->addAction(QStringLiteral("Trim Start & Cut Previous Overlap  [ / Q"), this, &MainWindow::liveTrimStartAtPlayhead);
+    editMenu->addAction(QStringLiteral("Trim End & Discard Right Tail  ] / W"), this, &MainWindow::liveTrimEndAtPlayhead);
+    editMenu->addAction(QStringLiteral("Split Active Clip at All Markers"), this, &MainWindow::splitSelectedAtMarkers);
 
     auto* windowMenu = menuBar()->addMenu(QStringLiteral("&Window"));
     windowMenu->addAction(m_effectDock->toggleViewAction());
@@ -210,6 +308,7 @@ void MainWindow::setupMenusAndToolbar() {
     toolbar->setMovable(false);
     toolbar->addAction(newAct);
     toolbar->addAction(openAct);
+    toolbar->addAction(openMediaAct);
     toolbar->addAction(saveAct);
     toolbar->addSeparator();
     toolbar->addAction(undoAct);
@@ -217,12 +316,151 @@ void MainWindow::setupMenusAndToolbar() {
     toolbar->addSeparator();
     toolbar->addAction(insertAct);
     toolbar->addAction(deleteAct);
+    toolbar->addAction(addEditAct);
+}
+
+bool MainWindow::isTextInputFocused() const {
+    QWidget* fw = focusWidget();
+    if (!fw) {
+        return false;
+    }
+    return qobject_cast<QPlainTextEdit*>(fw) != nullptr ||
+           qobject_cast<QTextEdit*>(fw) != nullptr ||
+           qobject_cast<QLineEdit*>(fw) != nullptr ||
+           qobject_cast<QAbstractSpinBox*>(fw) != nullptr;
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() != QEvent::KeyPress) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    auto* targetWidget = qobject_cast<QWidget*>(watched);
+    if (!targetWidget || (targetWidget != this && !isAncestorOf(targetWidget))) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    if (isTextInputFocused()) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    auto* ke = static_cast<QKeyEvent*>(event);
+    const Qt::KeyboardModifiers mods = ke->modifiers();
+    const bool noCtrlAlt = (mods & (Qt::ControlModifier | Qt::AltModifier)) == 0;
+
+    if (!noCtrlAlt) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    switch (ke->key()) {
+        case Qt::Key_Space:
+            m_programMonitor->togglePlayPause();
+            return true;
+        case Qt::Key_J:
+            applyShuttleKey(-1);
+            return true;
+        case Qt::Key_K:
+            applyShuttleKey(0);
+            return true;
+        case Qt::Key_L:
+            applyShuttleKey(1);
+            return true;
+        case Qt::Key_Left:
+            m_programMonitor->stepFrames((mods & Qt::ShiftModifier) ? -5 : -1);
+            return true;
+        case Qt::Key_Right:
+            m_programMonitor->stepFrames((mods & Qt::ShiftModifier) ? 5 : 1);
+            return true;
+        case Qt::Key_V:
+            m_timeline->setTool(TimelineTool::Select);
+            statusBar()->showMessage(QStringLiteral("Tool: Selection [V]"), 1500);
+            return true;
+        case Qt::Key_C:
+            m_timeline->setTool(TimelineTool::Razor);
+            statusBar()->showMessage(QStringLiteral("Tool: Razor [C]"), 1500);
+            return true;
+        case Qt::Key_S:
+            m_timeline->toggleSnapping();
+            return true;
+        case Qt::Key_M:
+            addMarkerOrTapKaraoke();
+            return true;
+        case Qt::Key_BracketLeft:
+        case Qt::Key_Q:
+            liveTrimStartAtPlayhead();
+            return true;
+        case Qt::Key_BracketRight:
+        case Qt::Key_W:
+            if (m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
+                finalizeKaraokeTap();
+            } else {
+                liveTrimEndAtPlayhead();
+            }
+            return true;
+        case Qt::Key_Backspace:
+            if (m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
+                undoKaraokeTap();
+                return true;
+            }
+            break;
+        case Qt::Key_I:
+            m_loopInMs = m_playheadMs;
+            m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
+            m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
+            return true;
+        case Qt::Key_O:
+            m_loopOutMs = m_playheadMs;
+            m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
+            m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
+            return true;
+        case Qt::Key_Equal:
+        case Qt::Key_Plus:
+            m_timeline->zoomIn();
+            return true;
+        case Qt::Key_Minus:
+            m_timeline->zoomOut();
+            return true;
+        case Qt::Key_Backslash:
+            m_timeline->zoomToFit();
+            return true;
+        default:
+            break;
+    }
+
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::applyShuttleKey(int direction) {
+    if (direction == 0) {
+        m_shuttleStep = 0;
+        m_programMonitor->setPaused(true);
+        m_programMonitor->setPlaybackSpeed(1.0);
+        return;
+    }
+    if (direction > 0) {
+        m_shuttleStep = std::clamp(m_shuttleStep <= 0 ? 1 : m_shuttleStep + 1, 1, 3);
+        const double speeds[3] = {1.0, 1.5, 2.0};
+        m_programMonitor->setPlaybackSpeed(speeds[m_shuttleStep - 1]);
+        m_programMonitor->setPaused(false);
+    } else {
+        // J steps backward cleanly when paused or slows forward playback
+        if (!m_programMonitor->isPaused() && m_shuttleStep > 1) {
+            --m_shuttleStep;
+            const double speeds[3] = {1.0, 1.5, 2.0};
+            m_programMonitor->setPlaybackSpeed(speeds[m_shuttleStep - 1]);
+        } else {
+            m_shuttleStep = 0;
+            m_programMonitor->stepFrames(-5);
+        }
+    }
 }
 
 void MainWindow::newDocument() {
     m_model->setDocument(core::AssDocument::createDefault());
     m_undoStack->clear();
     m_currentFilePath.clear();
+    m_timeline->clearMarkers();
+    m_karaokeSession.reset();
     selectRow(0);
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("New ASS document created"), 3000);
@@ -248,6 +486,7 @@ bool MainWindow::openFile(const QString& filePath) {
 
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
     updateWindowTitle();
+    scheduleLiveAssSync();
     statusBar()->showMessage(QStringLiteral("Opened %1 (%2 lines)")
                                  .arg(QFileInfo(filePath).fileName())
                                  .arg(m_model->rowCount()), 4000);
@@ -267,6 +506,17 @@ bool MainWindow::saveFile(const QString& filePath) {
     return true;
 }
 
+bool MainWindow::openMediaFile(const QString& filePath) {
+    if (!m_programMonitor->loadMedia(filePath)) {
+        return false;
+    }
+    m_currentMediaPath = filePath;
+    m_audioExtractor->analyzeFile(filePath);
+    scheduleLiveAssSync();
+    statusBar()->showMessage(QStringLiteral("Loaded media: %1").arg(QFileInfo(filePath).fileName()), 4000);
+    return true;
+}
+
 void MainWindow::selectRow(int row) {
     if (row < 0 || row >= m_model->rowCount()) {
         onActiveRowChanged(-1);
@@ -276,6 +526,208 @@ void MainWindow::selectRow(int row) {
     m_subtitleGrid->setCurrentIndex(idx);
     m_subtitleGrid->selectRow(row);
     onActiveRowChanged(row);
+}
+
+void MainWindow::setPlayheadMs(int64_t ms) {
+    m_playheadMs = std::max<int64_t>(0, ms);
+    m_timeline->setPlayheadMs(m_playheadMs);
+    m_programMonitor->seekMs(m_playheadMs);
+    m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
+}
+
+int MainWindow::resolveTargetRowForPlayhead() const {
+    const int selected = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+    if (selected >= 0 && selected < m_model->rowCount()) {
+        return selected;
+    }
+    // Fallback: find clip currently spanning playhead
+    const int n = m_model->rowCount();
+    for (int i = 0; i < n; ++i) {
+        if (const auto* ev = m_model->eventAt(i)) {
+            if (ev->start.milliseconds() <= m_playheadMs && m_playheadMs <= ev->end.milliseconds()) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+void MainWindow::handleRazorSplit(int row, int64_t ms) {
+    if (row < 0 || row >= m_model->rowCount()) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::splitEventAtTime(after, static_cast<size_t>(row), core::AssTime(ms), true);
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Split Subtitle Clip")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::liveSplitAtPlayhead() {
+    const int row = resolveTargetRowForPlayhead();
+    if (row < 0) {
+        return;
+    }
+    handleRazorSplit(row, m_playheadMs);
+}
+
+void MainWindow::liveTrimStartAtPlayhead() {
+    const int row = resolveTargetRowForPlayhead();
+    if (row < 0) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::trimStartToTime(after, static_cast<size_t>(row), core::AssTime(m_playheadMs), true);
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Trim Start & Cut Previous Overlap")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::liveTrimEndAtPlayhead() {
+    const int row = resolveTargetRowForPlayhead();
+    if (row < 0) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::trimEndToTime(after, static_cast<size_t>(row), core::AssTime(m_playheadMs));
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Trim End (Discard Right Tail)")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::addMarkerOrTapKaraoke() {
+    if (m_timeline->isKaraokeTapMode()) {
+        if (!m_karaokeSession.isActive()) {
+            startKaraokeAutoSyllabify();
+        }
+        if (!m_karaokeSession.isActive()) {
+            return;
+        }
+        m_karaokeSession.setTagType(m_timeline->selectedKaraokeTagType());
+        if (m_karaokeSession.tap(core::AssTime(m_playheadMs))) {
+            m_timeline->updateKaraokeHud(m_karaokeSession);
+            // Live-apply tapped karaoke tags to the active subtitle line
+            if (const auto* cur = m_model->eventAt(m_karaokeTargetRow)) {
+                core::AssEvent updated = *cur;
+                updated.start = m_karaokeSession.effectiveStart();
+                if (m_karaokeSession.isComplete()) {
+                    updated.end = m_karaokeSession.effectiveEnd();
+                }
+                updated.text = m_karaokeSession.buildAssText();
+                m_undoStack->push(new EditEventCommand(
+                    m_model,
+                    m_karaokeTargetRow,
+                    *cur,
+                    updated,
+                    QStringLiteral("Karaoke Beat Tap"),
+                    EditMergeGroup::RawText
+                ));
+            }
+        }
+        return;
+    }
+
+    m_timeline->addMarkerAt(m_playheadMs);
+    statusBar()->showMessage(
+        QStringLiteral("Marker added at %1").arg(QString::fromStdString(core::AssTime(m_playheadMs).toString())),
+        1500
+    );
+}
+
+void MainWindow::splitSelectedAtMarkers() {
+    const int row = resolveTargetRowForPlayhead();
+    if (row < 0 || m_timeline->markersMs().empty()) {
+        return;
+    }
+    std::vector<core::AssTime> markerTimes;
+    markerTimes.reserve(m_timeline->markersMs().size());
+    for (const int64_t ms : m_timeline->markersMs()) {
+        markerTimes.emplace_back(ms);
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::splitEventAtMarkers(after, static_cast<size_t>(row), markerTimes, true);
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Split Clip at Markers")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::setKaraokeTapMode(bool enabled) {
+    m_timeline->setKaraokeTapMode(enabled);
+    if (enabled) {
+        startKaraokeAutoSyllabify();
+    } else {
+        m_karaokeSession.reset();
+        m_karaokeTargetRow = -1;
+    }
+}
+
+void MainWindow::startKaraokeAutoSyllabify() {
+    const int row = resolveTargetRowForPlayhead();
+    const auto* ev = m_model->eventAt(row);
+    if (!ev) {
+        return;
+    }
+    const std::string plain = ev->visibleText();
+    const auto syllables = core::autoSyllabify(plain);
+    if (syllables.empty()) {
+        statusBar()->showMessage(QStringLiteral("Active line has no visible text to syllabify."), 3000);
+        return;
+    }
+    m_karaokeTargetRow = row;
+    m_karaokeSession.start(ev->text, syllables, ev->start, ev->end, m_timeline->selectedKaraokeTagType());
+    m_timeline->updateKaraokeHud(m_karaokeSession);
+    statusBar()->showMessage(
+        QStringLiteral("Karaoke Tap Ready: %1 syllables detected. Press Space to play & tap [M] per syllable.")
+            .arg(syllables.size()),
+        4000
+    );
+}
+
+void MainWindow::undoKaraokeTap() {
+    if (m_karaokeSession.undoTap()) {
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+    }
+}
+
+void MainWindow::finalizeKaraokeTap() {
+    if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0) {
+        return;
+    }
+    m_karaokeSession.setTagType(m_timeline->selectedKaraokeTagType());
+    if (!m_karaokeSession.finalize(core::AssTime(m_playheadMs))) {
+        return;
+    }
+    m_timeline->updateKaraokeHud(m_karaokeSession);
+    if (const auto* cur = m_model->eventAt(m_karaokeTargetRow)) {
+        core::AssEvent updated = *cur;
+        updated.start = m_karaokeSession.effectiveStart();
+        updated.end = m_karaokeSession.effectiveEnd();
+        updated.text = m_karaokeSession.buildAssText();
+        m_undoStack->push(new EditEventCommand(
+            m_model,
+            m_karaokeTargetRow,
+            *cur,
+            updated,
+            QStringLiteral("Finalize Karaoke Timing")
+        ));
+    }
 }
 
 void MainWindow::insertLineAfterSelected() {
@@ -316,11 +768,31 @@ void MainWindow::onActiveRowChanged(int row) {
 
     if (const auto* ev = m_model->eventAt(row)) {
         m_programMonitor->setPreviewSubtitleText(QString::fromStdString(ev->visibleText()));
-        m_programMonitor->setTimecode(QString::fromStdString(ev->start.toString()));
+        if (!m_programMonitor->isMediaLoaded()) {
+            m_playheadMs = ev->start.milliseconds();
+            m_timeline->setPlayheadMs(m_playheadMs);
+            m_programMonitor->setTimecode(QString::fromStdString(ev->start.toString()));
+        }
     } else {
         m_programMonitor->setPreviewSubtitleText(QString());
-        m_programMonitor->setTimecode(QStringLiteral("0:00:00.00"));
+        if (!m_programMonitor->isMediaLoaded()) {
+            m_programMonitor->setTimecode(QStringLiteral("0:00:00.00"));
+        }
     }
+}
+
+void MainWindow::scheduleLiveAssSync() {
+    if (m_programMonitor && m_programMonitor->isMediaLoaded() && m_assSyncTimer) {
+        m_assSyncTimer->start();
+    }
+}
+
+void MainWindow::syncLiveAssToPlayer() {
+    if (!m_programMonitor || !m_programMonitor->isMediaLoaded()) {
+        return;
+    }
+    const std::string serialized = m_model->document().serialize();
+    m_programMonitor->updateAssSubtitleContent(QByteArray(serialized.data(), static_cast<qsizetype>(serialized.size())));
 }
 
 void MainWindow::updateWindowTitle() {

@@ -1,0 +1,54 @@
+#pragma once
+
+#include "core/AssDocument.hpp"
+#include "core/AssTime.hpp"
+
+#include <cstddef>
+#include <vector>
+
+namespace aegicut::core {
+
+struct TimelineOpResult {
+    bool changed{false};
+    size_t activeRow{0};
+    std::vector<size_t> affectedRows;
+};
+
+// Premiere Pro Ctrl+K (Add Edit) / Razor Tool (C):
+// Splits the event at `row` into two contiguous clips [start..splitTime] and [splitTime..end].
+[[nodiscard]] TimelineOpResult splitEventAtTime(
+    AssDocument& doc,
+    size_t row,
+    AssTime splitTime,
+    bool duplicateText = true
+);
+
+// Premiere Pro Q / `[` (Trim Start & Cut Previous Overlap):
+// Moves event[row].start to `playhead`. If `cutPreviousOverlap` is true, any earlier event
+// on the same layer that extends past `playhead` (start < playhead < end) is trimmed so its
+// end equals `playhead`.
+[[nodiscard]] TimelineOpResult trimStartToTime(
+    AssDocument& doc,
+    size_t row,
+    AssTime playhead,
+    bool cutPreviousOverlap = true
+);
+
+// Premiere Pro W / `]` (Trim End / Cut & Discard Right Tail):
+// Cuts event[row].end to `playhead` and discards everything to the right.
+[[nodiscard]] TimelineOpResult trimEndToTime(
+    AssDocument& doc,
+    size_t row,
+    AssTime playhead
+);
+
+// Splits a single stretched event at `row` using a list of timeline markers (M).
+// Markers outside (start, end) are ignored; valid markers are sorted and deduplicated.
+[[nodiscard]] TimelineOpResult splitEventAtMarkers(
+    AssDocument& doc,
+    size_t row,
+    const std::vector<AssTime>& markerTimes,
+    bool duplicateText = true
+);
+
+} // namespace aegicut::core

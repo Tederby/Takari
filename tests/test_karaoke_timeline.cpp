@@ -1,0 +1,157 @@
+#include "core/AssDocument.hpp"
+#include "core/KaraokeEngine.hpp"
+#include "core/TimelineOps.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+using namespace aegicut::core;
+
+namespace {
+
+std::string joinStrings(const std::vector<std::string>& parts) {
+    std::string out;
+    for (const auto& p : parts) {
+        out += p;
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(KaraokeEngineTest, AutoSyllabifyYorushikaMatasaburoAndIndonesian) {
+    const std::string lyric1 = "Fukeba ao arashi";
+    const auto syl1 = autoSyllabify(lyric1);
+    const std::vector<std::string> expected1 = {"Fu", "ke", "ba ", "a", "o ", "a", "ra", "shi"};
+    EXPECT_EQ(syl1, expected1);
+    EXPECT_EQ(joinStrings(syl1), lyric1);
+
+    const std::string lyric2 = "Kotoba mo tobashiteshimae";
+    const auto syl2 = autoSyllabify(lyric2);
+    const std::vector<std::string> expected2 = {
+        "Ko", "to", "ba ", "mo ", "to", "ba", "shi", "te", "shi", "ma", "e"
+    };
+    EXPECT_EQ(syl2, expected2);
+    EXPECT_EQ(joinStrings(syl2), lyric2);
+
+    // Indonesian & nasal coda / digraph check
+    const std::string indo = "Bunga bangkit akan pulang";
+    const auto sylIndo = autoSyllabify(indo);
+    const std::vector<std::string> expectedIndo = {
+        "Bu", "nga ", "bang", "kit ", "a", "kan ", "pu", "lang"
+    };
+    EXPECT_EQ(sylIndo, expectedIndo);
+    EXPECT_EQ(joinStrings(sylIndo), indo);
+
+    // Japanese Hiragana with small yoon & sokuon
+    const std::string jp = "ちょっとしゃべる";
+    const auto sylJp = autoSyllabify(jp);
+    const std::vector<std::string> expectedJp = {"ちょっ", "と", "しゃ", "べ", "る"};
+    EXPECT_EQ(sylJp, expectedJp);
+    EXPECT_EQ(joinStrings(sylJp), jp);
+}
+
+TEST(KaraokeEngineTest, LiveTapSessionGeneratesExactCentisecondTagsPreservingLeadingOverrides) {
+    const std::string raw = "{\\an2\\pos(960,980)}Fukeba ao";
+    const auto syllables = autoSyllabify(AssRichText::parse(raw).plainText());
+    ASSERT_EQ(syllables.size(), 5u); // Fu, ke, ba , a, o
+
+    KaraokeTapSession session;
+    session.start(raw, syllables, AssTime(1000), AssTime(5000), KaraokeTagType::Kf);
+    EXPECT_TRUE(session.isActive());
+    EXPECT_FALSE(session.isComplete());
+
+    // Tap each syllable beat while listening
+    EXPECT_TRUE(session.tap(AssTime(1200))); // Fu starts at 1.20s
+    EXPECT_TRUE(session.tap(AssTime(1400))); // ke starts at 1.40s (Fu = 20cs)
+    EXPECT_TRUE(session.tap(AssTime(1650))); // ba starts at 1.65s (ke = 25cs)
+    EXPECT_TRUE(session.tap(AssTime(1950))); // a  starts at 1.95s (ba = 30cs)
+    EXPECT_TRUE(session.tap(AssTime(2150))); // o  starts at 2.15s (a  = 20cs)
+
+    // Test undo last tap & re-tap
+    EXPECT_TRUE(session.undoTap());
+    EXPECT_EQ(session.tapCount(), 4u);
+    EXPECT_TRUE(session.tap(AssTime(2100))); // a = 15cs
+
+    // Finalize end of final syllable "o" at 2.50s (o = 40cs)
+    EXPECT_TRUE(session.finalize(AssTime(2500)));
+    EXPECT_TRUE(session.isComplete());
+    EXPECT_EQ(session.effectiveStart(), AssTime(1200));
+    EXPECT_EQ(session.effectiveEnd(), AssTime(2500));
+
+    const std::string assText = session.buildAssText();
+    EXPECT_EQ(assText, "{\\an2\\pos(960,980)\\kf20}Fu{\\kf25}ke{\\kf30}ba {\\kf15}a{\\kf40}o");
+
+    // Round-trip parse back into structured syllables
+    const auto parsed = parseKaraokeSyllables(assText);
+    ASSERT_EQ(parsed.size(), 5u);
+    EXPECT_EQ(parsed[0].text, "Fu");
+    EXPECT_EQ(parsed[0].durationCs, 20);
+    EXPECT_EQ(parsed[4].text, "o");
+    EXPECT_EQ(parsed[4].durationCs, 40);
+}
+
+TEST(TimelineOpsTest, LiveCutBracketLeftBracketRightAndCtrlK) {
+    auto doc = AssDocument::createDefault();
+
+    // Long stretched clip [0.00s .. 10.00s]
+    auto ev0 = doc.eventAt(0);
+    ev0.start = AssTime(0);
+    ev0.end = AssTime(10000);
+    ev0.text = "Long scene subtitle";
+    doc.setEvent(0, ev0);
+
+    // 1. Ctrl+K (Add Edit) at 4.00s -> splits into [0..4s] and [4..10s]
+    const auto splitRes = splitEventAtTime(doc, 0, AssTime(4000));
+    ASSERT_TRUE(splitRes.changed);
+    EXPECT_EQ(splitRes.activeRow, 1u);
+    ASSERT_EQ(doc.eventCount(), 2u);
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(10000));
+
+    // 2. Make clip 0 overlap into clip 1 ([0..5s] and [4..10s]), then press `[` at 4.50s on clip 1
+    // Expect clip 1 start -> 4.50s AND overlapping previous clip 0 end -> 4.50s!
+    auto overlap0 = doc.eventAt(0);
+    overlap0.end = AssTime(5000);
+    doc.setEvent(0, overlap0);
+
+    const auto trimLeftRes = trimStartToTime(doc, 1, AssTime(4500), true);
+    ASSERT_TRUE(trimLeftRes.changed);
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(4500));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(4500));
+
+    // 3. Press `]` at 7.20s on clip 1 -> cuts right tail cleanly, discarding 7.20s..10.00s
+    const auto trimRightRes = trimEndToTime(doc, 1, AssTime(7200));
+    ASSERT_TRUE(trimRightRes.changed);
+    EXPECT_EQ(doc.eventCount(), 2u);
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(4500));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(7200));
+}
+
+TEST(TimelineOpsTest, SplitLongClipAtMultipleMarkers) {
+    auto doc = AssDocument::createDefault();
+    auto ev0 = doc.eventAt(0);
+    ev0.start = AssTime(0);
+    ev0.end = AssTime(8000);
+    ev0.text = "Dialogue";
+    doc.setEvent(0, ev0);
+
+    // Unsorted + out-of-range + duplicate markers should be sanitized automatically
+    const std::vector<AssTime> markers = {
+        AssTime(5000), AssTime(2000), AssTime(2000), AssTime(9500), AssTime(6500)
+    };
+    const auto res = splitEventAtMarkers(doc, 0, markers);
+    ASSERT_TRUE(res.changed);
+    ASSERT_EQ(doc.eventCount(), 4u);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2000));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(2000));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(5000));
+    EXPECT_EQ(doc.eventAt(2).start, AssTime(5000));
+    EXPECT_EQ(doc.eventAt(2).end, AssTime(6500));
+    EXPECT_EQ(doc.eventAt(3).start, AssTime(6500));
+    EXPECT_EQ(doc.eventAt(3).end, AssTime(8000));
+}

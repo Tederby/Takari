@@ -38,6 +38,13 @@ private slots:
 
         win.effectControls()->rotationZSpin()->setValue(-15.0);
         QVERIFY(win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("\\frz-15")));
+
+        // Verify granular mutation: changing Font Size must NOT inject \bord or \shad
+        win.effectControls()->fontSizeSpin()->setValue(64.0);
+        const QString afterFs = win.rawAssEditor()->textEdit()->toPlainText();
+        QVERIFY(afterFs.contains(QStringLiteral("\\fs64")));
+        QVERIFY(!afterFs.contains(QStringLiteral("\\bord")));
+        QVERIFY(!afterFs.contains(QStringLiteral("\\shad")));
     }
 
     void testTwoWaySyncRawAssToInspectorAndValidation() {
@@ -129,6 +136,42 @@ private slots:
 
         win.selectRow(10499);
         QCOMPARE(win.rawAssEditor()->textEdit()->toPlainText(), QStringLiteral("Row 10499"));
+    }
+
+    void testPremiereLiveCutMarkersAndKaraokeTapWorkflow() {
+        MainWindow win;
+        win.selectRow(0);
+
+        // Stretch clip to [0..10s]
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:00.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:10.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Fukeba ao arashi"));
+
+        // Ctrl+K (Split at 4.00s) -> 2 clips
+        win.setPlayheadMs(4000);
+        win.liveSplitAtPlayhead();
+        QCOMPARE(win.model()->rowCount(), 2);
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), 4000);
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), 4000);
+
+        // ] (Trim right tail at 7.50s on clip 1)
+        win.setPlayheadMs(7500);
+        win.liveTrimEndAtPlayhead();
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), 7500);
+
+        // Karaoke Tap Mode on clip 0 ("Fukeba ao arashi" -> 8 syllables)
+        win.selectRow(0);
+        win.setKaraokeTapMode(true);
+        win.setPlayheadMs(500);
+        win.addMarkerOrTapKaraoke(); // Fu
+        win.setPlayheadMs(800);
+        win.addMarkerOrTapKaraoke(); // ke (Fu=30cs)
+        win.setPlayheadMs(1200);
+        win.finalizeKaraokeTap();
+
+        const QString kText = QString::fromStdString(win.model()->eventAt(0)->text);
+        QVERIFY(kText.contains(QStringLiteral("\\kf30}Fu")));
     }
 };
 
