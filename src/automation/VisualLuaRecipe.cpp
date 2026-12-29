@@ -950,6 +950,7 @@ std::string serializeVisualRecipeJson(const VisualLuaRecipe& recipe) {
        << ",\"desc\":" << jsonEscape(recipe.description)
        << ",\"author\":" << jsonEscape(recipe.author)
        << ",\"ver\":" << jsonEscape(recipe.version)
+       << ",\"furi\":" << (recipe.generateFurigana ? "true" : "false")
        << ",\"target\":{\"scope\":" << static_cast<int>(recipe.target.scope)
        << ",\"pat\":" << jsonEscape(recipe.target.matchPattern)
        << ",\"skip\":" << (recipe.target.skipComments ? "true" : "false")
@@ -1002,6 +1003,7 @@ std::optional<VisualLuaRecipe> deserializeVisualRecipeJson(std::string_view json
     if (const auto* ds = root->find("desc")) r.description = ds->asStr();
     if (const auto* au = root->find("author")) r.author = au->asStr("Takari");
     if (const auto* vr = root->find("ver")) r.version = vr->asStr("1.0");
+    if (const auto* fr = root->find("furi")) r.generateFurigana = fr->asBool(false);
 
     if (const auto* tgt = root->find("target"); tgt && tgt->kind == JsonVal::Kind::Object) {
         if (const auto* sc = tgt->find("scope")) r.target.scope = static_cast<RecipeTargetScope>(std::clamp(sc->asInt(0), 0, 5));
@@ -1051,7 +1053,7 @@ std::string compileVisualRecipeToLua(const VisualLuaRecipe& recipe, bool embedMe
     os << "script_author = " << luaEscapeString(recipe.author) << "\n";
     os << "script_version = " << luaEscapeString(recipe.version) << "\n\n";
 
-    const bool needKaraskel = blocksNeedKaraskel(recipe.blocks);
+    const bool needKaraskel = blocksNeedKaraskel(recipe.blocks) || recipe.generateFurigana;
     const bool needRegex = blocksNeedRegex(recipe.blocks) || (recipe.target.scope == RecipeTargetScope::ByRegex);
 
     if (needKaraskel) {
@@ -1124,10 +1126,14 @@ std::string compileVisualRecipeToLua(const VisualLuaRecipe& recipe, bool embedMe
 
     os << "local function run_visual_recipe(subs, sel)\n";
     if (recipe.target.sourceMode == RecipeSourceMode::NonDestructiveEmitFx) {
-        os << "    if takari and takari.cleanup_fx then takari.cleanup_fx(subs, " << luaEscapeString(recipe.id) << ") end\n";
+        os << "    if takari and takari.cleanup_fx then\n"
+           << "        local _, _remapped_sel = takari.cleanup_fx(subs, " << luaEscapeString(recipe.id) << ", sel)\n"
+           << "        if _remapped_sel then sel = _remapped_sel end\n"
+           << "    end\n";
     }
     if (needKaraskel) {
-        os << "    local meta, styles = karaskel.collect_head(subs, false)\n";
+        os << "    local meta, styles = karaskel.collect_head(subs, "
+           << (recipe.generateFurigana ? "true" : "false") << ")\n";
     }
 
     // Emit top-level StyleUpsert blocks before line iteration
@@ -1177,12 +1183,7 @@ std::string compileVisualRecipeToLua(const VisualLuaRecipe& recipe, bool embedMe
         os << "            karaskel.preproc_line(subs, meta, styles, line)\n";
     }
     os << "            local line_dur = math.max(0, line.end_time - line.start_time)\n";
-    if (recipe.target.sourceMode == RecipeSourceMode::NonDestructiveEmitFx) {
-        os << "            local _src = table.copy(line)\n"
-           << "            if takari and takari.archive_source then takari.archive_source(_src, "
-           << luaEscapeString(recipe.id) << ") else _src.comment = true end\n"
-           << "            subs[idx] = _src\n";
-    }
+    os << "            local _before_emit = _emitted\n";
 
     // Emit non-StyleUpsert pipeline blocks
     std::vector<PipelineBlock> lineBlocks;
@@ -1192,6 +1193,15 @@ std::string compileVisualRecipeToLua(const VisualLuaRecipe& recipe, bool embedMe
         }
     }
     emitPipelineBlocksLua(os, lineBlocks, recipe, 3, false, false, false);
+
+    if (recipe.target.sourceMode == RecipeSourceMode::NonDestructiveEmitFx) {
+        os << "            if _emitted > _before_emit then\n"
+           << "                local _src = table.copy(line)\n"
+           << "                if takari and takari.archive_source then takari.archive_source(_src, "
+           << luaEscapeString(recipe.id) << ") else _src.comment = true end\n"
+           << "                subs[idx] = _src\n"
+           << "            end\n";
+    }
 
     os << "        end\n";
     os << "    end\n";

@@ -343,3 +343,96 @@ TEST(VisualLuaRecipeTest, CompilesExecutesAndRoundTripsAllBuiltinRecipes) {
     }
 }
 
+TEST(Automation4Test, CleanupFxRemapsSelectionHandlesKtAndConditionalArchive) {
+    // 1. Verify takari.cleanup_fx remaps `sel` when FX rows precede the selected row
+    {
+        AssDocument doc = AssDocument::createDefault();
+        AssEvent fxOld = doc.eventAt(0);
+        fxOld.effect = "takari-lua:neon_bloom";
+        fxOld.text = "Old FX 1";
+        doc.setEvent(0, fxOld);
+
+        AssEvent fxOld2 = fxOld;
+        fxOld2.text = "Old FX 2";
+        doc.insertEvent(1, fxOld2);
+
+        AssEvent target = doc.eventAt(0);
+        target.effect.clear();
+        target.text = "Target After FX";
+        doc.insertEvent(2, target);
+
+        const auto templates = builtinLuaScriptTemplates();
+        const auto& neon = templates[2]; // neon_bloom_dual_layer
+        LuaRunOptions opt;
+        opt.scriptId = "neon_bloom";
+
+        // Select row 2 (which sits AFTER the two old FX rows at 0 and 1!)
+        const auto res = runLuaScript(doc, {2}, 2, neon.sourceCode, opt);
+        ASSERT_TRUE(res.ok) << res.errorMessage;
+        EXPECT_TRUE(res.changed);
+        // Old FX rows removed (2), target archived at row 0 + 2 new FX lines = 3 total events
+        ASSERT_EQ(doc.eventCount(), 3u);
+        EXPECT_EQ(doc.eventAt(0).type, AssEventType::Comment);
+        EXPECT_EQ(doc.eventAt(0).text, "Target After FX");
+        EXPECT_EQ(doc.eventAt(1).effect, "takari-lua:neon_bloom");
+        EXPECT_NE(doc.eventAt(1).text.find("Target After FX"), std::string::npos);
+    }
+
+    // 2. Verify aegisub.parse_karaoke_data supports \kt absolute start offset
+    {
+        AssDocument doc = AssDocument::createDefault();
+        AssEvent ev = doc.eventAt(0);
+        ev.text = "{\\kt50\\k40}A{\\k60}B";
+        doc.setEvent(0, ev);
+
+        const std::string script = R"lua(
+function test_kt(subs, sel)
+    local kara = aegisub.parse_karaoke_data(subs[sel[1]])
+    assert(#kara == 2, "expected 2 syllables, got " .. tostring(#kara))
+    assert(kara[1].start_time == 500 and kara[1].end_time == 900 and kara[1].text_stripped == "A")
+    assert(kara[2].start_time == 900 and kara[2].end_time == 1500 and kara[2].text_stripped == "B")
+end
+aegisub.register_macro("Test KT", "", test_kt)
+)lua";
+        const auto res = runLuaScript(doc, {0}, 0, script);
+        ASSERT_TRUE(res.ok) << res.errorMessage;
+    }
+
+    // 3. Verify VisualLuaRecipe does NOT archive source line when 0 lines are emitted, and round-trips generateFurigana
+    {
+        VisualLuaRecipe r;
+        r.id = "cond_archive_test";
+        r.name = "Conditional Archive Test";
+        r.generateFurigana = true;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock cond;
+        cond.kind = PipelineBlockKind::IfCondition;
+        cond.conditionExpr = "false";
+        PipelineBlock emit;
+        emit.kind = PipelineBlockKind::EmitLayer;
+        cond.children = {emit};
+        r.blocks = {cond};
+
+        const std::string lua = compileVisualRecipeToLua(r, true);
+        EXPECT_NE(lua.find("karaskel.collect_head(subs, true)"), std::string::npos);
+        const auto ext = extractVisualRecipeFromLua(lua);
+        ASSERT_TRUE(ext.recipe.has_value());
+        EXPECT_TRUE(ext.recipe->generateFurigana);
+
+        AssDocument doc = AssDocument::createDefault();
+        AssEvent ev = doc.eventAt(0);
+        ev.text = "Keep Me Active";
+        doc.setEvent(0, ev);
+
+        LuaRunOptions opt;
+        opt.scriptId = r.id;
+        const auto res = runLuaScript(doc, {0}, 0, lua, opt);
+        ASSERT_TRUE(res.ok) << res.errorMessage;
+        ASSERT_EQ(doc.eventCount(), 1u);
+        EXPECT_EQ(doc.eventAt(0).type, AssEventType::Dialogue);
+        EXPECT_EQ(doc.eventAt(0).text, "Keep Me Active");
+    }
+}
+
+

@@ -960,7 +960,8 @@ int luaTakariArchiveSource(lua_State* L) {
     return 1;
 }
 
-// takari.cleanup_fx(subs, script_id?) -> removes previous takari-lua:<id> lines and restores archived sources in-place
+// takari.cleanup_fx(subs, script_id?, sel?) -> removes previous takari-lua:<id> lines,
+// restores archived sources in-place, and when `sel` is passed returns (removedCount, remappedSel).
 int luaTakariCleanupFx(lua_State* L) {
     auto* ctx = getRunContext(L);
     std::string id;
@@ -971,13 +972,28 @@ int luaTakariCleanupFx(lua_State* L) {
     } else {
         id = "fx";
     }
+    const bool hasSelArg = (lua_gettop(L) >= 3 && lua_istable(L, 3));
+    std::vector<int> origSel;
+    if (hasSelArg) {
+        const size_t sn = lua_objlen(L, 3);
+        origSel.reserve(sn);
+        for (size_t k = 1; k <= sn; ++k) {
+            lua_rawgeti(L, 3, static_cast<int>(k));
+            if (lua_isnumber(L, -1)) {
+                origSel.push_back(static_cast<int>(lua_tointeger(L, -1)));
+            }
+            lua_pop(L, 1);
+        }
+    }
+
     const std::string fxTag = std::string(kTakariLuaFxPrefix) + id;
     const std::string srcTag = std::string(kTakariLuaSrcPrefix) + id;
 
     // Works on both `subs` userdata and legacy `subtitles` plain table
     const size_t n = lua_objlen(L, 1);
-    // Call via Lua helper snippet logic directly in C
     int removed = 0;
+    std::vector<int> deletedIndices;
+    std::vector<int> restoredIndices;
     for (size_t i = n; i >= 1; --i) {
         lua_pushinteger(L, static_cast<lua_Integer>(i));
         lua_gettable(L, 1);
@@ -1007,6 +1023,7 @@ int luaTakariCleanupFx(lua_State* L) {
                         lua_call(L, 2, 0);
                         lua_pop(L, 1);
                     }
+                    deletedIndices.push_back(static_cast<int>(i));
                     ++removed;
                     continue;
                 }
@@ -1018,13 +1035,60 @@ int luaTakariCleanupFx(lua_State* L) {
                     lua_pushinteger(L, static_cast<lua_Integer>(i));
                     lua_pushvalue(L, -2);
                     lua_settable(L, 1);
+                    restoredIndices.push_back(static_cast<int>(i));
                 }
             }
         }
         lua_pop(L, 1);
     }
+
     lua_pushinteger(L, static_cast<lua_Integer>(removed));
-    return 1;
+    if (!hasSelArg) {
+        return 1;
+    }
+
+    // Remap original `sel` indices after deleting `deletedIndices` so callers never target shifted rows
+    std::sort(deletedIndices.begin(), deletedIndices.end());
+    std::sort(restoredIndices.begin(), restoredIndices.end());
+
+    auto remapIndex = [&](int idx) -> int {
+        const auto it = std::lower_bound(deletedIndices.begin(), deletedIndices.end(), idx);
+        if (it != deletedIndices.end() && *it == idx) {
+            return -1; // Row itself was deleted (e.g. user selected an FX row)
+        }
+        const int shift = static_cast<int>(it - deletedIndices.begin());
+        return idx - shift;
+    };
+
+    std::vector<int> remapped;
+    remapped.reserve(origSel.size());
+    bool anySelectedWasDeletedFx = false;
+    for (const int idx : origSel) {
+        const int mapped = remapIndex(idx);
+        if (mapped > 0) {
+            if (std::find(remapped.begin(), remapped.end(), mapped) == remapped.end()) {
+                remapped.push_back(mapped);
+            }
+        } else {
+            anySelectedWasDeletedFx = true;
+        }
+    }
+    // If user ran re-apply while selecting generated FX rows, seamlessly target the restored source rows
+    if (remapped.empty() && anySelectedWasDeletedFx && !restoredIndices.empty()) {
+        for (const int rIdx : restoredIndices) {
+            const int mapped = remapIndex(rIdx);
+            if (mapped > 0 && std::find(remapped.begin(), remapped.end(), mapped) == remapped.end()) {
+                remapped.push_back(mapped);
+            }
+        }
+    }
+
+    lua_newtable(L);
+    for (size_t k = 0; k < remapped.size(); ++k) {
+        lua_pushinteger(L, static_cast<lua_Integer>(remapped[k]));
+        lua_rawseti(L, -2, static_cast<int>(k + 1));
+    }
+    return 2;
 }
 
 void setupLuaEnvironment(
@@ -1436,7 +1500,8 @@ local P = takari.params({
 })
 
 local function run_wave_fx(subs, sel)
-    takari.cleanup_fx(subs, "karaskel_wave")
+    local _, remapped_sel = takari.cleanup_fx(subs, "karaskel_wave", sel)
+    sel = remapped_sel or sel
     local meta, styles = karaskel.collect_head(subs, false)
     local hi = takari.color(P.accent)
     local glow = takari.color(P.glow)
@@ -1522,7 +1587,8 @@ local P = takari.params({
 })
 
 local function apply_neon(subs, sel)
-    takari.cleanup_fx(subs, "neon_bloom")
+    local _, remapped_sel = takari.cleanup_fx(subs, "neon_bloom", sel)
+    sel = remapped_sel or sel
     local glow_col = takari.color(P.glow)
     local fg_col = takari.color(P.fg)
     local count = 0

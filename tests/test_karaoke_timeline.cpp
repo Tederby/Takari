@@ -511,3 +511,19 @@ TEST(TimelineOpsTest, ClipCollisionModesMoveToTrackAndOverwriteTrim) {
         EXPECT_EQ(doc.eventAt(2).text, "Overwrite");
     }
 }
+
+TEST(KaraokeEngineTest, BuildKaraokeAssTextPreservesMidLineOverrideTags) {
+    const std::string raw = "{\\an2}Fu{\\c&H0000FF&}ke{\\b1}ba";
+    const std::vector<KaraokeSyllable> syls = {
+        {"Fu", 20, KaraokeTagType::Kf},
+        {"ke", 25, KaraokeTagType::Kf},
+        {"ba", 30, KaraokeTagType::Kf},
+    };
+    const std::string rebuilt = buildKaraokeAssText(raw, syls);
+    EXPECT_EQ(rebuilt, "{\\an2\\kf20}Fu{\\c&H0000FF&\\kf25}ke{\\b1\\kf30}ba");
+
+    // Override inside a single syllable is also preserved
+    const std::string rawInner = "He{\\i1}llo";
+    const std::vector<KaraokeSyllable> single = {{"Hello", 50, KaraokeTagType::K}};
+    EXPECT_EQ(buildKaraokeAssText(rawInner, single), "{\\k50}He{\\i1}llo");
+}

@@ -180,17 +180,33 @@ std::vector<ParsedAegiKaraokeSyl> parseAegisubKaraokeData(std::string_view rawTe
         };
 
         for (const auto& tag : seg.tags) {
+            const bool isKt = !tag.isComment && tag.name == "kt";
             const bool isK = !tag.isComment &&
                              (tag.name == "k" || tag.name == "K" || tag.name == "kf" || tag.name == "ko");
-            if (isK) {
+            if (isKt) {
+                if (startedFirstSyl) {
+                    flushPendingTags(current.text);
+                    flushCurrent();
+                    startedFirstSyl = false;
+                } else if (!leadingPrefix.empty()) {
+                    flushPendingTags(leadingPrefix);
+                    out[0].text += leadingPrefix;
+                    out[0].textStripped = core::AssRichText::parse(out[0].text).plainText();
+                    leadingPrefix.clear();
+                } else {
+                    flushPendingTags(leadingPrefix);
+                }
+                const int cs = std::max(0, std::atoi(tag.value.c_str()));
+                cursorMs = static_cast<int64_t>(cs) * 10;
+            } else if (isK) {
                 if (startedFirstSyl) {
                     flushPendingTags(current.text);
                     flushCurrent();
                 } else {
                     flushPendingTags(leadingPrefix);
                     if (!leadingPrefix.empty()) {
-                        out[0].text = leadingPrefix;
-                        out[0].textStripped = core::AssRichText::parse(leadingPrefix).plainText();
+                        out[0].text += leadingPrefix;
+                        out[0].textStripped = core::AssRichText::parse(out[0].text).plainText();
                         leadingPrefix.clear();
                     }
                     startedFirstSyl = true;
@@ -217,8 +233,20 @@ std::vector<ParsedAegiKaraokeSyl> parseAegisubKaraokeData(std::string_view rawTe
     if (startedFirstSyl) {
         flushCurrent();
     } else if (!leadingPrefix.empty()) {
-        out[0].text = leadingPrefix;
-        out[0].textStripped = core::AssRichText::parse(leadingPrefix).plainText();
+        // Standalone \kt without a following \k tag: emit single 0-duration syllable at cursorMs
+        if (cursorMs > 0) {
+            ParsedAegiKaraokeSyl syl;
+            syl.durationMs = 0;
+            syl.startMs = cursorMs;
+            syl.endMs = cursorMs;
+            syl.tag = "kt";
+            syl.text = leadingPrefix;
+            syl.textStripped = core::AssRichText::parse(leadingPrefix).plainText();
+            out.push_back(std::move(syl));
+        } else {
+            out[0].text += leadingPrefix;
+            out[0].textStripped = core::AssRichText::parse(out[0].text).plainText();
+        }
     }
 
     return out;

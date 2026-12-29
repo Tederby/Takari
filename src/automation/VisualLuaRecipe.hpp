@@ -185,6 +185,7 @@ struct VisualLuaRecipe {
     std::string description{"Visual pipeline compiled to Aegisub Automation 4 Lua"};
     std::string author{"Takari"};
     std::string version{"1.0"};
+    bool generateFurigana{false};
 
     std::vector<LuaParamDef> params;
     RecipeTargetFilter target;

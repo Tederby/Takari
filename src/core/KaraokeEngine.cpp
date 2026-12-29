@@ -341,14 +341,29 @@ std::string buildKaraokeAssText(
     std::string_view originalRawAssText,
     const std::vector<KaraokeSyllable>& syllables
 ) {
-    // Extract non-karaoke leading override tags from original line
+    // Collect all non-karaoke override blocks anchored to their plain-text byte offsets
     std::string leadingPrefix;
+    std::vector<std::pair<size_t, std::string>> midOverrides;
+    std::string originalPlain;
     const auto rt = AssRichText::parse(originalRawAssText);
-    if (!rt.segments().empty() && rt.segments().front().isOverrideBlock) {
-        for (const auto& tag : rt.segments().front().tags) {
+    for (const auto& seg : rt.segments()) {
+        if (!seg.isOverrideBlock) {
+            originalPlain += seg.text;
+            continue;
+        }
+        std::string kept;
+        for (const auto& tag : seg.tags) {
             if (tag.isComment || !isKaraokeTag(tag.name)) {
-                leadingPrefix += tag.serialize();
+                kept += tag.serialize();
             }
+        }
+        if (kept.empty()) {
+            continue;
+        }
+        if (originalPlain.empty()) {
+            leadingPrefix += kept;
+        } else {
+            midOverrides.emplace_back(originalPlain.size(), std::move(kept));
         }
     }
 
@@ -360,17 +375,65 @@ std::string buildKaraokeAssText(
         return out;
     }
 
+    // Verify whether syllable texts still reproduce the original plain text before reinserting mid-line overrides
+    std::string joinedSylText;
+    for (const auto& s : syllables) {
+        joinedSylText += s.text;
+    }
+    const bool preserveMid = !midOverrides.empty() && (joinedSylText == originalPlain);
+
+    size_t plainCursor = 0;
+    size_t midIdx = 0;
+
     for (size_t i = 0; i < syllables.size(); ++i) {
         const auto& syl = syllables[i];
         out.push_back('{');
         if (i == 0 && !leadingPrefix.empty()) {
             out += leadingPrefix;
         }
+        // Attach any mid-line override anchored right at the start of this syllable
+        if (preserveMid) {
+            while (midIdx < midOverrides.size() && midOverrides[midIdx].first == plainCursor) {
+                out += midOverrides[midIdx].second;
+                ++midIdx;
+            }
+        }
         out.push_back('\\');
         out += karaokeTagName(syl.tagType);
         out += std::to_string(std::max(0, syl.durationCs));
         out.push_back('}');
-        out += syl.text;
+
+        if (!preserveMid) {
+            out += syl.text;
+        } else {
+            const size_t sylEnd = plainCursor + syl.text.size();
+            size_t localPos = 0;
+            while (midIdx < midOverrides.size() && midOverrides[midIdx].first < sylEnd) {
+                const size_t relPos = midOverrides[midIdx].first - plainCursor;
+                if (relPos > localPos) {
+                    out.append(syl.text, localPos, relPos - localPos);
+                    localPos = relPos;
+                }
+                out.push_back('{');
+                out += midOverrides[midIdx].second;
+                out.push_back('}');
+                ++midIdx;
+            }
+            if (localPos < syl.text.size()) {
+                out.append(syl.text, localPos, syl.text.size() - localPos);
+            }
+            plainCursor = sylEnd;
+        }
+    }
+
+    // Re-attach any trailing non-karaoke override block at end of line
+    if (preserveMid) {
+        while (midIdx < midOverrides.size()) {
+            out.push_back('{');
+            out += midOverrides[midIdx].second;
+            out.push_back('}');
+            ++midIdx;
+        }
     }
 
     return out;

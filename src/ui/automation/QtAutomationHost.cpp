@@ -500,7 +500,17 @@ std::vector<int64_t> QtAutomationHost::keyframes() {
         }
         return kfFrames;
     }
-    return m_snapshot.keyframesMs;
+    if (m_snapshot.hasMedia && m_snapshot.fps > 0.0) {
+        std::vector<int64_t> kfFrames;
+        kfFrames.reserve(m_snapshot.keyframesMs.size());
+        for (const int64_t ms : m_snapshot.keyframesMs) {
+            kfFrames.push_back(static_cast<int64_t>(
+                std::floor(static_cast<double>(std::max<int64_t>(0, ms)) * m_snapshot.fps / 1000.0)
+            ));
+        }
+        return kfFrames;
+    }
+    return {};
 }
 
 automation::ProjectProperties QtAutomationHost::projectProperties() {
