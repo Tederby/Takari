@@ -122,7 +122,7 @@ std::string formatLrcTime(int64_t ms) {
     const int64_t mins = ms / 60000;
     const int64_t secs = (ms / 1000) % 60;
     const int64_t cs = (ms % 1000) / 10;
-    char buf[24];
+    char buf[32];
     std::snprintf(buf, sizeof(buf), "%02lld:%02lld.%02lld",
                   static_cast<long long>(mins),
                   static_cast<long long>(secs),
