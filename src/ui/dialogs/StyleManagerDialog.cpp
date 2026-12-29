@@ -183,7 +183,8 @@ StyleManagerDialog::StyleManagerDialog(core::AssDocument document, QWidget* pare
     auto* colorRow = new QHBoxLayout();
     colorRow->setSpacing(4);
     m_primaryColorBtn = new QPushButton(QStringLiteral("Primary"), this);
-    m_secondaryColorBtn = new QPushButton(QStringLiteral("Karaoke"), this);
+    m_secondaryColorBtn = new QPushButton(QStringLiteral("Secondary"), this);
+    m_secondaryColorBtn->setToolTip(QStringLiteral("Secondary / Karaoke Fill Color (\\2c)"));
     m_outlineColorBtn = new QPushButton(QStringLiteral("Outline"), this);
     m_backColorBtn = new QPushButton(QStringLiteral("Shadow"), this);
     for (auto* b : {m_primaryColorBtn, m_secondaryColorBtn, m_outlineColorBtn, m_backColorBtn}) {
@@ -390,7 +391,7 @@ void StyleManagerDialog::loadStyleIntoEditor(int index) {
     m_strikeBtn->setChecked(st.strikeOut);
 
     updateSwatchButton(m_primaryColorBtn, st.primaryColor, QStringLiteral("Primary"));
-    updateSwatchButton(m_secondaryColorBtn, st.secondaryColor, QStringLiteral("Karaoke"));
+    updateSwatchButton(m_secondaryColorBtn, st.secondaryColor, QStringLiteral("Secondary"));
     updateSwatchButton(m_outlineColorBtn, st.outlineColor, QStringLiteral("Outline"));
     updateSwatchButton(m_backColorBtn, st.backColor, QStringLiteral("Shadow"));
 
@@ -474,7 +475,7 @@ void StyleManagerDialog::pickStyleColor(int channel) {
     }
     const core::AssColor assCol = qColorToAss(chosen);
     if (channel == 1) { st.primaryColor = assCol; updateSwatchButton(m_primaryColorBtn, assCol, QStringLiteral("Primary")); }
-    else if (channel == 2) { st.secondaryColor = assCol; updateSwatchButton(m_secondaryColorBtn, assCol, QStringLiteral("Karaoke")); }
+    else if (channel == 2) { st.secondaryColor = assCol; updateSwatchButton(m_secondaryColorBtn, assCol, QStringLiteral("Secondary")); }
     else if (channel == 3) { st.outlineColor = assCol; updateSwatchButton(m_outlineColorBtn, assCol, QStringLiteral("Outline")); }
     else if (channel == 4) { st.backColor = assCol; updateSwatchButton(m_backColorBtn, assCol, QStringLiteral("Shadow")); }
 

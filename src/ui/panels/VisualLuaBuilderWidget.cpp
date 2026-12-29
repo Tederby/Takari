@@ -1,4 +1,5 @@
 #include "ui/panels/VisualLuaBuilderWidget.hpp"
+#include "ui/widgets/LuaCodeEditor.hpp"
 
 #include "ui/widgets/ExprFieldWidget.hpp"
 #include "ui/widgets/NleWidgets.hpp"
@@ -330,8 +331,8 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     mono.setPointSize(9);
     m_luaPreview->setFont(mono);
     m_luaPreview->setMinimumHeight(48);
-    m_luaPreview->setMaximumHeight(120);
     m_luaPreview->setVisible(false);
+    new LuaCodeHighlighter(m_luaPreview->document());
     root->addWidget(m_luaPreview);
 
     // Signals — picking a starter loads it immediately (zero extra click)

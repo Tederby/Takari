@@ -180,6 +180,8 @@ private:
     void applyBlurChange();
     void applyFadeChange(bool updateIn, bool updateOut);
     void applyPositionChange(bool updateX, bool updateY, bool toggleEnabled);
+    void applyOriginChange(bool updateX, bool updateY, bool toggleEnabled);
+    void triggerStopwatchForProperty(core::KeyframeProperty prop, bool pairPositionXY = false);
     void applyScaleXChange();
     void applyScaleYChange();
     void applyRotationChange();
@@ -245,16 +247,23 @@ private:
     QSpinBox* m_fadeInSpin{nullptr};
     QSpinBox* m_fadeOutSpin{nullptr};
 
-    // Transform
+    // Transform & Pivot (\org)
     QCheckBox* m_posEnabled{nullptr};
     QDoubleSpinBox* m_posX{nullptr};
     QDoubleSpinBox* m_posY{nullptr};
+    QCheckBox* m_orgEnabled{nullptr};
+    QDoubleSpinBox* m_orgX{nullptr};
+    QDoubleSpinBox* m_orgY{nullptr};
     QDoubleSpinBox* m_scaleX{nullptr};
     QDoubleSpinBox* m_scaleY{nullptr};
     QPushButton* m_uniformScaleBtn{nullptr};
     QDoubleSpinBox* m_rotZ{nullptr};
     QDoubleSpinBox* m_rotX{nullptr};
     QDoubleSpinBox* m_rotY{nullptr};
+    QPushButton* m_kfPosStopwatch{nullptr};
+    QPushButton* m_kfScaleStopwatch{nullptr};
+    QPushButton* m_kfRotStopwatch{nullptr};
+    QPushButton* m_kfOpacityStopwatch{nullptr};
 
     // Alignment
     QButtonGroup* m_alignGroup{nullptr};

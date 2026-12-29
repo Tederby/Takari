@@ -283,7 +283,7 @@ void EffectControlsPanel::buildAppearanceSection(QWidget* container, QVBoxLayout
 
     m_primaryColorBtn = new ColorSwatchButton(QStringLiteral("Fill"), appBody);
     m_primaryColorBtn->setToolTip(QStringLiteral("Primary / Fill Color (\\1c)"));
-    m_secondaryColorBtn = new ColorSwatchButton(QStringLiteral("Karaoke"), appBody);
+    m_secondaryColorBtn = new ColorSwatchButton(QStringLiteral("Secondary"), appBody);
     m_secondaryColorBtn->setToolTip(QStringLiteral("Secondary / Karaoke Fill Color (\\2c)"));
     m_outlineColorBtn = new ColorSwatchButton(QStringLiteral("Stroke"), appBody);
     m_outlineColorBtn->setToolTip(QStringLiteral("Outline / Border Color (\\3c)"));
@@ -315,8 +315,16 @@ void EffectControlsPanel::buildAppearanceSection(QWidget* container, QVBoxLayout
     m_opacitySpin->setValue(100);
     m_opacitySpin->setFixedWidth(54);
     m_opacitySpin->setToolTip(QStringLiteral("Overall Opacity mapped to ASS \\alpha"));
+    m_kfOpacityStopwatch = new QPushButton(QStringLiteral("KF"), appBody);
+    m_kfOpacityStopwatch->setProperty("compact", true);
+    m_kfOpacityStopwatch->setFixedWidth(28);
+    m_kfOpacityStopwatch->setToolTip(QStringLiteral("Toggle / add Opacity keyframe at playhead"));
+    connect(m_kfOpacityStopwatch, &QPushButton::clicked, this, [this]() {
+        triggerStopwatchForProperty(core::KeyframeProperty::Opacity, false);
+    });
     opacityRow->addWidget(m_opacitySlider, 1);
     opacityRow->addWidget(m_opacitySpin);
+    opacityRow->addWidget(m_kfOpacityStopwatch);
     appearanceForm->addRow(QStringLiteral("Opacity"), opacityRow);
 
     auto* strokeShadowRow = new QHBoxLayout();
@@ -388,8 +396,16 @@ void EffectControlsPanel::buildTransformSection(QWidget* container, QVBoxLayout*
     m_posY->setRange(-4096.0, 8192.0);
     m_posY->setDecimals(1);
     m_posY->setPrefix(QStringLiteral("Y "));
-    posRow->addWidget(m_posX);
-    posRow->addWidget(m_posY);
+    m_kfPosStopwatch = new QPushButton(QStringLiteral("KF"), transformBody);
+    m_kfPosStopwatch->setProperty("compact", true);
+    m_kfPosStopwatch->setFixedWidth(28);
+    m_kfPosStopwatch->setToolTip(QStringLiteral("Add paired Position (X & Y) keyframe at playhead (Premiere style)"));
+    connect(m_kfPosStopwatch, &QPushButton::clicked, this, [this]() {
+        triggerStopwatchForProperty(core::KeyframeProperty::PosX, true);
+    });
+    posRow->addWidget(m_posX, 1);
+    posRow->addWidget(m_posY, 1);
+    posRow->addWidget(m_kfPosStopwatch);
     transformForm->addRow(QStringLiteral("Position"), posRow);
 
     auto* scaleRow = new QHBoxLayout();
@@ -412,22 +428,63 @@ void EffectControlsPanel::buildTransformSection(QWidget* container, QVBoxLayout*
 
     m_uniformScaleBtn = new QPushButton(QStringLiteral("Link"), transformBody);
     m_uniformScaleBtn->setCheckable(true);
-    m_uniformScaleBtn->setChecked(false);
+    m_uniformScaleBtn->setChecked(true);
     m_uniformScaleBtn->setProperty("compact", true);
-    m_uniformScaleBtn->setToolTip(QStringLiteral("Uniform Scale — lock Scale X & Y together"));
+    m_uniformScaleBtn->setToolTip(QStringLiteral("Uniform Scale — lock Scale X & Y together (default on like Premiere)"));
+
+    m_kfScaleStopwatch = new QPushButton(QStringLiteral("KF"), transformBody);
+    m_kfScaleStopwatch->setProperty("compact", true);
+    m_kfScaleStopwatch->setFixedWidth(28);
+    m_kfScaleStopwatch->setToolTip(QStringLiteral("Add Scale keyframe at playhead"));
+    connect(m_kfScaleStopwatch, &QPushButton::clicked, this, [this]() {
+        triggerStopwatchForProperty(core::KeyframeProperty::ScaleUniform, false);
+    });
 
     scaleRow->addWidget(m_scaleX, 1);
     scaleRow->addWidget(m_scaleY, 1);
     scaleRow->addWidget(m_uniformScaleBtn);
+    scaleRow->addWidget(m_kfScaleStopwatch);
     transformForm->addRow(QStringLiteral("Scale"), scaleRow);
 
+    auto* rotZRow = new QHBoxLayout();
+    rotZRow->setSpacing(4);
     auto* rotZScrub = new ScrubDoubleSpinBox(transformBody);
     rotZScrub->setScrubSensitivity(0.5);
     m_rotZ = rotZScrub;
     m_rotZ->setRange(-360.0, 360.0);
     m_rotZ->setDecimals(1);
     m_rotZ->setSuffix(QStringLiteral("°"));
-    transformForm->addRow(QStringLiteral("Rotate Z"), m_rotZ);
+    m_kfRotStopwatch = new QPushButton(QStringLiteral("KF"), transformBody);
+    m_kfRotStopwatch->setProperty("compact", true);
+    m_kfRotStopwatch->setFixedWidth(28);
+    m_kfRotStopwatch->setToolTip(QStringLiteral("Add Rotation Z keyframe at playhead"));
+    connect(m_kfRotStopwatch, &QPushButton::clicked, this, [this]() {
+        triggerStopwatchForProperty(core::KeyframeProperty::RotationZ, false);
+    });
+    rotZRow->addWidget(m_rotZ, 1);
+    rotZRow->addWidget(m_kfRotStopwatch);
+    transformForm->addRow(QStringLiteral("Rotate Z"), rotZRow);
+
+    m_orgEnabled = new QCheckBox(QStringLiteral("Override \\org (Pivot)"), transformBody);
+    transformForm->addRow(QString(), m_orgEnabled);
+
+    auto* orgRow = new QHBoxLayout();
+    orgRow->setSpacing(4);
+    auto* orgXScrub = new ScrubDoubleSpinBox(transformBody);
+    orgXScrub->setScrubSensitivity(1.0);
+    m_orgX = orgXScrub;
+    m_orgX->setRange(-4096.0, 8192.0);
+    m_orgX->setDecimals(1);
+    m_orgX->setPrefix(QStringLiteral("X "));
+    auto* orgYScrub = new ScrubDoubleSpinBox(transformBody);
+    orgYScrub->setScrubSensitivity(1.0);
+    m_orgY = orgYScrub;
+    m_orgY->setRange(-4096.0, 8192.0);
+    m_orgY->setDecimals(1);
+    m_orgY->setPrefix(QStringLiteral("Y "));
+    orgRow->addWidget(m_orgX, 1);
+    orgRow->addWidget(m_orgY, 1);
+    transformForm->addRow(QStringLiteral("Pivot"), orgRow);
 
     transformVBox->addLayout(transformForm);
 
@@ -664,10 +721,20 @@ void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout*
     connect(m_kfStrip, &KeyframeTrackStrip::keyframeMoved, this, [this](int idx, int64_t newMs, bool finalCommit) {
         const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
         if (auto* tr = findTrack(prop); tr && idx >= 0 && static_cast<size_t>(idx) < tr->points.size()) {
-            tr->points[static_cast<size_t>(idx)].timeMs = std::max<int64_t>(0, newMs);
+            const int64_t clampedMs = std::max<int64_t>(0, newMs);
+            tr->points[static_cast<size_t>(idx)].timeMs = clampedMs;
+            m_selectedKfIndex = idx;
             if (finalCommit) {
                 core::normalizeKeyframeTrack(*tr);
+                for (size_t i = 0; i < tr->points.size(); ++i) {
+                    if (tr->points[i].timeMs == clampedMs) {
+                        m_selectedKfIndex = static_cast<int>(i);
+                        break;
+                    }
+                }
                 commitKeyframeTracks(QStringLiteral("Move Keyframe"));
+            } else {
+                refreshKeyframeUi();
             }
         }
     });

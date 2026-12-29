@@ -4,8 +4,10 @@
 #include "automation/VisualLuaRecipe.hpp"
 #include "ui/widgets/LuaParamsWidget.hpp"
 
+#include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSet>
 #include <QSplitter>
 #include <QTreeWidget>
 #include <QWidget>
@@ -39,17 +41,23 @@ signals:
     void loadFileRequested();
     void rescanRequested();
     void managerRequested();
+    void quickApplyRequested();
     void paramsChanged(const aegicut::automation::LuaParamMap& values);
     void insertParamsSnippetRequested();
 
 private:
     void applyFilter(const QString& query);
+    void toggleFavorite(const QString& key);
+    void loadFavorites();
+    void saveFavorites() const;
 
     QSplitter* m_splitter{nullptr};
     QLineEdit* m_searchEdit{nullptr};
+    QComboBox* m_categoryCombo{nullptr};
     QTreeWidget* m_tree{nullptr};
     QLabel* m_descLabel{nullptr};
     LuaParamsWidget* m_paramsWidget{nullptr};
+    QSet<QString> m_favorites;
 };
 
 } // namespace aegicut::ui

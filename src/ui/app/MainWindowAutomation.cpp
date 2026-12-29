@@ -185,6 +185,9 @@ void MainWindow::initAutomationSubsystem() {
         });
         connect(m_luaLibraryPanel, &LuaLibraryPanel::rescanRequested, this, &MainWindow::rescanAutomationScripts);
         connect(m_luaLibraryPanel, &LuaLibraryPanel::managerRequested, this, &MainWindow::openAutomationManagerDialog);
+        connect(m_luaLibraryPanel, &LuaLibraryPanel::quickApplyRequested, this, [this]() {
+            runLuaStudioScript(false, false);
+        });
         connect(m_luaLibraryPanel, &LuaLibraryPanel::paramsChanged, this, [this](const automation::LuaParamMap& vals) {
             m_luaActiveParams = vals;
             if (m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled() && m_workspace == WorkspacePreset::Lua) {

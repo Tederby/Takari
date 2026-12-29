@@ -188,7 +188,6 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     mono.setPointSize(9);
     m_consoleEdit->setFont(mono);
     m_consoleEdit->setMinimumHeight(44);
-    m_consoleEdit->setMaximumHeight(110);
     m_consoleEdit->setPlaceholderText(QStringLiteral("Lua logs, execution time, modified line count, and errors appear here."));
     consoleLayout->addWidget(m_consoleEdit, 1);
 
@@ -486,7 +485,12 @@ void LuaStudioPanel::showApiReferenceMenu() {
         QStringLiteral("takari.vector_shape(\"sparkle\", 8) — Generate \\p1 vector path"),
         QStringLiteral("takari.emit_fx(line, id) — Mark line as idempotent takari-lua:<id>"),
         QStringLiteral("takari.archive_source(line, id) — Archive source line as Comment"),
-        QStringLiteral("takari.cleanup_fx(subs, id) — Remove previous FX & restore sources")
+        QStringLiteral("takari.cleanup_fx(subs, id) — Remove previous FX & restore sources"),
+        QStringLiteral("takari.audio.rms(ms) — Normalized audio RMS loudness [0..1]"),
+        QStringLiteral("takari.audio.peak(ms) — Normalized audio peak amplitude [0..1]"),
+        QStringLiteral("takari.audio.band(ms, loHz, hiHz) — Spectral energy in frequency band"),
+        QStringLiteral("takari.audio.onsets(startMs, endMs, sens) — Detected vocal/beat onset timestamps"),
+        QStringLiteral("takari.audio.bpm() — Estimated track BPM")
     });
     menu.exec(m_apiRefBtn->mapToGlobal(QPoint(0, m_apiRefBtn->height())));
 }

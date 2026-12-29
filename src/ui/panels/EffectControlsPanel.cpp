@@ -228,6 +228,30 @@ EffectControlsPanel::EffectControlsPanel(
         }
         applyPositionChange(false, true, false);
     });
+    connect(m_orgEnabled, &QCheckBox::clicked, this, [this](bool) {
+        if (m_orgEnabled->isTristate()) {
+            const QSignalBlocker b(m_orgEnabled);
+            m_orgEnabled->setTristate(false);
+            m_orgEnabled->setChecked(true);
+        }
+        applyOriginChange(false, false, true);
+    });
+    connect(m_orgX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        if (!m_syncing && !m_orgEnabled->isChecked()) {
+            const QSignalBlocker b(m_orgEnabled);
+            m_orgEnabled->setTristate(false);
+            m_orgEnabled->setChecked(true);
+        }
+        applyOriginChange(true, false, false);
+    });
+    connect(m_orgY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        if (!m_syncing && !m_orgEnabled->isChecked()) {
+            const QSignalBlocker b(m_orgEnabled);
+            m_orgEnabled->setTristate(false);
+            m_orgEnabled->setChecked(true);
+        }
+        applyOriginChange(false, true, false);
+    });
     connect(m_scaleX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleXChange(); });
     connect(m_scaleY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleYChange(); });
     connect(m_rotZ, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyRotationChange(); });
@@ -365,6 +389,9 @@ void EffectControlsPanel::refreshFromModel() {
     const QSignalBlocker b1(m_posEnabled);
     const QSignalBlocker b2(m_posX);
     const QSignalBlocker b3(m_posY);
+    const QSignalBlocker bOrgEn(m_orgEnabled);
+    const QSignalBlocker bOrgX(m_orgX);
+    const QSignalBlocker bOrgY(m_orgY);
     const QSignalBlocker b4(m_scaleX);
     const QSignalBlocker b5(m_scaleY);
     const QSignalBlocker b6(m_rotZ);
@@ -456,6 +483,10 @@ void EffectControlsPanel::refreshFromModel() {
     double posXFirst = static_cast<double>(resX) * 0.5;
     double posYFirst = static_cast<double>(resY) * 0.5;
     bool posXMixed = false, posYMixed = false;
+    bool orgEnabledFirst = false, orgEnabledMixed = false;
+    double orgXFirst = static_cast<double>(resX) * 0.5;
+    double orgYFirst = static_cast<double>(resY) * 0.5;
+    bool orgXMixed = false, orgYMixed = false;
     double scaleXFirst = 100.0, scaleYFirst = 100.0;
     bool scaleXMixed = false, scaleYMixed = false;
     double rotZFirst = 0.0, rotXFirst = 0.0, rotYFirst = 0.0;
@@ -478,7 +509,7 @@ void EffectControlsPanel::refreshFromModel() {
             rt.overallAlpha() || rt.border() || rt.shadow() || rt.blur()) {
             hasAppOv = true;
         }
-        if (rt.pos() || rt.scaleX() || rt.scaleY() || rt.rotationZ() || rt.alignment()) {
+        if (rt.pos() || rt.origin() || rt.scaleX() || rt.scaleY() || rt.rotationZ() || rt.alignment()) {
             hasTransOv = true;
         }
         if (rt.fade() || rt.rotationX() || rt.rotationY() || rt.move() || !rt.findAllTagValues("t").empty()) {
@@ -517,6 +548,10 @@ void EffectControlsPanel::refreshFromModel() {
         );
         const double px = pEn ? pos->first : defAx;
         const double py = pEn ? pos->second : defAy;
+        const auto org = rt.origin();
+        const bool oEn = org.has_value();
+        const double ox = oEn ? org->first : px;
+        const double oy = oEn ? org->second : py;
         const double sx = rt.scaleX().value_or(style ? style->scaleX : 100.0);
         const double sy = rt.scaleY().value_or(style ? style->scaleY : 100.0);
         const double rz = rt.rotationZ().value_or(style ? style->angle : 0.0);
@@ -534,6 +569,7 @@ void EffectControlsPanel::refreshFromModel() {
             opacityFirst = opPct; fadInFirst = fIn; fadOutFirst = fOut;
             c1First = c1; c2First = c2; c3First = c3; c4First = c4;
             posEnabledFirst = pEn; posXFirst = px; posYFirst = py;
+            orgEnabledFirst = oEn; orgXFirst = ox; orgYFirst = oy;
             scaleXFirst = sx; scaleYFirst = sy;
             rotZFirst = rz; rotXFirst = rx; rotYFirst = ry;
             fsFirst = fs; bordFirst = bd; shadFirst = sh; anFirst = an;
@@ -557,6 +593,9 @@ void EffectControlsPanel::refreshFromModel() {
             if (pEn != posEnabledFirst) posEnabledMixed = true;
             if (std::abs(px - posXFirst) > 0.05) posXMixed = true;
             if (std::abs(py - posYFirst) > 0.05) posYMixed = true;
+            if (oEn != orgEnabledFirst) orgEnabledMixed = true;
+            if (std::abs(ox - orgXFirst) > 0.05) orgXMixed = true;
+            if (std::abs(oy - orgYFirst) > 0.05) orgYMixed = true;
             if (std::abs(sx - scaleXFirst) > 0.05) scaleXMixed = true;
             if (std::abs(sy - scaleYFirst) > 0.05) scaleYMixed = true;
             if (std::abs(rz - rotZFirst) > 0.05) rotZMixed = true;
@@ -640,6 +679,14 @@ void EffectControlsPanel::refreshFromModel() {
 
     setDoubleOrMixed(m_posX, posXFirst, posXMixed);
     setDoubleOrMixed(m_posY, posYFirst, posYMixed);
+    if (m_orgEnabled && m_orgX && m_orgY) {
+        m_orgEnabled->setTristate(orgEnabledMixed);
+        m_orgEnabled->setCheckState(orgEnabledMixed ? Qt::PartiallyChecked : (orgEnabledFirst ? Qt::Checked : Qt::Unchecked));
+        m_orgX->setEnabled(orgEnabledFirst || orgEnabledMixed);
+        m_orgY->setEnabled(orgEnabledFirst || orgEnabledMixed);
+        setDoubleOrMixed(m_orgX, orgXFirst, orgXMixed);
+        setDoubleOrMixed(m_orgY, orgYFirst, orgYMixed);
+    }
     setDoubleOrMixed(m_scaleX, scaleXFirst, scaleXMixed);
     setDoubleOrMixed(m_scaleY, scaleYFirst, scaleYMixed);
     setDoubleOrMixed(m_rotZ, rotZFirst, rotZMixed);
@@ -1061,6 +1108,76 @@ void EffectControlsPanel::applyPositionChange(bool updateX, bool updateY, bool t
     }
 }
 
+void EffectControlsPanel::applyOriginChange(bool updateX, bool updateY, bool toggleEnabled) {
+    if (m_syncing || !m_model || !m_undoStack || !m_orgEnabled || !m_orgX || !m_orgY) {
+        return;
+    }
+    const bool enabled = m_orgEnabled->isChecked();
+    const double uiX = m_orgX->value();
+    const double uiY = m_orgY->value();
+    const bool xMixed = !m_orgX->specialValueText().isEmpty();
+    const bool yMixed = !m_orgY->specialValueText().isEmpty();
+    const double fallbackX = m_posX ? m_posX->value() : 960.0;
+    const double fallbackY = m_posY ? m_posY->value() : 540.0;
+
+    commitRichTextMutation([enabled, uiX, uiY, updateX, updateY, toggleEnabled, xMixed, yMixed, fallbackX, fallbackY](core::AssRichText& rt) {
+        if (!enabled) {
+            rt.clearOrigin();
+            return;
+        }
+        const auto existing = rt.origin();
+        const double curX = existing ? existing->first : (rt.pos() ? rt.pos()->first : fallbackX);
+        const double curY = existing ? existing->second : (rt.pos() ? rt.pos()->second : fallbackY);
+        const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
+        const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
+        rt.setOrigin(nextX, nextY);
+    }, QStringLiteral("Change Pivot Origin"), EditMergeGroup::Pos);
+}
+
+void EffectControlsPanel::triggerStopwatchForProperty(core::KeyframeProperty prop, bool pairPositionXY) {
+    if (!m_model || !m_kfPropCombo) return;
+    if (m_keyframesSection && !m_keyframesSection->isExpanded()) {
+        m_keyframesSection->setExpanded(true);
+    }
+    const int idx = m_kfPropCombo->findData(static_cast<int>(prop));
+    if (idx >= 0) {
+        m_kfPropCombo->setCurrentIndex(idx);
+    }
+    if (pairPositionXY) {
+        const auto* ev = m_model->eventAt(m_activeRow);
+        if (!ev) return;
+        const int64_t durMs = std::max<int64_t>(200, ev->durationMs());
+        const int64_t relMs = std::clamp<int64_t>(m_playheadMs - ev->start.milliseconds(), 0, durMs);
+        auto seedAxis = [&](core::KeyframeProperty axisProp) {
+            auto* tr = findTrack(axisProp);
+            if (!tr) {
+                core::KeyframeTrack created;
+                created.property = axisProp;
+                created.points.push_back(core::KeyframePoint{relMs, defaultValueForKeyframeProperty(axisProp), core::KeyframeEasing::EaseInOut, 1.0});
+                core::normalizeKeyframeTrack(created);
+                m_kfTracks.push_back(std::move(created));
+            } else {
+                const double val = core::evaluateKeyframeTrack(*tr, relMs);
+                tr->points.push_back(core::KeyframePoint{relMs, val, core::KeyframeEasing::EaseInOut, 1.0});
+                core::normalizeKeyframeTrack(*tr);
+            }
+        };
+        seedAxis(core::KeyframeProperty::PosX);
+        seedAxis(core::KeyframeProperty::PosY);
+        if (auto* tr = findTrack(core::KeyframeProperty::PosX)) {
+            for (size_t i = 0; i < tr->points.size(); ++i) {
+                if (tr->points[i].timeMs == relMs) {
+                    m_selectedKfIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        commitKeyframeTracks(QStringLiteral("Add Position Keyframe"));
+        return;
+    }
+    addKeyframeAtPlayhead(-1);
+}
+
 void EffectControlsPanel::applyScaleXChange() {
     const double val = m_scaleX->value();
     const bool uniform = m_uniformScaleBtn && m_uniformScaleBtn->isChecked();
@@ -1147,8 +1264,29 @@ double EffectControlsPanel::defaultValueForKeyframeProperty(core::KeyframeProper
         case core::KeyframeProperty::Border:    return rt.border().value_or(st ? st->outline : 2.0);
         case core::KeyframeProperty::Shadow:    return rt.shadow().value_or(st ? st->shadow : 2.0);
         case core::KeyframeProperty::Blur:      return rt.blur().value_or(0.0);
-        case core::KeyframeProperty::PosX:      return rt.pos() ? rt.pos()->first : 960.0;
-        case core::KeyframeProperty::PosY:      return rt.pos() ? rt.pos()->second : 540.0;
+        case core::KeyframeProperty::PosX:
+        case core::KeyframeProperty::PosY: {
+            if (rt.pos()) {
+                return (prop == core::KeyframeProperty::PosX) ? rt.pos()->first : rt.pos()->second;
+            }
+            int resX = 1920, resY = 1080;
+            if (m_model) {
+                if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+                    const int v = std::atoi(sx->c_str());
+                    if (v > 0) resX = v;
+                }
+                if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+                    const int v = std::atoi(sy->c_str());
+                    if (v > 0) resY = v;
+                }
+            }
+            const int an = rt.alignment().value_or(st ? st->alignment : 2);
+            const int mL = ev && ev->marginL > 0 ? ev->marginL : (st ? st->marginL : 10);
+            const int mR = ev && ev->marginR > 0 ? ev->marginR : (st ? st->marginR : 10);
+            const int mV = ev && ev->marginV > 0 ? ev->marginV : (st ? st->marginV : 10);
+            const auto [ax, ay] = core::defaultAnchorPosition(an, resX, resY, mL, mR, mV);
+            return (prop == core::KeyframeProperty::PosX) ? ax : ay;
+        }
     }
     return 100.0;
 }
@@ -1231,11 +1369,25 @@ void EffectControlsPanel::commitKeyframeTracks(const QString& description) {
 
     std::vector<BatchEditEventsCommand::RowChange> changes;
     changes.reserve(targets.size());
+    const auto activeProp = m_kfPropCombo
+        ? static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt())
+        : core::KeyframeProperty::ScaleUniform;
     for (const int r : targets) {
         const auto* cur = m_model->eventAt(r);
         if (!cur) continue;
         core::AssEvent updated = *cur;
-        if (core::applyKeyframeTracksToEvent(updated, m_kfTracks, rx, ry) && updated.text != cur->text) {
+        bool applied = false;
+        if (r == m_activeRow || targets.size() == 1 || m_kfTracks.empty()) {
+            applied = core::applyKeyframeTracksToEvent(updated, m_kfTracks, rx, ry);
+        } else {
+            auto clipTracks = core::extractKeyframeTracksFromEvent(*cur);
+            std::erase_if(clipTracks, [activeProp](const core::KeyframeTrack& t) { return t.property == activeProp; });
+            if (const auto* activeTr = findTrack(activeProp)) {
+                clipTracks.push_back(*activeTr);
+            }
+            applied = core::applyKeyframeTracksToEvent(updated, clipTracks, rx, ry);
+        }
+        if (applied && updated.text != cur->text) {
             changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
         }
     }
@@ -1271,20 +1423,14 @@ void EffectControlsPanel::addKeyframeAtPlayhead(int64_t explicitRelMs) {
 
     auto* tr = findTrack(prop);
     if (!tr) {
-        // Seed a helpful 2-keyframe animation track (start -> target) on first +KF click!
+        // Premiere/AE standard: seed a single keyframe at current playhead with the property's real current value
         core::KeyframeTrack created;
         created.property = prop;
         const double baseVal = defaultValueForKeyframeProperty(prop);
-        const double endVal = (prop == core::KeyframeProperty::ScaleUniform ||
-                               prop == core::KeyframeProperty::ScaleX ||
-                               prop == core::KeyframeProperty::ScaleY)
-                                  ? std::min(200.0, baseVal * 1.15)
-                                  : ((prop == core::KeyframeProperty::Opacity) ? 0.0 : (baseVal + 10.0));
-        created.points.push_back(core::KeyframePoint{0, baseVal, core::KeyframeEasing::EaseInOut, 1.0});
-        created.points.push_back(core::KeyframePoint{std::max<int64_t>(200, relMs > 50 ? relMs : durMs), endVal, core::KeyframeEasing::Linear, 1.0});
+        created.points.push_back(core::KeyframePoint{relMs, baseVal, core::KeyframeEasing::EaseInOut, 1.0});
         core::normalizeKeyframeTrack(created);
         m_kfTracks.push_back(std::move(created));
-        m_selectedKfIndex = 1;
+        m_selectedKfIndex = 0;
     } else {
         const double val = core::evaluateKeyframeTrack(*tr, relMs);
         tr->points.push_back(core::KeyframePoint{relMs, val, core::KeyframeEasing::EaseInOut, 1.0});
