@@ -101,11 +101,26 @@ add_library(aegicut_media STATIC
 target_include_directories(aegicut_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_media
     PUBLIC
+        aegicut_core
         Qt6::Widgets
         Qt6::OpenGLWidgets
         PkgConfig::LIBASS
         aegicut_libmpv
         PkgConfig::FFMPEG
+    PRIVATE
+        aegicut_warnings
+)
+
+# Automation 4 / LuaJIT Style & FX scripting engine (zero Qt dependency)
+add_library(aegicut_automation STATIC
+    src/automation/AutomationPlaceholder.cpp
+    src/automation/LuaScriptEngine.cpp
+)
+target_include_directories(aegicut_automation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(aegicut_automation
+    PUBLIC
+        aegicut_core
+        PkgConfig::LUAJIT
     PRIVATE
         aegicut_warnings
 )
@@ -143,6 +158,7 @@ add_library(aegicut_ui STATIC
     src/ui/dialogs/FindReplaceDialog.cpp
     src/ui/dialogs/ScriptPropertiesDialog.cpp
     src/ui/dialogs/VideoExportDialog.cpp
+    src/ui/dialogs/LuaScriptsDialog.cpp
     resources/resources.qrc
 )
 target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -153,17 +169,9 @@ target_link_libraries(aegicut_ui
         Qt6::Svg
         aegicut_core
         aegicut_media
+        aegicut_automation
     PRIVATE
         aegicut_warnings
-)
-
-add_library(aegicut_automation STATIC
-    src/automation/AutomationPlaceholder.cpp
-)
-target_include_directories(aegicut_automation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(aegicut_automation
-    PUBLIC PkgConfig::LUAJIT
-    PRIVATE aegicut_warnings
 )
 
 # Application executable

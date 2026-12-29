@@ -145,6 +145,7 @@ EffectControlsPanel::EffectControlsPanel(
     buildAppearanceSection(container, root);
     buildTransformSection(container, root);
     buildMotionFadeSection(container, root);
+    buildKeyframesSection(container, root);
 
     root->addStretch();
 
@@ -329,6 +330,15 @@ void EffectControlsPanel::setSelectedRows(const std::vector<int>& rows, int prim
         m_activeRow = m_selectedRows.front();
     }
     refreshFromModel();
+}
+
+void EffectControlsPanel::setPlayheadMs(int64_t ms) {
+    m_playheadMs = std::max<int64_t>(0, ms);
+    if (m_kfStrip && m_model) {
+        if (const auto* ev = m_model->eventAt(m_activeRow)) {
+            m_kfStrip->setRelativePlayheadMs(m_playheadMs - ev->start.milliseconds());
+        }
+    }
 }
 
 QPushButton* EffectControlsPanel::alignmentButton(int an) const noexcept {
@@ -648,6 +658,16 @@ void EffectControlsPanel::refreshFromModel() {
     } else if (auto* btn = alignmentButton(anFirst)) {
         btn->setChecked(true);
     }
+
+    if (const auto* activeEv = m_model->eventAt(m_activeRow >= 0 ? m_activeRow : targets.front())) {
+        m_kfTracks = core::extractKeyframeTracksFromEvent(*activeEv);
+    } else {
+        m_kfTracks.clear();
+    }
+    if (m_keyframesSection) {
+        m_keyframesSection->setActiveIndicator(!m_kfTracks.empty());
+    }
+    refreshKeyframeUi();
 
     m_syncing = false;
 }
@@ -1099,6 +1119,234 @@ void EffectControlsPanel::resetAllOverrides() {
     commitRichTextMutation([](core::AssRichText& rt) {
         rt.clearLeadingStyleOverrides();
     }, QStringLiteral("Reset Style Overrides"), EditMergeGroup::None);
+}
+
+core::KeyframeTrack* EffectControlsPanel::findTrack(core::KeyframeProperty prop) {
+    for (auto& tr : m_kfTracks) {
+        if (tr.property == prop) return &tr;
+    }
+    return nullptr;
+}
+
+double EffectControlsPanel::defaultValueForKeyframeProperty(core::KeyframeProperty prop) const {
+    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* st = (ev && m_model) ? m_model->document().findStyle(ev->style) : nullptr;
+    const auto rt = ev ? ev->richText() : core::AssRichText{};
+    switch (prop) {
+        case core::KeyframeProperty::ScaleUniform:
+        case core::KeyframeProperty::ScaleX:    return rt.scaleX().value_or(st ? st->scaleX : 100.0);
+        case core::KeyframeProperty::ScaleY:    return rt.scaleY().value_or(st ? st->scaleY : 100.0);
+        case core::KeyframeProperty::RotationZ: return rt.rotationZ().value_or(st ? st->angle : 0.0);
+        case core::KeyframeProperty::RotationX: return rt.rotationX().value_or(0.0);
+        case core::KeyframeProperty::RotationY: return rt.rotationY().value_or(0.0);
+        case core::KeyframeProperty::Opacity: {
+            const uint8_t al = rt.overallAlpha().value_or(st ? st->primaryColor.a : uint8_t{0});
+            return std::round((1.0 - static_cast<double>(al) / 255.0) * 100.0);
+        }
+        case core::KeyframeProperty::FontSize:  return rt.fontSize().value_or(st ? st->fontSize : 48.0);
+        case core::KeyframeProperty::Border:    return rt.border().value_or(st ? st->outline : 2.0);
+        case core::KeyframeProperty::Shadow:    return rt.shadow().value_or(st ? st->shadow : 2.0);
+        case core::KeyframeProperty::Blur:      return rt.blur().value_or(0.0);
+        case core::KeyframeProperty::PosX:      return rt.pos() ? rt.pos()->first : 960.0;
+        case core::KeyframeProperty::PosY:      return rt.pos() ? rt.pos()->second : 540.0;
+    }
+    return 100.0;
+}
+
+void EffectControlsPanel::refreshKeyframeUi() {
+    if (!m_kfPropCombo || !m_kfStrip || !m_kfTimeSpin || !m_kfValueSpin || !m_kfEasingCombo || !m_kfAccelSpin) {
+        return;
+    }
+    const bool prevSync = m_syncing;
+    m_syncing = true;
+    const QSignalBlocker bT(m_kfTimeSpin);
+    const QSignalBlocker bV(m_kfValueSpin);
+    const QSignalBlocker bE(m_kfEasingCombo);
+    const QSignalBlocker bA(m_kfAccelSpin);
+
+    const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
+    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const int64_t durMs = ev ? std::max<int64_t>(100, ev->durationMs()) : 3000;
+    const int64_t relPh = ev ? (m_playheadMs - ev->start.milliseconds()) : 0;
+
+    const auto* tr = findTrack(prop);
+    if (!tr || tr->points.empty()) {
+        m_selectedKfIndex = -1;
+        m_kfStrip->setTrackData({}, durMs, -1);
+        m_kfStrip->setRelativePlayheadMs(relPh);
+        m_kfTimeSpin->setEnabled(false);
+        m_kfValueSpin->setEnabled(false);
+        m_kfEasingCombo->setEnabled(false);
+        m_kfAccelSpin->setEnabled(false);
+        m_kfTimeSpin->setValue(0);
+        m_kfValueSpin->setValue(defaultValueForKeyframeProperty(prop));
+        if (m_kfCurvePreview) m_kfCurvePreview->setCurve(core::KeyframeEasing::Linear, 1.0);
+        m_syncing = prevSync;
+        return;
+    }
+
+    if (m_selectedKfIndex < 0 || static_cast<size_t>(m_selectedKfIndex) >= tr->points.size()) {
+        m_selectedKfIndex = 0;
+    }
+    const auto& pt = tr->points[static_cast<size_t>(m_selectedKfIndex)];
+    m_kfStrip->setTrackData(tr->points, durMs, m_selectedKfIndex);
+    m_kfStrip->setRelativePlayheadMs(relPh);
+    m_kfTimeSpin->setEnabled(true);
+    m_kfValueSpin->setEnabled(true);
+    m_kfEasingCombo->setEnabled(true);
+    m_kfTimeSpin->setValue(static_cast<int>(std::clamp<int64_t>(pt.timeMs, 0, 600000)));
+    m_kfValueSpin->setValue(pt.value);
+
+    const int eIdx = m_kfEasingCombo->findData(static_cast<int>(pt.easing));
+    if (eIdx >= 0) m_kfEasingCombo->setCurrentIndex(eIdx);
+    m_kfAccelSpin->setValue(pt.accel);
+    m_kfAccelSpin->setEnabled(pt.easing == core::KeyframeEasing::CustomAccel);
+    if (m_kfCurvePreview) {
+        m_kfCurvePreview->setCurve(pt.easing, pt.accel);
+    }
+
+    m_syncing = prevSync;
+}
+
+void EffectControlsPanel::commitKeyframeTracks(const QString& description) {
+    if (!m_model || !m_undoStack) return;
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) targets.push_back(r);
+    }
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) return;
+
+    int rx = 1920, ry = 1080;
+    if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+        const int v = std::atoi(sx->c_str());
+        if (v > 0) rx = v;
+    }
+    if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+        const int v = std::atoi(sy->c_str());
+        if (v > 0) ry = v;
+    }
+
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
+    for (const int r : targets) {
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) continue;
+        core::AssEvent updated = *cur;
+        if (core::applyKeyframeTracksToEvent(updated, m_kfTracks, rx, ry) && updated.text != cur->text) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        refreshKeyframeUi();
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after),
+            description, EditMergeGroup::Keyframes
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes),
+            QStringLiteral("%1 (%2 clips)").arg(description).arg(targets.size()),
+            EditMergeGroup::Keyframes
+        ));
+    }
+}
+
+void EffectControlsPanel::addKeyframeAtPlayhead(int64_t explicitRelMs) {
+    if (!m_model || !m_kfPropCombo) return;
+    const auto* ev = m_model->eventAt(m_activeRow);
+    if (!ev) return;
+
+    const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
+    const int64_t durMs = std::max<int64_t>(200, ev->durationMs());
+    int64_t relMs = (explicitRelMs >= 0)
+                        ? std::clamp<int64_t>(explicitRelMs, 0, durMs)
+                        : std::clamp<int64_t>(m_playheadMs - ev->start.milliseconds(), 0, durMs);
+
+    auto* tr = findTrack(prop);
+    if (!tr) {
+        // Seed a helpful 2-keyframe animation track (start -> target) on first +KF click!
+        core::KeyframeTrack created;
+        created.property = prop;
+        const double baseVal = defaultValueForKeyframeProperty(prop);
+        const double endVal = (prop == core::KeyframeProperty::ScaleUniform ||
+                               prop == core::KeyframeProperty::ScaleX ||
+                               prop == core::KeyframeProperty::ScaleY)
+                                  ? std::min(200.0, baseVal * 1.15)
+                                  : ((prop == core::KeyframeProperty::Opacity) ? 0.0 : (baseVal + 10.0));
+        created.points.push_back(core::KeyframePoint{0, baseVal, core::KeyframeEasing::EaseInOut, 1.0});
+        created.points.push_back(core::KeyframePoint{std::max<int64_t>(200, relMs > 50 ? relMs : durMs), endVal, core::KeyframeEasing::Linear, 1.0});
+        core::normalizeKeyframeTrack(created);
+        m_kfTracks.push_back(std::move(created));
+        m_selectedKfIndex = 1;
+    } else {
+        const double val = core::evaluateKeyframeTrack(*tr, relMs);
+        tr->points.push_back(core::KeyframePoint{relMs, val, core::KeyframeEasing::EaseInOut, 1.0});
+        core::normalizeKeyframeTrack(*tr);
+        for (size_t i = 0; i < tr->points.size(); ++i) {
+            if (tr->points[i].timeMs == relMs) {
+                m_selectedKfIndex = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    commitKeyframeTracks(QStringLiteral("Add Keyframe"));
+}
+
+void EffectControlsPanel::removeSelectedKeyframe() {
+    if (!m_kfPropCombo || m_selectedKfIndex < 0) return;
+    const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
+    auto* tr = findTrack(prop);
+    if (!tr || static_cast<size_t>(m_selectedKfIndex) >= tr->points.size()) return;
+    tr->points.erase(tr->points.begin() + m_selectedKfIndex);
+    if (tr->points.empty()) {
+        std::erase_if(m_kfTracks, [prop](const core::KeyframeTrack& t) { return t.property == prop; });
+        m_selectedKfIndex = -1;
+    } else {
+        m_selectedKfIndex = std::clamp(m_selectedKfIndex, 0, static_cast<int>(tr->points.size()) - 1);
+    }
+    commitKeyframeTracks(QStringLiteral("Delete Keyframe"));
+}
+
+void EffectControlsPanel::clearAllKeyframes() {
+    if (m_kfTracks.empty()) return;
+    m_kfTracks.clear();
+    m_selectedKfIndex = -1;
+    commitKeyframeTracks(QStringLiteral("Clear Keyframes"));
+}
+
+void EffectControlsPanel::applySelectedKeyframeEdits() {
+    if (m_syncing || !m_kfPropCombo || m_selectedKfIndex < 0) return;
+    const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
+    auto* tr = findTrack(prop);
+    if (!tr || static_cast<size_t>(m_selectedKfIndex) >= tr->points.size()) return;
+
+    auto& pt = tr->points[static_cast<size_t>(m_selectedKfIndex)];
+    pt.timeMs = std::max<int64_t>(0, static_cast<int64_t>(m_kfTimeSpin->value()));
+    pt.value = m_kfValueSpin->value();
+    pt.easing = static_cast<core::KeyframeEasing>(m_kfEasingCombo->currentData().toInt());
+    pt.accel = std::clamp(m_kfAccelSpin->value(), 0.1, 10.0);
+
+    m_kfAccelSpin->setEnabled(pt.easing == core::KeyframeEasing::CustomAccel);
+    if (m_kfCurvePreview) {
+        m_kfCurvePreview->setCurve(pt.easing, pt.accel);
+    }
+
+    const int64_t keptTime = pt.timeMs;
+    core::normalizeKeyframeTrack(*tr);
+    for (size_t i = 0; i < tr->points.size(); ++i) {
+        if (tr->points[i].timeMs == keptTime) {
+            m_selectedKfIndex = static_cast<int>(i);
+            break;
+        }
+    }
+    commitKeyframeTracks(QStringLiteral("Edit Keyframe"));
 }
 
 } // namespace aegicut::ui

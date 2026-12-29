@@ -94,6 +94,8 @@ public:
     void selectClipAtPlayhead();
     void setSelectionFollowsPlayhead(bool enabled);
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept { return m_selectionFollowsPlayhead; }
+    void setAudioScrubbingEnabled(bool enabled);
+    [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept { return m_audioScrubbingEnabled; }
 
     // Line & multi-clip editing
     void insertLineAtPlayhead();
@@ -118,6 +120,7 @@ public:
     void openTimingToolsDialog(TimingToolsDialog::ModeTab initialTab);
     void openFindReplaceDialog();
     void openScriptPropertiesDialog();
+    void openLuaScriptsDialog();
     void runSafeQcCleanups();
     void applyKaraokeFx(bool allKaraokeLines, const core::KaraokeFxConfig& config);
     void revertKaraokeFx();
@@ -247,6 +250,7 @@ private:
     QString m_recoveryDirOverride;
     bool m_recoveredUnsaved{false};
     bool m_selectionFollowsPlayhead{false};
+    bool m_audioScrubbingEnabled{false};
     bool m_syncingSelection{false};
     bool m_updatingFromPlayhead{false};
     bool m_explicitlyDeselected{false};
@@ -293,6 +297,7 @@ private:
 
     QMenu* m_recentFilesMenu{nullptr};
     QAction* m_followPlayheadAction{nullptr};
+    QAction* m_audioScrubAction{nullptr};
     QAction* m_premiereProfileAction{nullptr};
     QAction* m_aegisubProfileAction{nullptr};
 

@@ -159,6 +159,7 @@ signals:
     void applyFxToCurrentLineRequested(const aegicut::core::KaraokeFxConfig& config);
     void applyFxToAllLinesRequested(const aegicut::core::KaraokeFxConfig& config);
     void revertFxRequested();
+    void luaScriptsRequested();
 
 private:
     void pickFxColor(int slot);

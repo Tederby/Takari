@@ -355,6 +355,9 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
         case ShortcutAction::ToggleSnap:
             m_timeline->toggleSnapping();
             break;
+        case ShortcutAction::ToggleAudioScrubbing:
+            setAudioScrubbingEnabled(!m_audioScrubbingEnabled);
+            break;
         case ShortcutAction::SelectClipAtPlayhead:
             selectClipAtPlayhead();
             break;

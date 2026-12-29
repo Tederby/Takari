@@ -1,14 +1,212 @@
 #include "ui/panels/EffectControlsPanel.hpp"
 
 #include "core/KaraokeFxEngine.hpp"
+#include "core/KeyframeEngine.hpp"
 
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QSizePolicy>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+
 namespace aegicut::ui {
+
+// ---------------- KeyframeTrackStrip ----------------
+
+KeyframeTrackStrip::KeyframeTrackStrip(QWidget* parent)
+    : QWidget(parent) {
+    setFixedHeight(30);
+    setMouseTracking(true);
+    setToolTip(QStringLiteral("Keyframe Timeline • Click diamond to select, drag to retime, double-click to add keyframe"));
+}
+
+void KeyframeTrackStrip::setTrackData(const std::vector<core::KeyframePoint>& points, int64_t durationMs, int selectedIdx) {
+    m_points = points;
+    m_durationMs = std::max<int64_t>(100, durationMs);
+    m_selectedIdx = selectedIdx;
+    update();
+}
+
+void KeyframeTrackStrip::setRelativePlayheadMs(int64_t relMs) {
+    if (m_relPlayheadMs != relMs) {
+        m_relPlayheadMs = relMs;
+        update();
+    }
+}
+
+int KeyframeTrackStrip::msToX(int64_t ms) const noexcept {
+    constexpr int kPad = 8;
+    const int span = std::max(1, width() - kPad * 2);
+    const double frac = std::clamp(static_cast<double>(ms) / static_cast<double>(std::max<int64_t>(100, m_durationMs)), 0.0, 1.0);
+    return kPad + static_cast<int>(std::lround(frac * static_cast<double>(span)));
+}
+
+int64_t KeyframeTrackStrip::xToMs(int x) const noexcept {
+    constexpr int kPad = 8;
+    const int span = std::max(1, width() - kPad * 2);
+    const double frac = std::clamp(static_cast<double>(x - kPad) / static_cast<double>(span), 0.0, 1.0);
+    return static_cast<int64_t>(std::llround(frac * static_cast<double>(std::max<int64_t>(100, m_durationMs))));
+}
+
+int KeyframeTrackStrip::hitTestPoint(const QPoint& pos) const noexcept {
+    int best = -1;
+    int bestDist = 9;
+    for (size_t i = 0; i < m_points.size(); ++i) {
+        const int px = msToX(m_points[i].timeMs);
+        const int d = std::abs(pos.x() - px);
+        if (d < bestDist) {
+            bestDist = d;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+void KeyframeTrackStrip::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    p.fillRect(rect(), QColor(15, 17, 22));
+    p.setPen(QColor(40, 44, 56));
+    p.drawRect(rect().adjusted(0, 0, -1, -1));
+
+    const int midY = height() / 2;
+    p.setPen(QColor(46, 52, 68));
+    p.drawLine(8, midY, width() - 8, midY);
+
+    // Connecting line between first and last keyframe
+    if (m_points.size() >= 2) {
+        const int xFirst = msToX(m_points.front().timeMs);
+        const int xLast = msToX(m_points.back().timeMs);
+        p.setPen(QPen(QColor(59, 142, 234, 180), 2.0));
+        p.drawLine(xFirst, midY, xLast, midY);
+    }
+
+    // Playhead indicator
+    if (m_relPlayheadMs >= 0 && m_relPlayheadMs <= m_durationMs) {
+        const int phX = msToX(m_relPlayheadMs);
+        p.setPen(QPen(QColor(255, 178, 36, 180), 1.0));
+        p.drawLine(phX, 2, phX, height() - 2);
+    }
+
+    // Keyframe diamonds
+    for (size_t i = 0; i < m_points.size(); ++i) {
+        const int64_t tMs = (m_dragIdx == static_cast<int>(i)) ? m_dragPreviewMs : m_points[i].timeMs;
+        const int px = msToX(tMs);
+        const bool sel = (static_cast<int>(i) == m_selectedIdx);
+        const double r = sel ? 6.0 : 5.0;
+        QPolygonF diamond;
+        diamond << QPointF(px, midY - r)
+                << QPointF(px + r, midY)
+                << QPointF(px, midY + r)
+                << QPointF(px - r, midY);
+        p.setPen(QPen(sel ? QColor(255, 228, 140) : QColor(120, 180, 245), 1.4));
+        p.setBrush(sel ? QColor(255, 178, 36) : QColor(42, 86, 142));
+        p.drawPolygon(diamond);
+    }
+}
+
+void KeyframeTrackStrip::mousePressEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+    const int hit = hitTestPoint(event->position().toPoint());
+    if (hit >= 0) {
+        m_selectedIdx = hit;
+        m_dragIdx = hit;
+        m_dragPreviewMs = m_points[static_cast<size_t>(hit)].timeMs;
+        setCursor(Qt::SizeHorCursor);
+        emit keyframeSelected(hit);
+        update();
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void KeyframeTrackStrip::mouseMoveEvent(QMouseEvent* event) {
+    const QPoint pos = event->position().toPoint();
+    if (m_dragIdx >= 0) {
+        m_dragPreviewMs = xToMs(pos.x());
+        emit keyframeMoved(m_dragIdx, m_dragPreviewMs, false);
+        update();
+        event->accept();
+        return;
+    }
+    setCursor(hitTestPoint(pos) >= 0 ? Qt::SizeHorCursor : Qt::PointingHandCursor);
+}
+
+void KeyframeTrackStrip::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_dragIdx >= 0 && event->button() == Qt::LeftButton) {
+        const int idx = m_dragIdx;
+        const int64_t finalMs = m_dragPreviewMs;
+        m_dragIdx = -1;
+        setCursor(Qt::ArrowCursor);
+        emit keyframeMoved(idx, finalMs, true);
+        update();
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void KeyframeTrackStrip::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        emit keyframeAddRequested(xToMs(event->position().toPoint().x()));
+        event->accept();
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+// ---------------- KeyframeCurvePreview ----------------
+
+KeyframeCurvePreview::KeyframeCurvePreview(QWidget* parent)
+    : QWidget(parent) {
+    setFixedHeight(44);
+    setMinimumWidth(64);
+}
+
+void KeyframeCurvePreview::setCurve(core::KeyframeEasing easing, double accel) {
+    m_easing = easing;
+    m_accel = accel;
+    update();
+}
+
+void KeyframeCurvePreview::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    p.fillRect(rect(), QColor(14, 16, 21));
+    p.setPen(QColor(38, 42, 54));
+    p.drawRect(rect().adjusted(0, 0, -1, -1));
+
+    const QRectF area = QRectF(rect()).adjusted(6.0, 7.0, -6.0, -7.0);
+    // Subtle linear baseline reference
+    p.setPen(QPen(QColor(56, 62, 78, 120), 1.0, Qt::DashLine));
+    p.drawLine(area.bottomLeft(), area.topRight());
+
+    QPainterPath path;
+    constexpr int kSamples = 32;
+    for (int i = 0; i <= kSamples; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(kSamples);
+        const double yNorm = std::clamp(core::evaluateEasing(m_easing, t, m_accel), -0.15, 1.20);
+        const double x = area.left() + t * area.width();
+        const double y = area.bottom() - (yNorm / 1.15) * area.height();
+        if (i == 0) path.moveTo(x, y);
+        else path.lineTo(x, y);
+    }
+    p.setPen(QPen(QColor(255, 178, 36), 1.8));
+    p.drawPath(path);
+}
 
 void EffectControlsPanel::buildTypographySection(QWidget* container, QVBoxLayout* root) {
     // 1. Typography Section (Collapsible NLE disclosure)
@@ -345,6 +543,141 @@ void EffectControlsPanel::buildMotionFadeSection(QWidget* container, QVBoxLayout
 
     m_motionFadeSection->setContentWidget(mfBody);
     root->addWidget(m_motionFadeSection);
+}
+
+void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout* root) {
+    // 5. Keyframes & Interpolation Curves Section (compiles cleanly into ASS \t(...) & \move)
+    m_keyframesSection = new CollapsibleSection(QStringLiteral("Keyframes & Interpolation"), false, container);
+    auto* kfBody = new QWidget(m_keyframesSection);
+    auto* kfVBox = new QVBoxLayout(kfBody);
+    kfVBox->setContentsMargins(8, 6, 8, 8);
+    kfVBox->setSpacing(6);
+
+    auto* propRow = new QHBoxLayout();
+    propRow->setSpacing(4);
+    m_kfPropCombo = new QComboBox(kfBody);
+    const core::KeyframeProperty props[] = {
+        core::KeyframeProperty::ScaleUniform,
+        core::KeyframeProperty::ScaleX,
+        core::KeyframeProperty::ScaleY,
+        core::KeyframeProperty::RotationZ,
+        core::KeyframeProperty::RotationX,
+        core::KeyframeProperty::RotationY,
+        core::KeyframeProperty::Opacity,
+        core::KeyframeProperty::FontSize,
+        core::KeyframeProperty::Border,
+        core::KeyframeProperty::Shadow,
+        core::KeyframeProperty::Blur,
+        core::KeyframeProperty::PosX,
+        core::KeyframeProperty::PosY
+    };
+    for (const auto pr : props) {
+        const auto name = core::keyframePropertyDisplayName(pr);
+        m_kfPropCombo->addItem(QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())), static_cast<int>(pr));
+    }
+    installWheelScrollGuard(m_kfPropCombo);
+
+    auto* addKfBtn = new QPushButton(QStringLiteral("+ KF"), kfBody);
+    addKfBtn->setProperty("compact", true);
+    addKfBtn->setToolTip(QStringLiteral("Add keyframe at current playhead position"));
+    auto* delKfBtn = new QPushButton(QStringLiteral("Del"), kfBody);
+    delKfBtn->setProperty("compact", true);
+    auto* clearKfBtn = new QPushButton(QStringLiteral("Clear"), kfBody);
+    clearKfBtn->setProperty("compact", true);
+
+    propRow->addWidget(m_kfPropCombo, 1);
+    propRow->addWidget(addKfBtn);
+    propRow->addWidget(delKfBtn);
+    propRow->addWidget(clearKfBtn);
+    kfVBox->addLayout(propRow);
+
+    m_kfStrip = new KeyframeTrackStrip(kfBody);
+    kfVBox->addWidget(m_kfStrip);
+
+    auto* valRow = new QHBoxLayout();
+    valRow->setSpacing(4);
+    m_kfTimeSpin = new ScrubSpinBox(kfBody);
+    m_kfTimeSpin->setRange(0, 600000);
+    m_kfTimeSpin->setSingleStep(50);
+    m_kfTimeSpin->setPrefix(QStringLiteral("t "));
+    m_kfTimeSpin->setSuffix(QStringLiteral(" ms"));
+    m_kfTimeSpin->setToolTip(QStringLiteral("Keyframe timestamp relative to clip start (Enter to apply)"));
+
+    m_kfValueSpin = new ScrubDoubleSpinBox(kfBody);
+    m_kfValueSpin->setRange(-4096.0, 8192.0);
+    m_kfValueSpin->setDecimals(1);
+    m_kfValueSpin->setPrefix(QStringLiteral("val "));
+    m_kfValueSpin->setToolTip(QStringLiteral("Keyframe value (drag to scrub, click & press Enter to type)"));
+
+    valRow->addWidget(m_kfTimeSpin, 1);
+    valRow->addWidget(m_kfValueSpin, 1);
+    kfVBox->addLayout(valRow);
+
+    auto* easeRow = new QHBoxLayout();
+    easeRow->setSpacing(4);
+    m_kfEasingCombo = new QComboBox(kfBody);
+    const core::KeyframeEasing easings[] = {
+        core::KeyframeEasing::Linear,
+        core::KeyframeEasing::EaseIn,
+        core::KeyframeEasing::EaseOut,
+        core::KeyframeEasing::EaseInOut,
+        core::KeyframeEasing::Hold,
+        core::KeyframeEasing::Overshoot,
+        core::KeyframeEasing::CustomAccel
+    };
+    for (const auto ea : easings) {
+        const auto name = core::keyframeEasingDisplayName(ea);
+        m_kfEasingCombo->addItem(QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())), static_cast<int>(ea));
+    }
+    installWheelScrollGuard(m_kfEasingCombo);
+
+    m_kfAccelSpin = new ScrubDoubleSpinBox(kfBody);
+    m_kfAccelSpin->setRange(0.1, 10.0);
+    m_kfAccelSpin->setDecimals(2);
+    m_kfAccelSpin->setSingleStep(0.1);
+    m_kfAccelSpin->setValue(1.0);
+    m_kfAccelSpin->setPrefix(QStringLiteral("acc "));
+    m_kfAccelSpin->setFixedWidth(74);
+    m_kfAccelSpin->setToolTip(QStringLiteral("Custom ASS \\t acceleration exponent (<1 Ease Out, >1 Ease In)"));
+
+    easeRow->addWidget(m_kfEasingCombo, 1);
+    easeRow->addWidget(m_kfAccelSpin);
+    kfVBox->addLayout(easeRow);
+
+    m_kfCurvePreview = new KeyframeCurvePreview(kfBody);
+    kfVBox->addWidget(m_kfCurvePreview);
+
+    connect(m_kfPropCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        m_selectedKfIndex = 0;
+        refreshKeyframeUi();
+    });
+    connect(addKfBtn, &QPushButton::clicked, this, [this]() { addKeyframeAtPlayhead(-1); });
+    connect(delKfBtn, &QPushButton::clicked, this, &EffectControlsPanel::removeSelectedKeyframe);
+    connect(clearKfBtn, &QPushButton::clicked, this, &EffectControlsPanel::clearAllKeyframes);
+    connect(m_kfStrip, &KeyframeTrackStrip::keyframeSelected, this, [this](int idx) {
+        m_selectedKfIndex = idx;
+        refreshKeyframeUi();
+    });
+    connect(m_kfStrip, &KeyframeTrackStrip::keyframeAddRequested, this, [this](int64_t relMs) {
+        addKeyframeAtPlayhead(relMs);
+    });
+    connect(m_kfStrip, &KeyframeTrackStrip::keyframeMoved, this, [this](int idx, int64_t newMs, bool finalCommit) {
+        const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
+        if (auto* tr = findTrack(prop); tr && idx >= 0 && static_cast<size_t>(idx) < tr->points.size()) {
+            tr->points[static_cast<size_t>(idx)].timeMs = std::max<int64_t>(0, newMs);
+            if (finalCommit) {
+                core::normalizeKeyframeTrack(*tr);
+                commitKeyframeTracks(QStringLiteral("Move Keyframe"));
+            }
+        }
+    });
+    connect(m_kfTimeSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applySelectedKeyframeEdits(); });
+    connect(m_kfValueSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applySelectedKeyframeEdits(); });
+    connect(m_kfEasingCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { applySelectedKeyframeEdits(); });
+    connect(m_kfAccelSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applySelectedKeyframeEdits(); });
+
+    m_keyframesSection->setContentWidget(kfBody);
+    root->addWidget(m_keyframesSection);
 }
 
 } // namespace aegicut::ui

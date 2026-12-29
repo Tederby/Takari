@@ -115,6 +115,12 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_audioModeBtn->setIcon(QIcon(QStringLiteral(":/icons/spectrum.svg")));
     m_audioModeBtn->setToolTip(QStringLiteral("<b>Audio Display</b><br>Toggle A1 between PCM Waveform and 64-bin FFT Spectrogram."));
 
+    m_audioScrubBtn = new QPushButton(QStringLiteral("Audio Scrub"), this);
+    m_audioScrubBtn->setCheckable(true);
+    m_audioScrubBtn->setChecked(false);
+    m_audioScrubBtn->setProperty("compact", true);
+    m_audioScrubBtn->setToolTip(QStringLiteral("<b>Audio Scrubbing</b> (Shift+S)<br>Play short audio grains while dragging the playhead or stepping frames."));
+
     m_karaokeModeBtn = new QPushButton(QStringLiteral("Karaoke"), this);
     m_karaokeModeBtn->setObjectName(QStringLiteral("karaokeToggleBtn"));
     m_karaokeModeBtn->setCheckable(true);
@@ -143,6 +149,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(markerToolBtn);
     headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(m_audioModeBtn);
+    headerBar->addWidget(m_audioScrubBtn);
     headerBar->addWidget(m_karaokeModeBtn);
     headerBar->addStretch();
     headerBar->addWidget(zoomOutBtn);
@@ -271,6 +278,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     connect(m_audioModeBtn, &QPushButton::toggled, this, [this](bool checked) {
         m_canvas->setAudioDisplayMode(checked ? AudioDisplayMode::Spectrogram : AudioDisplayMode::Waveform);
     });
+    connect(m_audioScrubBtn, &QPushButton::toggled, this, &TimelinePanel::audioScrubbingToggled);
     connect(m_karaokeModeBtn, &QPushButton::toggled, this, [this](bool checked) {
         m_karaokeTapMode = checked;
         if (m_karaokeWorkbench) {
@@ -411,6 +419,17 @@ void TimelinePanel::setSelectionFollowsPlayhead(bool enabled) {
 
 bool TimelinePanel::isSelectionFollowsPlayhead() const noexcept {
     return m_followPlayheadBtn && m_followPlayheadBtn->isChecked();
+}
+
+void TimelinePanel::setAudioScrubbingEnabled(bool enabled) {
+    if (m_audioScrubBtn) {
+        const QSignalBlocker b(m_audioScrubBtn);
+        m_audioScrubBtn->setChecked(enabled);
+    }
+}
+
+bool TimelinePanel::isAudioScrubbingEnabled() const noexcept {
+    return m_audioScrubBtn && m_audioScrubBtn->isChecked();
 }
 
 void TimelinePanel::setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data) {

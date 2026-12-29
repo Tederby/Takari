@@ -699,9 +699,13 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
     applyAllBtn->setProperty("compact", true);
     auto* revertFxBtn = new QPushButton(QStringLiteral("Revert FX"), fxPage);
     revertFxBtn->setProperty("compact", true);
+    auto* luaFxBtn = new QPushButton(QStringLiteral("Lua FX..."), fxPage);
+    luaFxBtn->setProperty("compact", true);
+    luaFxBtn->setToolTip(QStringLiteral("Open LuaJIT Style & FX Script Studio (Ctrl+Shift+L)"));
     fxBtnRow->addWidget(applyLineBtn);
     fxBtnRow->addWidget(applyAllBtn);
     fxBtnRow->addStretch();
+    fxBtnRow->addWidget(luaFxBtn);
     fxBtnRow->addWidget(revertFxBtn);
     fxRoot->addLayout(fxBtnRow);
     fxRoot->addStretch();
@@ -740,6 +744,7 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
     connect(applyLineBtn, &QPushButton::clicked, this, [this]() { emit applyFxToCurrentLineRequested(currentFxConfig()); });
     connect(applyAllBtn, &QPushButton::clicked, this, [this]() { emit applyFxToAllLinesRequested(currentFxConfig()); });
     connect(revertFxBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::revertFxRequested);
+    connect(luaFxBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::luaScriptsRequested);
 }
 
 void KaraokeWorkbenchPanel::pickFxColor(int slot) {

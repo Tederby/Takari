@@ -91,6 +91,9 @@ public:
     void togglePlayPause();
     void setPaused(bool paused);
     void seekMs(int64_t ms);
+    void setAudioScrubbingEnabled(bool enabled);
+    [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept;
+    void scrubAudioAtMs(int64_t ms, int burstMs = 70);
     void stepFrames(int delta);
     void setPlaybackSpeed(double speed);
 

@@ -170,6 +170,8 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
                 return ShortcutAction::NextMarker;
             case Qt::Key_T:
                 return ShortcutAction::KaraokeFinalize;
+            case Qt::Key_S:
+                return ShortcutAction::ToggleAudioScrubbing;
             case Qt::Key_E:
                 return ShortcutAction::ToggleComment;
             case Qt::Key_Delete:

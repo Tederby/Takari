@@ -243,6 +243,8 @@ void MainWindow::loadSessionSettings() {
         settings.value(QStringLiteral("workspaces/active"), QStringLiteral("subtitling")).toString()
     );
     setWorkspacePreset(savedWs, true);
+    const bool savedScrub = settings.value(QStringLiteral("playback/audioScrubbing"), false).toBool();
+    setAudioScrubbingEnabled(savedScrub);
 }
 
 void MainWindow::saveSessionSettings() const {

@@ -230,6 +230,8 @@ void MainWindow::setupMenusAndToolbar() {
     subtitleMenu->addAction(QStringLiteral("Copy &Plain Text"), this, &MainWindow::copySelectedPlainText);
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("&Style Manager..."), this, &MainWindow::openStyleManagerDialog);
+    subtitleMenu->addAction(QStringLiteral("&Lua Style && FX Scripts..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L),
+                            this, &MainWindow::openLuaScriptsDialog);
     subtitleMenu->addAction(QStringLiteral("S&hift Times..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this, [this]() {
         openTimingToolsDialog(TimingToolsDialog::ModeTab::ShiftTimes);
     });
@@ -321,6 +323,12 @@ void MainWindow::setupMenusAndToolbar() {
         m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
     });
     playbackMenu->addAction(QStringLiteral("Clear Loop In / Out\tAlt+X"), this, &MainWindow::clearLoopRange);
+    playbackMenu->addSeparator();
+
+    m_audioScrubAction = playbackMenu->addAction(QStringLiteral("&Audio Scrubbing While Dragging\tShift+S"));
+    m_audioScrubAction->setCheckable(true);
+    m_audioScrubAction->setChecked(m_audioScrubbingEnabled);
+    connect(m_audioScrubAction, &QAction::toggled, this, &MainWindow::setAudioScrubbingEnabled);
     playbackMenu->addSeparator();
 
     auto* hwDecMenu = playbackMenu->addMenu(QStringLiteral("&Hardware Decoding"));

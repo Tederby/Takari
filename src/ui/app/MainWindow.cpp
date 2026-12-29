@@ -387,6 +387,7 @@ void MainWindow::setupDockWorkspace() {
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToAllLinesRequested, this,
             [this](const core::KaraokeFxConfig& cfg) { applyKaraokeFx(true, cfg); });
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::revertFxRequested, this, &MainWindow::revertKaraokeFx);
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::luaScriptsRequested, this, &MainWindow::openLuaScriptsDialog);
 
     // Review & Export QC / Deliver hooks
     connect(m_qcPanel, &QcAuditorPanel::issueSelected, this, [this](int row, int64_t ts) {
@@ -459,12 +460,20 @@ void MainWindow::setupDockWorkspace() {
     // Program Monitor <-> Timeline bidirectional sync + quick-start empty-state actions
     connect(m_programMonitor, &ProgramMonitorPanel::openMediaRequested, this, &MainWindow::openMediaFileDialog);
     connect(m_programMonitor, &ProgramMonitorPanel::openSubtitleRequested, this, &MainWindow::openSubtitleFileDialog);
-    connect(m_programMonitor, &ProgramMonitorPanel::seekRequested, this, &MainWindow::setPlayheadMs);
+    connect(m_programMonitor, &ProgramMonitorPanel::seekRequested, this, [this](int64_t ms) {
+        setPlayheadMs(ms);
+        if (m_audioScrubbingEnabled && m_programMonitor && m_programMonitor->isPaused()) {
+            m_programMonitor->scrubAudioAtMs(ms, 70);
+        }
+    });
     connect(m_programMonitor, &ProgramMonitorPanel::positionChanged, this, [this](int64_t ms) {
         m_playheadMs = ms;
         m_timeline->setPlayheadMs(ms);
         if (m_karaokeWorkbench) {
             m_karaokeWorkbench->setPlayheadMs(ms);
+        }
+        if (m_effectControls) {
+            m_effectControls->setPlayheadMs(ms);
         }
         if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs && ms >= m_loopOutMs && !m_programMonitor->isPaused()) {
             m_programMonitor->seekMs(m_loopInMs);
@@ -493,7 +502,11 @@ void MainWindow::setupDockWorkspace() {
 
     connect(m_timeline, &TimelinePanel::playheadScrubbed, this, [this](int64_t ms) {
         setPlayheadMs(ms);
+        if (m_audioScrubbingEnabled && m_programMonitor && m_programMonitor->isPaused()) {
+            m_programMonitor->scrubAudioAtMs(ms, 70);
+        }
     });
+    connect(m_timeline, &TimelinePanel::audioScrubbingToggled, this, &MainWindow::setAudioScrubbingEnabled);
     connect(m_timeline, &TimelinePanel::rowSelected, this, &MainWindow::selectRow);
     connect(m_timeline, &TimelinePanel::clipDoubleClicked, this, [this](int row) {
         selectRow(row);

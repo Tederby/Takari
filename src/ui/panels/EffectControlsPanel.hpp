@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/AssColor.hpp"
+#include "core/KeyframeEngine.hpp"
 #include "ui/widgets/NleWidgets.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/models/UndoCommands.hpp"
@@ -45,6 +46,58 @@ private:
     bool m_mixed{false};
 };
 
+// Interactive mini keyframe diamond strip for active clip [0 .. durationMs]
+class KeyframeTrackStrip : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit KeyframeTrackStrip(QWidget* parent = nullptr);
+
+    void setTrackData(const std::vector<core::KeyframePoint>& points, int64_t durationMs, int selectedIdx);
+    void setRelativePlayheadMs(int64_t relMs);
+
+signals:
+    void keyframeSelected(int index);
+    void keyframeMoved(int index, int64_t newTimeMs, bool finalCommit);
+    void keyframeAddRequested(int64_t timeMs);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+
+private:
+    [[nodiscard]] int msToX(int64_t ms) const noexcept;
+    [[nodiscard]] int64_t xToMs(int x) const noexcept;
+    [[nodiscard]] int hitTestPoint(const QPoint& pos) const noexcept;
+
+    std::vector<core::KeyframePoint> m_points;
+    int64_t m_durationMs{3000};
+    int64_t m_relPlayheadMs{0};
+    int m_selectedIdx{-1};
+    int m_dragIdx{-1};
+    int64_t m_dragPreviewMs{0};
+};
+
+// Live easing/interpolation curve preview widget
+class KeyframeCurvePreview : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit KeyframeCurvePreview(QWidget* parent = nullptr);
+
+    void setCurve(core::KeyframeEasing easing, double accel);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    core::KeyframeEasing m_easing{core::KeyframeEasing::Linear};
+    double m_accel{1.0};
+};
+
 class EffectControlsPanel : public QWidget {
     Q_OBJECT
 
@@ -53,6 +106,7 @@ public:
 
     void setActiveRow(int row);
     void setSelectedRows(const std::vector<int>& rows, int primaryRow);
+    void setPlayheadMs(int64_t ms);
     void refreshFromModel();
     void refreshStyleOptions();
 
@@ -90,12 +144,24 @@ public:
     [[nodiscard]] QDoubleSpinBox* rotationXSpin() const noexcept { return m_rotX; }
     [[nodiscard]] QDoubleSpinBox* rotationYSpin() const noexcept { return m_rotY; }
     [[nodiscard]] QPushButton* alignmentButton(int an) const noexcept;
+    [[nodiscard]] QComboBox* keyframePropertyCombo() const noexcept { return m_kfPropCombo; }
+    [[nodiscard]] QComboBox* keyframeEasingCombo() const noexcept { return m_kfEasingCombo; }
 
 private:
     void buildTypographySection(QWidget* container, QVBoxLayout* root);
     void buildAppearanceSection(QWidget* container, QVBoxLayout* root);
     void buildTransformSection(QWidget* container, QVBoxLayout* root);
     void buildMotionFadeSection(QWidget* container, QVBoxLayout* root);
+    void buildKeyframesSection(QWidget* container, QVBoxLayout* root);
+
+    void refreshKeyframeUi();
+    void commitKeyframeTracks(const QString& description);
+    void addKeyframeAtPlayhead(int64_t explicitRelMs = -1);
+    void removeSelectedKeyframe();
+    void clearAllKeyframes();
+    void applySelectedKeyframeEdits();
+    [[nodiscard]] double defaultValueForKeyframeProperty(core::KeyframeProperty prop) const;
+    [[nodiscard]] core::KeyframeTrack* findTrack(core::KeyframeProperty prop);
 
     void applyAssignedStyleChange(const QString& styleName);
     void saveCurrentLookAsStyle();
@@ -141,6 +207,19 @@ private:
     CollapsibleSection* m_appearanceSection{nullptr};
     CollapsibleSection* m_transformSection{nullptr};
     CollapsibleSection* m_motionFadeSection{nullptr};
+    CollapsibleSection* m_keyframesSection{nullptr};
+
+    // Keyframes & Interpolation
+    int64_t m_playheadMs{0};
+    std::vector<core::KeyframeTrack> m_kfTracks;
+    int m_selectedKfIndex{-1};
+    QComboBox* m_kfPropCombo{nullptr};
+    KeyframeTrackStrip* m_kfStrip{nullptr};
+    KeyframeCurvePreview* m_kfCurvePreview{nullptr};
+    QComboBox* m_kfEasingCombo{nullptr};
+    ScrubDoubleSpinBox* m_kfAccelSpin{nullptr};
+    ScrubSpinBox* m_kfTimeSpin{nullptr};
+    ScrubDoubleSpinBox* m_kfValueSpin{nullptr};
 
     // Typography
     QFontComboBox* m_fontCombo{nullptr};

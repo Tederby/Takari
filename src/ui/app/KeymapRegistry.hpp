@@ -41,6 +41,7 @@ enum class ShortcutAction {
     ToolHand,
     ToolZoom,
     ToggleSnap,
+    ToggleAudioScrubbing,
     SelectClipAtPlayhead,
     AddMarker,
     KaraokeTap,

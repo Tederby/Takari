@@ -4,6 +4,9 @@
 #include "ui/models/UndoCommands.hpp"
 
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QSettings>
+#include <QSignalBlocker>
 #include <QStatusBar>
 
 #include <algorithm>
@@ -189,11 +192,40 @@ bool MainWindow::openMediaFile(const QString& filePath) {
     return true;
 }
 
+void MainWindow::setAudioScrubbingEnabled(bool enabled) {
+    if (m_audioScrubbingEnabled == enabled) {
+        return;
+    }
+    m_audioScrubbingEnabled = enabled;
+    if (m_programMonitor) {
+        m_programMonitor->setAudioScrubbingEnabled(enabled);
+    }
+    if (m_timeline) {
+        m_timeline->setAudioScrubbingEnabled(enabled);
+    }
+    if (m_audioScrubAction) {
+        const QSignalBlocker b(m_audioScrubAction);
+        m_audioScrubAction->setChecked(enabled);
+    }
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(QStringLiteral("playback/audioScrubbing"), enabled);
+    }
+    statusBar()->showMessage(
+        enabled ? QStringLiteral("Audio Scrubbing: ON (audio plays while dragging playhead)")
+                : QStringLiteral("Audio Scrubbing: OFF"),
+        2000
+    );
+}
+
 void MainWindow::setPlayheadMs(int64_t ms) {
     m_playheadMs = std::max<int64_t>(0, ms);
     m_timeline->setPlayheadMs(m_playheadMs);
     if (m_karaokeWorkbench) {
         m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+    }
+    if (m_effectControls) {
+        m_effectControls->setPlayheadMs(m_playheadMs);
     }
     m_programMonitor->seekMs(m_playheadMs);
     m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));

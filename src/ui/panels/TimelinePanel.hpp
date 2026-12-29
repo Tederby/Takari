@@ -37,6 +37,8 @@ public:
     void toggleSnapping();
     void setSelectionFollowsPlayhead(bool enabled);
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept;
+    void setAudioScrubbingEnabled(bool enabled);
+    [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept;
     void setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data);
     void setLoopRange(int64_t inMs, int64_t outMs);
 
@@ -94,6 +96,7 @@ signals:
     void karaokeTapRequested();
     void splitAtMarkersRequested();
     void selectionFollowsPlayheadToggled(bool enabled);
+    void audioScrubbingToggled(bool enabled);
     void karaokeTapModeToggled(bool enabled);
     void karaokeTagTypeChanged(aegicut::core::KaraokeTagType tagType);
     void karaokeAutoSyllabifyRequested();
@@ -138,6 +141,7 @@ private:
     QPushButton* m_snapBtn{nullptr};
     QPushButton* m_followPlayheadBtn{nullptr};
     QPushButton* m_audioModeBtn{nullptr};
+    QPushButton* m_audioScrubBtn{nullptr};
     QPushButton* m_karaokeModeBtn{nullptr};
 
     // External Dockable Karaoke Workbench (decoupled from Timeline layout)

@@ -832,9 +832,28 @@ void ProgramMonitorPanel::seekMs(int64_t ms) {
     }
 }
 
+void ProgramMonitorPanel::setAudioScrubbingEnabled(bool enabled) {
+    if (m_videoWidget) {
+        m_videoWidget->setAudioScrubbingEnabled(enabled);
+    }
+}
+
+bool ProgramMonitorPanel::isAudioScrubbingEnabled() const noexcept {
+    return m_videoWidget && m_videoWidget->isAudioScrubbingEnabled();
+}
+
+void ProgramMonitorPanel::scrubAudioAtMs(int64_t ms, int burstMs) {
+    if (m_videoWidget) {
+        m_videoWidget->scrubAudioAtMs(ms, burstMs);
+    }
+}
+
 void ProgramMonitorPanel::stepFrames(int delta) {
     if (m_videoWidget) {
         m_videoWidget->stepFrames(delta);
+        if (m_videoWidget->isAudioScrubbingEnabled() && m_videoWidget->isPaused()) {
+            m_videoWidget->scrubAudioAtMs(m_videoWidget->positionMs(), 55);
+        }
     }
 }
 

@@ -22,6 +22,16 @@ MpvVideoWidget::MpvVideoWidget(QWidget* parent)
     qRegisterMetaType<aegicut::media::HwDecMode>();
     m_offscreenMode = (QGuiApplication::platformName() == QLatin1String("offscreen"));
     setMinimumSize(320, 180);
+    m_scrubBurstTimer = new QTimer(this);
+    m_scrubBurstTimer->setSingleShot(true);
+    connect(m_scrubBurstTimer, &QTimer::timeout, this, [this]() {
+        m_scrubBurstActive = false;
+        if (m_mpv && m_paused) {
+            int flag = 1;
+            mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+        }
+    });
+
     if (!m_offscreenMode) {
         initMpvHandle();
     }
@@ -406,7 +416,7 @@ void MpvVideoWidget::handleMpvEvents() {
                 }
             } else if (ev->reply_userdata == 3 && prop->format == MPV_FORMAT_FLAG) {
                 const bool p = (*static_cast<const int*>(prop->data)) != 0;
-                if (p != m_paused) {
+                if (!m_scrubBurstActive && p != m_paused) {
                     m_paused = p;
                     emit pausedChanged(m_paused);
                 }
@@ -599,6 +609,10 @@ void MpvVideoWidget::applyPendingSubtitle() {
 }
 
 void MpvVideoWidget::setPaused(bool paused) {
+    if (m_scrubBurstTimer && m_scrubBurstTimer->isActive()) {
+        m_scrubBurstTimer->stop();
+    }
+    m_scrubBurstActive = false;
     m_paused = paused;
     m_positionClock.restart();
     if (m_mpv) {
@@ -606,6 +620,39 @@ void MpvVideoWidget::setPaused(bool paused) {
         mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
     }
     emit pausedChanged(m_paused);
+}
+
+void MpvVideoWidget::setAudioScrubbingEnabled(bool enabled) noexcept {
+    m_audioScrubEnabled = enabled;
+    if (!enabled && m_scrubBurstActive) {
+        if (m_scrubBurstTimer) m_scrubBurstTimer->stop();
+        m_scrubBurstActive = false;
+        if (m_mpv && m_paused) {
+            int flag = 1;
+            mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+        }
+    }
+}
+
+void MpvVideoWidget::scrubAudioAtMs(int64_t ms, int burstMs) {
+    if (!m_audioScrubEnabled || !m_paused || !m_mediaLoaded || !m_mpv || m_offscreenMode) {
+        return;
+    }
+    if (m_scrubThrottleClock.isValid() && m_scrubThrottleClock.elapsed() < 45) {
+        return;
+    }
+    m_scrubThrottleClock.restart();
+    const int64_t clamped = std::max<int64_t>(0, ms);
+    const QByteArray secStr = QByteArray::number(static_cast<double>(clamped) / 1000.0, 'f', 3);
+    const char* cmd[] = {"seek", secStr.constData(), "absolute", "exact", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+
+    m_scrubBurstActive = true;
+    int playFlag = 0;
+    mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &playFlag);
+    if (m_scrubBurstTimer) {
+        m_scrubBurstTimer->start(std::clamp(burstMs, 35, 160));
+    }
 }
 
 void MpvVideoWidget::togglePlayPause() {
