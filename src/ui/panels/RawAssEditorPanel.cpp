@@ -171,6 +171,8 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_validationLabel = new FixedBadgeLabel(QStringLiteral("Tags OK"), 78, 20, this);
     m_cpsLabel = new FixedBadgeLabel(QStringLiteral("0.0 CPS"), 68, 20, this);
+    m_cplLabel = new FixedBadgeLabel(QStringLiteral("0 CPL • 1L"), 76, 20, this);
+    m_cplLabel->setToolTip(QStringLiteral("Max Characters Per Line (CPL) and wrapped line count (target <= 42 CPL, <= 2L)"));
 
     topBar->addWidget(m_cleanModeBtn);
     topBar->addWidget(m_rawModeBtn);
@@ -181,6 +183,7 @@ RawAssEditorPanel::RawAssEditorPanel(
     topBar->addStretch();
     topBar->addWidget(m_validationLabel);
     topBar->addWidget(m_cpsLabel);
+    topBar->addWidget(m_cplLabel);
 
     // Row 2a: Timing strip (generous 98px monospace Start/End so 0:00:05.74 never clips!)
     auto* timingBar = new QHBoxLayout();
@@ -761,6 +764,24 @@ void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
         m_cpsLabel->setBadge(cpsText, BadgeLevel::Warn);
     } else {
         m_cpsLabel->setBadge(cpsText, BadgeLevel::Ok);
+    }
+
+    if (m_cplLabel) {
+        const QString vis = QString::fromStdString(ev.visibleText());
+        const QStringList lines = vis.split(QStringLiteral("\\N"), Qt::KeepEmptyParts);
+        int maxCpl = 0;
+        for (const QString& ln : lines) {
+            maxCpl = std::max<int>(maxCpl, static_cast<int>(ln.size()));
+        }
+        const int lineCount = std::max<int>(1, static_cast<int>(lines.size()));
+        const QString cplText = QStringLiteral("%1 CPL • %2L").arg(maxCpl).arg(lineCount);
+        if (maxCpl > 50 || lineCount > 2) {
+            m_cplLabel->setBadge(cplText, BadgeLevel::Error);
+        } else if (maxCpl > 42) {
+            m_cplLabel->setBadge(cplText, BadgeLevel::Warn);
+        } else {
+            m_cplLabel->setBadge(cplText, BadgeLevel::Ok);
+        }
     }
 
     const auto rt = ev.richText();

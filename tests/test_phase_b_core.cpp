@@ -361,3 +361,76 @@ TEST(SubtitleFormatsTest, BroadFormatImportExportVttSbvSubLrcTtml) {
     ASSERT_EQ(autoDoc.eventCount(), 1u);
     EXPECT_EQ(autoDoc.eventAt(0).start.milliseconds(), 1250);
 }
+
+TEST(QcAndFormatOverhaulRegression, SubMillisecondParsingAndQcProfilesAndVectorExemption) {
+    // 1. Sub-100ms leading-zero fractional parsing (e.g. .005 must be 5ms, not 500ms)
+    const std::string vtt =
+        "WEBVTT\n\n"
+        "00:01.005 --> 00:02.050\n"
+        "Tiny ms\n\n";
+    const auto vttDoc = importFromVtt(vtt);
+    ASSERT_EQ(vttDoc.eventCount(), 1u);
+    EXPECT_EQ(vttDoc.eventAt(0).start.milliseconds(), 1005);
+    EXPECT_EQ(vttDoc.eventAt(0).end.milliseconds(), 2050);
+
+    // 2. QcAnalyzer: \p1 vector drawing exempt from CPS/CPL, nested overlap caught, Netflix HighCpl & ShortGap
+    AssDocument doc = AssDocument::createDefault();
+    // Row 0: Vector drawing (should NOT trigger HighCps or HighCpl)
+    AssEvent vec;
+    vec.start = AssTime(0);
+    vec.end = AssTime(1000);
+    vec.text = "{\\p1}m 0 0 l 100 0 100 100 0 100 m 10 10 l 90 10 90 90 10 90{\\p0}";
+    doc.setEvent(0, vec);
+
+    // Row 1: Wide line (50 chars > Netflix 42 CPL) spanning 1000..6000
+    AssEvent longSpan;
+    longSpan.start = AssTime(1000);
+    longSpan.end = AssTime(6000);
+    longSpan.text = "This subtitle line intentionally exceeds forty two characters.";
+    doc.insertEvent(doc.eventCount(), longSpan);
+
+    // Row 2: Short line inside Row 1 (1500..2500) -> overlaps Row 1
+    AssEvent nestedA;
+    nestedA.start = AssTime(1500);
+    nestedA.end = AssTime(2500);
+    nestedA.text = "Nested A";
+    doc.insertEvent(doc.eventCount(), nestedA);
+
+    // Row 3: Starts at 3000..3500 -> does not overlap Row 2, MUST still catch nested overlap with Row 1
+    AssEvent nestedB;
+    nestedB.start = AssTime(3000);
+    nestedB.end = AssTime(3500);
+    nestedB.text = "Nested B";
+    doc.insertEvent(doc.eventCount(), nestedB);
+
+    // Row 4: Starts 40ms after Row 1 ends (6040..8000) -> Netflix ShortGap (< 83ms)
+    AssEvent tightGap;
+    tightGap.start = AssTime(6040);
+    tightGap.end = AssTime(8000);
+    tightGap.text = "Tight gap line";
+    doc.insertEvent(doc.eventCount(), tightGap);
+
+    const auto report = analyzeDocumentQc(doc, qcThresholdsForProfile(QcProfile::Netflix));
+    bool sawVectorIssue = false;
+    bool sawHighCpl = false;
+    bool sawNestedBOverlap = false;
+    bool sawShortGap = false;
+    for (const auto& issue : report.issues) {
+        if (issue.row == 0 && (issue.category == QcCategory::HighCps || issue.category == QcCategory::HighCpl)) {
+            sawVectorIssue = true;
+        }
+        if (issue.row == 1 && issue.category == QcCategory::HighCpl) {
+            sawHighCpl = true;
+        }
+        if (issue.row == 3 && issue.category == QcCategory::SameLayerOverlap) {
+            sawNestedBOverlap = true;
+        }
+        if (issue.row == 4 && issue.category == QcCategory::ShortGap) {
+            sawShortGap = true;
+        }
+    }
+    EXPECT_FALSE(sawVectorIssue);
+    EXPECT_TRUE(sawHighCpl);
+    EXPECT_TRUE(sawNestedBOverlap);
+    EXPECT_TRUE(sawShortGap);
+}

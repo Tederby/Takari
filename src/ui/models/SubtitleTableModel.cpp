@@ -54,9 +54,34 @@ void SubtitleTableModel::setTagDisplayMode(GridTagDisplayMode mode) {
     }
 }
 
+const SubtitleTableModel::RowDisplayCache& SubtitleTableModel::rowCache(int row) const {
+    const size_t n = m_document.eventCount();
+    if (m_rowCache.size() != n) {
+        m_rowCache.assign(n, RowDisplayCache{});
+    }
+    auto& c = m_rowCache[static_cast<size_t>(row)];
+    if (!c.valid) {
+        const auto& ev = m_document.eventAt(static_cast<size_t>(row));
+        c.cleanText = formatGridTextForDisplay(ev, GridTagDisplayMode::Clean);
+        c.iconText = formatGridTextForDisplay(ev, GridTagDisplayMode::Icon);
+        c.cps = ev.charactersPerSecond();
+        c.invalidTiming = (ev.type == core::AssEventType::Dialogue && ev.durationMs() <= 0);
+        c.unclosedBrace = ev.richText().hasUnclosedBraces();
+        c.valid = true;
+    }
+    return c;
+}
+
+void SubtitleTableModel::invalidateRowCache(int row) {
+    if (row >= 0 && static_cast<size_t>(row) < m_rowCache.size()) {
+        m_rowCache[static_cast<size_t>(row)].valid = false;
+    }
+}
+
 void SubtitleTableModel::setDocument(core::AssDocument document) {
     beginResetModel();
     m_document = std::move(document);
+    m_rowCache.clear();
     endResetModel();
     emit documentReset();
 }
@@ -102,11 +127,14 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
             case ColActor:
                 return QString::fromStdString(ev.actor);
             case ColCps:
-                return QString::number(ev.charactersPerSecond(), 'f', 1);
+                return QString::number(rowCache(index.row()).cps, 'f', 1);
             case ColText:
-                return (role == Qt::EditRole)
-                           ? QString::fromStdString(ev.text)
-                           : formatGridTextForDisplay(ev, m_tagDisplayMode);
+                if (role == Qt::EditRole || m_tagDisplayMode == GridTagDisplayMode::Raw) {
+                    return QString::fromStdString(ev.text);
+                }
+                return (m_tagDisplayMode == GridTagDisplayMode::Clean)
+                           ? rowCache(index.row()).cleanText
+                           : rowCache(index.row()).iconText;
             default:
                 return {};
         }
@@ -132,7 +160,7 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
             return QBrush(QColor(130, 140, 165));
         }
         if (index.column() == ColCps) {
-            const double cps = ev.charactersPerSecond();
+            const double cps = rowCache(index.row()).cps;
             if (cps > 20.0) {
                 return QBrush(QColor(235, 95, 95));
             }
@@ -140,6 +168,13 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
                 return QBrush(QColor(235, 185, 85));
             }
             return QBrush(QColor(115, 200, 130));
+        }
+    }
+
+    if (role == Qt::BackgroundRole) {
+        const auto& rc = rowCache(index.row());
+        if (rc.invalidTiming || rc.unclosedBrace) {
+            return QBrush(QColor(110, 34, 42, 65));
         }
     }
 
@@ -312,6 +347,7 @@ void SubtitleTableModel::replaceEvent(int row, const core::AssEvent& event) {
         return;
     }
     m_document.setEvent(static_cast<size_t>(row), event);
+    invalidateRowCache(row);
     emit dataChanged(index(row, 0), index(row, ColCount - 1));
     emit eventModified(row);
 }
@@ -320,6 +356,7 @@ void SubtitleTableModel::insertEvent(int row, const core::AssEvent& event) {
     const int clamped = std::clamp(row, 0, rowCount());
     beginInsertRows(QModelIndex(), clamped, clamped);
     m_document.insertEvent(static_cast<size_t>(clamped), event);
+    m_rowCache.clear();
     endInsertRows();
     emit eventModified(clamped);
 }
@@ -330,6 +367,7 @@ void SubtitleTableModel::removeEvent(int row) {
     }
     beginRemoveRows(QModelIndex(), row, row);
     m_document.removeEvent(static_cast<size_t>(row));
+    m_rowCache.clear();
     endRemoveRows();
 }
 

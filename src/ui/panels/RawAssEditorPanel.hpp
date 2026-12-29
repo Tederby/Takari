@@ -121,6 +121,7 @@ private:
     QLabel* m_refLabel{nullptr};
     QLabel* m_karaokeGuardLabel{nullptr};
     FixedBadgeLabel* m_cpsLabel{nullptr};
+    FixedBadgeLabel* m_cplLabel{nullptr};
     FixedBadgeLabel* m_validationLabel{nullptr};
     QPlainTextEdit* m_cleanTextEdit{nullptr};
     QPlainTextEdit* m_textEdit{nullptr};

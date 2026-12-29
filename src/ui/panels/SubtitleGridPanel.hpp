@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QSortFilterProxyModel>
 #include <QTableView>
+#include <QTimer>
 #include <QWidget>
 
 #include <set>
@@ -92,6 +93,7 @@ private:
     SubtitleTableModel* m_model{nullptr};
     SubtitleFilterProxyModel* m_proxy{nullptr};
     QLineEdit* m_searchEdit{nullptr};
+    QTimer* m_searchDebounceTimer{nullptr};
     QComboBox* m_styleFilter{nullptr};
     QComboBox* m_kindFilter{nullptr};
     QLabel* m_countLabel{nullptr};

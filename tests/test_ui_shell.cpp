@@ -1114,6 +1114,31 @@ private slots:
         win.revertActiveLuaScriptFx(quickFxId);
         QCOMPARE(win.model()->rowCount(), rowsPreQuickFx);
 
+        // 10b. Pro UX Overhaul regression: Timeline marker navigation + VideoExportDialog GPU NVENC & Range Render
+        win.timeline()->clearMarkers();
+        win.timeline()->canvas()->setPlayheadMs(0);
+        win.timeline()->addMarkerAt(1500, QStringLiteral("Intro"));
+        win.timeline()->addMarkerAt(4500, QStringLiteral("Chorus"));
+        win.timeline()->jumpToNextMarker();
+        QCOMPARE(win.timeline()->canvas()->playheadMs(), int64_t{1500});
+        win.timeline()->jumpToNextMarker();
+        QCOMPARE(win.timeline()->canvas()->playheadMs(), int64_t{4500});
+        win.timeline()->jumpToPrevMarker();
+        QCOMPARE(win.timeline()->canvas()->playheadMs(), int64_t{1500});
+
+        VideoExportDialog exportDlg(win.model()->document(), QStringLiteral("/tmp/demo.mp4"), 60000, &win);
+        const int nvencIdx = exportDlg.videoCodecCombo()->findData(QStringLiteral("h264_nvenc"));
+        QVERIFY(nvencIdx >= 0);
+        exportDlg.videoCodecCombo()->setCurrentIndex(nvencIdx);
+        exportDlg.setRenderRange(true, QStringLiteral("0:00:05.00"), QStringLiteral("0:00:15.00"));
+        const QStringList nvArgs = exportDlg.buildFfmpegArguments(QStringLiteral("/tmp/sub=1.ass"));
+        QVERIFY(nvArgs.contains(QStringLiteral("h264_nvenc")));
+        QVERIFY(nvArgs.contains(QStringLiteral("-cq")));
+        QVERIFY(nvArgs.contains(QStringLiteral("-ss")));
+        QVERIFY(nvArgs.contains(QStringLiteral("5.000")));
+        QVERIFY(nvArgs.contains(QStringLiteral("-to")));
+        QVERIFY(nvArgs.contains(QStringLiteral("15.000")));
+
         // 11. Regression guard: window minimumSizeHint height must stay compact across ALL 5 workspaces
         //     (prevents QMainWindow vertical overflow past screen bottom on 1080p@125% DPI / top-taskbar setups)
         win.luaStudioPanel()->visualBuilder()->liveLuaPreview()->setVisible(true);

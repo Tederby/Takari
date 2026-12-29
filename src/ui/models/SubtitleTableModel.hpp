@@ -56,7 +56,20 @@ signals:
     void documentReset();
 
 private:
+    struct RowDisplayCache {
+        QString cleanText;
+        QString iconText;
+        double cps{0.0};
+        bool invalidTiming{false};
+        bool unclosedBrace{false};
+        bool valid{false};
+    };
+
+    const RowDisplayCache& rowCache(int row) const;
+    void invalidateRowCache(int row);
+
     core::AssDocument m_document;
+    mutable std::vector<RowDisplayCache> m_rowCache;
     QUndoStack* m_undoStack{nullptr};
     GridTagDisplayMode m_tagDisplayMode{GridTagDisplayMode::Clean};
 };

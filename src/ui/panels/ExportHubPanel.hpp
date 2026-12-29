@@ -24,6 +24,9 @@ signals:
     void exportSrtRequested();
     void exportVttRequested();
     void exportYttRequested();
+    void exportTtmlRequested();
+    void exportLrcRequested();
+    void exportSbvRequested();
     void exportTxtRequested();
     void videoExportRequested();
     void importSrtRequested();

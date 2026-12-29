@@ -27,7 +27,38 @@ std::string formatDecimal(double v, int prec = 1) {
     return oss.str();
 }
 
+int maxLineCplUtf8(std::string_view text) {
+    int maxLen = 0;
+    int cur = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (i + 1 < text.size() && text[i] == '\\' && (text[i + 1] == 'N' || text[i + 1] == 'n')) {
+            maxLen = std::max(maxLen, cur);
+            cur = 0;
+            ++i;
+            continue;
+        }
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {
+            ++cur;
+        }
+    }
+    return std::max(maxLen, cur);
+}
+
 } // namespace
+
+QcThresholds qcThresholdsForProfile(QcProfile profile) noexcept {
+    switch (profile) {
+        case QcProfile::Fansub:
+            return QcThresholds{20.0, 700, 7000, 2, 0, 0};
+        case QcProfile::Netflix:
+            return QcThresholds{17.0, 833, 7000, 2, 42, 83};
+        case QcProfile::Broadcast:
+            return QcThresholds{15.0, 1000, 6000, 2, 38, 80};
+        case QcProfile::Karaoke:
+            return QcThresholds{35.0, 300, 12000, 3, 0, 0};
+    }
+    return QcThresholds{};
+}
 
 QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& thresholds) {
     QcReport report;
@@ -146,6 +177,17 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
                 });
             }
 
+            if (thresholds.maxCpl > 0) {
+                const int cpl = maxLineCplUtf8(visible);
+                if (cpl > thresholds.maxCpl) {
+                    pushIssue(QcIssue{
+                        i, startMs, QcSeverity::Warning, QcCategory::HighCpl,
+                        "Line too wide (" + std::to_string(cpl) + " CPL)",
+                        "Exceeds " + std::to_string(thresholds.maxCpl) + " characters-per-line profile limit."
+                    });
+                }
+            }
+
             if (!visible.empty() && (visible.front() == ' ' || visible.back() == ' ')) {
                 pushIssue(QcIssue{
                     i, startMs, QcSeverity::Info, QcCategory::OuterWhitespace,
@@ -182,6 +224,19 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
                         "Overlap on Layer " + std::to_string(layer) + " (" + std::to_string(overlapMs) + " ms)",
                         "Overlaps with line #" + std::to_string(maxEndRow + 1) + " on the same layer."
                     });
+                } else if (thresholds.minGapMs > 0) {
+                    const int64_t gapMs = spans[k].startMs - maxEndMs;
+                    if (gapMs > 0 && gapMs < thresholds.minGapMs) {
+                        pushIssue(QcIssue{
+                            spans[k].row,
+                            spans[k].startMs,
+                            QcSeverity::Info,
+                            QcCategory::ShortGap,
+                            "Tight gap (" + std::to_string(gapMs) + " ms)",
+                            "Gap after line #" + std::to_string(maxEndRow + 1) + " is below " +
+                                std::to_string(thresholds.minGapMs) + " ms profile minimum."
+                        });
+                    }
                 }
                 if (spans[k].endMs > maxEndMs) {
                     maxEndMs = spans[k].endMs;

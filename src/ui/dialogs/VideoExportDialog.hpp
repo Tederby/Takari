@@ -42,6 +42,8 @@ public:
     // Pure helper exposed for unit tests & verification
     [[nodiscard]] static QString escapePathForFfmpegFilter(const QString& path);
     [[nodiscard]] QStringList buildFfmpegArguments(const QString& tempAssPath) const;
+    [[nodiscard]] QComboBox* videoCodecCombo() const noexcept { return m_videoCodecCombo; }
+    void setRenderRange(bool enabled, const QString& startTime, const QString& endTime);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -60,6 +62,8 @@ private:
     int64_t m_mediaDurationMs{0};
     QString m_tempAssPath;
     QString m_stdoutBuffer;
+    QString m_lastSpeedText;
+    int64_t m_activeDurationMs{0};
     bool m_userCancelled{false};
 
     QProcess* m_process{nullptr};
@@ -74,6 +78,9 @@ private:
     ScrubSpinBox* m_crfSpin{nullptr};
     QComboBox* m_presetCombo{nullptr};
     QComboBox* m_audioModeCombo{nullptr};
+    QCheckBox* m_rangeRenderCheck{nullptr};
+    QLineEdit* m_rangeStartEdit{nullptr};
+    QLineEdit* m_rangeEndEdit{nullptr};
 
     // Softsub MKV options
     QLineEdit* m_softLangEdit{nullptr};
@@ -85,6 +92,7 @@ private:
     QProgressBar* m_progressBar{nullptr};
     QLabel* m_statusLabel{nullptr};
     QPlainTextEdit* m_logView{nullptr};
+    QPushButton* m_openFolderBtn{nullptr};
     QPushButton* m_startBtn{nullptr};
     QPushButton* m_cancelBtn{nullptr};
     QPushButton* m_closeBtn{nullptr};

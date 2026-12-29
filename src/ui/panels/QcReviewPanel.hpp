@@ -22,6 +22,8 @@ public:
     explicit QcAuditorPanel(SubtitleTableModel* model, QWidget* parent = nullptr);
 
     void refreshAudit();
+    void setQcProfile(core::QcProfile profile);
+    [[nodiscard]] core::QcProfile activeProfile() const noexcept;
     [[nodiscard]] const core::QcReport& lastReport() const noexcept { return m_report; }
     [[nodiscard]] QListWidget* issueList() const noexcept { return m_issueList; }
 
@@ -37,6 +39,7 @@ private:
     SubtitleTableModel* m_model{nullptr};
     core::QcReport m_report;
     QLabel* m_summaryLabel{nullptr};
+    QComboBox* m_profileCombo{nullptr};
     QComboBox* m_severityFilter{nullptr};
     QListWidget* m_issueList{nullptr};
 };

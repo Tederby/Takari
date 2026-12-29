@@ -425,7 +425,7 @@ void MainWindow::setupDockWorkspace() {
         dock->setMinimumHeight(minH);
         connect(dock, &QDockWidget::visibilityChanged, this, [this](bool) {
             updateEmptyWorkspaceOverlay();
-        });
+        }, Qt::QueuedConnection);
     };
 
     // Dockable Preview / Program Monitor (can float, tile, or dock anywhere like Premiere Pro)
@@ -633,6 +633,9 @@ void MainWindow::setupDockWorkspace() {
     connect(m_exportPanel, &ExportHubPanel::exportSrtRequested, this, &MainWindow::exportSrtFileDialog);
     connect(m_exportPanel, &ExportHubPanel::exportVttRequested, this, &MainWindow::exportVttFileDialog);
     connect(m_exportPanel, &ExportHubPanel::exportYttRequested, this, &MainWindow::exportYttFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::exportTtmlRequested, this, &MainWindow::exportTtmlFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::exportLrcRequested, this, &MainWindow::exportLrcFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::exportSbvRequested, this, &MainWindow::exportSbvFileDialog);
     connect(m_exportPanel, &ExportHubPanel::exportTxtRequested, this, &MainWindow::exportTxtFileDialog);
     connect(m_exportPanel, &ExportHubPanel::videoExportRequested, this, &MainWindow::openVideoExportDialog);
     connect(m_exportPanel, &ExportHubPanel::importSrtRequested, this, &MainWindow::importSrtFileDialog);

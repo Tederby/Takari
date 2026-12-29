@@ -4,6 +4,8 @@
 
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -94,8 +96,13 @@ VideoExportDialog::VideoExportDialog(
     hardForm->setSpacing(6);
 
     m_videoCodecCombo = new QComboBox(hardPage);
-    m_videoCodecCombo->addItem(QStringLiteral("H.264 (libx264) — Maximum compatibility"), QStringLiteral("libx264"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.265 / HEVC (libx265) — Smaller file size"), QStringLiteral("libx265"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.264 CPU (libx264) — Maximum compatibility"), QStringLiteral("libx264"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.265 / HEVC CPU (libx265) — Smaller file size"), QStringLiteral("libx265"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.264 NVIDIA GPU (h264_nvenc) — 5-10x faster"), QStringLiteral("h264_nvenc"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.265 NVIDIA GPU (hevc_nvenc) — Fast HEVC"), QStringLiteral("hevc_nvenc"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.264 Intel QuickSync (h264_qsv) — Hardware"), QStringLiteral("h264_qsv"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.264 AMD AMF (h264_amf) — Hardware"), QStringLiteral("h264_amf"));
+    m_videoCodecCombo->addItem(QStringLiteral("H.264 Linux VA-API (h264_vaapi) — Hardware"), QStringLiteral("h264_vaapi"));
     hardForm->addRow(QStringLiteral("Video Codec"), m_videoCodecCombo);
 
     m_crfSpin = new ScrubSpinBox(hardPage);
@@ -120,6 +127,27 @@ VideoExportDialog::VideoExportDialog(
     m_audioModeCombo->addItem(QStringLiteral("Copy original audio stream (Lossless & fast)"), QStringLiteral("copy"));
     m_audioModeCombo->addItem(QStringLiteral("Encode AAC 192 kbps (Best MP4 compatibility)"), QStringLiteral("aac"));
     hardForm->addRow(QStringLiteral("Audio"), m_audioModeCombo);
+
+    auto* rangeRow = new QHBoxLayout();
+    rangeRow->setSpacing(6);
+    m_rangeRenderCheck = new QCheckBox(QStringLiteral("Range Only"), hardPage);
+    m_rangeRenderCheck->setToolTip(QStringLiteral("Render only a short time range for fast QC preview"));
+    m_rangeStartEdit = new QLineEdit(QStringLiteral("0:00:00.00"), hardPage);
+    m_rangeStartEdit->setFixedWidth(92);
+    m_rangeStartEdit->setEnabled(false);
+    m_rangeEndEdit = new QLineEdit(QStringLiteral("0:00:30.00"), hardPage);
+    m_rangeEndEdit->setFixedWidth(92);
+    m_rangeEndEdit->setEnabled(false);
+    rangeRow->addWidget(m_rangeRenderCheck);
+    rangeRow->addWidget(m_rangeStartEdit);
+    rangeRow->addWidget(new QLabel(QStringLiteral("to"), hardPage));
+    rangeRow->addWidget(m_rangeEndEdit);
+    rangeRow->addStretch();
+    hardForm->addRow(QStringLiteral("Time Range"), rangeRow);
+    connect(m_rangeRenderCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_rangeStartEdit->setEnabled(on);
+        m_rangeEndEdit->setEnabled(on);
+    });
 
     m_optionsStack->addWidget(hardPage);
 
@@ -170,6 +198,10 @@ VideoExportDialog::VideoExportDialog(
 
     // 4. Footer Buttons
     auto* btnRow = new QHBoxLayout();
+    m_openFolderBtn = new QPushButton(QStringLiteral("Open Folder"), this);
+    m_openFolderBtn->setEnabled(false);
+    m_openFolderBtn->setToolTip(QStringLiteral("Reveal the exported file's folder in the system file manager"));
+    btnRow->addWidget(m_openFolderBtn);
     btnRow->addStretch();
     m_startBtn = new QPushButton(QStringLiteral("Start Export"), this);
     m_startBtn->setDefault(true);
@@ -249,6 +281,12 @@ VideoExportDialog::VideoExportDialog(
         }
     });
 
+    connect(m_openFolderBtn, &QPushButton::clicked, this, [this]() {
+        const QString outDir = QFileInfo(m_outputFileEdit->text().trimmed()).absolutePath();
+        if (!outDir.isEmpty()) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(outDir));
+        }
+    });
     connect(m_startBtn, &QPushButton::clicked, this, &VideoExportDialog::startExport);
     connect(m_cancelBtn, &QPushButton::clicked, this, &VideoExportDialog::cancelExport);
     connect(m_closeBtn, &QPushButton::clicked, this, &QDialog::close);
@@ -283,15 +321,33 @@ QString VideoExportDialog::escapePathForFfmpegFilter(const QString& path) {
     return out;
 }
 
+void VideoExportDialog::setRenderRange(bool enabled, const QString& startTime, const QString& endTime) {
+    if (m_rangeRenderCheck) {
+        m_rangeRenderCheck->setChecked(enabled);
+    }
+    if (m_rangeStartEdit) {
+        m_rangeStartEdit->setText(startTime);
+    }
+    if (m_rangeEndEdit) {
+        m_rangeEndEdit->setText(endTime);
+    }
+}
+
 QStringList VideoExportDialog::buildFfmpegArguments(const QString& tempAssPath) const {
     QStringList args;
     args << QStringLiteral("-y")
          << QStringLiteral("-hide_banner")
          << QStringLiteral("-nostats")
-         << QStringLiteral("-progress") << QStringLiteral("pipe:1")
-         << QStringLiteral("-i") << m_sourceVideoEdit->text().trimmed();
+         << QStringLiteral("-progress") << QStringLiteral("pipe:1");
 
     const bool isSoft = (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::SoftsubMkvMux));
+    const QString vcodec = m_videoCodecCombo->currentData().toString();
+    if (!isSoft && vcodec == QStringLiteral("h264_vaapi")) {
+        args << QStringLiteral("-vaapi_device") << QStringLiteral("/dev/dri/renderD128");
+    }
+
+    args << QStringLiteral("-i") << m_sourceVideoEdit->text().trimmed();
+
     if (isSoft) {
         args << QStringLiteral("-i") << tempAssPath;
         if (m_softKeepExistingSubsCheck->isChecked()) {
@@ -322,14 +378,53 @@ QStringList VideoExportDialog::buildFfmpegArguments(const QString& tempAssPath) 
                  << QStringLiteral("-disposition:s:0") << QStringLiteral("default");
         }
     } else {
-        const QString escapedAss = escapePathForFfmpegFilter(tempAssPath);
-        args << QStringLiteral("-vf") << QStringLiteral("ass=filename=%1").arg(escapedAss);
+        if (m_rangeRenderCheck && m_rangeRenderCheck->isChecked()) {
+            const auto startOpt = core::AssTime::parse(m_rangeStartEdit->text().trimmed().toStdString());
+            const auto endOpt = core::AssTime::parse(m_rangeEndEdit->text().trimmed().toStdString());
+            if (startOpt && endOpt && endOpt->milliseconds() > startOpt->milliseconds()) {
+                args << QStringLiteral("-ss") << QString::number(static_cast<double>(startOpt->milliseconds()) / 1000.0, 'f', 3)
+                     << QStringLiteral("-to") << QString::number(static_cast<double>(endOpt->milliseconds()) / 1000.0, 'f', 3);
+            }
+        }
 
-        const QString vcodec = m_videoCodecCombo->currentData().toString();
-        args << QStringLiteral("-c:v") << vcodec
-             << QStringLiteral("-crf") << QString::number(m_crfSpin->value())
-             << QStringLiteral("-preset") << m_presetCombo->currentText()
-             << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+        const QString escapedAss = escapePathForFfmpegFilter(tempAssPath);
+        const QString qualityStr = QString::number(m_crfSpin->value());
+        const QString preset = m_presetCombo->currentText();
+
+        if (vcodec == QStringLiteral("h264_vaapi")) {
+            args << QStringLiteral("-vf")
+                 << QStringLiteral("ass=filename=%1,format=nv12,hwupload").arg(escapedAss)
+                 << QStringLiteral("-c:v") << vcodec
+                 << QStringLiteral("-qp") << qualityStr;
+        } else {
+            args << QStringLiteral("-vf") << QStringLiteral("ass=filename=%1").arg(escapedAss)
+                 << QStringLiteral("-c:v") << vcodec;
+            if (vcodec == QStringLiteral("h264_nvenc") || vcodec == QStringLiteral("hevc_nvenc")) {
+                QString nvPreset = QStringLiteral("p4");
+                if (preset == QStringLiteral("ultrafast")) nvPreset = QStringLiteral("p1");
+                else if (preset == QStringLiteral("veryfast")) nvPreset = QStringLiteral("p2");
+                else if (preset == QStringLiteral("fast")) nvPreset = QStringLiteral("p3");
+                else if (preset == QStringLiteral("slow")) nvPreset = QStringLiteral("p6");
+                args << QStringLiteral("-rc") << QStringLiteral("vbr")
+                     << QStringLiteral("-cq") << qualityStr
+                     << QStringLiteral("-b:v") << QStringLiteral("0")
+                     << QStringLiteral("-preset") << nvPreset
+                     << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+            } else if (vcodec == QStringLiteral("h264_qsv")) {
+                args << QStringLiteral("-global_quality") << qualityStr
+                     << QStringLiteral("-preset") << preset
+                     << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+            } else if (vcodec == QStringLiteral("h264_amf")) {
+                args << QStringLiteral("-rc") << QStringLiteral("cqp")
+                     << QStringLiteral("-qp_i") << qualityStr
+                     << QStringLiteral("-qp_p") << qualityStr
+                     << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+            } else {
+                args << QStringLiteral("-crf") << qualityStr
+                     << QStringLiteral("-preset") << preset
+                     << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+            }
+        }
 
         const QString audioMode = m_audioModeCombo->currentData().toString();
         if (audioMode == QStringLiteral("aac")) {
@@ -427,9 +522,21 @@ void VideoExportDialog::startExport() {
     m_logView->clear();
     m_logView->appendPlainText(QStringLiteral("$ %1 %2").arg(ffPath, args.join(QLatin1Char(' '))));
     m_stdoutBuffer.clear();
+    m_lastSpeedText.clear();
     m_userCancelled = false;
+    m_openFolderBtn->setEnabled(false);
 
-    if (m_mediaDurationMs > 0) {
+    m_activeDurationMs = m_mediaDurationMs;
+    if (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::HardsubBurnIn) &&
+        m_rangeRenderCheck && m_rangeRenderCheck->isChecked()) {
+        const auto startOpt = core::AssTime::parse(m_rangeStartEdit->text().trimmed().toStdString());
+        const auto endOpt = core::AssTime::parse(m_rangeEndEdit->text().trimmed().toStdString());
+        if (startOpt && endOpt && endOpt->milliseconds() > startOpt->milliseconds()) {
+            m_activeDurationMs = endOpt->milliseconds() - startOpt->milliseconds();
+        }
+    }
+
+    if (m_activeDurationMs > 0) {
         m_progressBar->setRange(0, 100);
         m_progressBar->setValue(0);
     } else {
@@ -481,23 +588,33 @@ void VideoExportDialog::handleProcessStdout() {
                 // FFmpeg reports out_time_ms in microseconds despite the key name
                 outMs = static_cast<int64_t>(us / 1000);
             }
+        } else if (line.startsWith(QStringLiteral("speed="))) {
+            const QString spd = line.mid(6).trimmed();
+            if (!spd.isEmpty() && spd != QStringLiteral("N/A")) {
+                m_lastSpeedText = spd;
+            }
         } else if (line == QStringLiteral("progress=end")) {
             m_progressBar->setRange(0, 100);
             m_progressBar->setValue(100);
         }
 
-        if (outMs >= 0 && m_mediaDurationMs > 0) {
+        const int64_t denomMs = (m_activeDurationMs > 0) ? m_activeDurationMs : m_mediaDurationMs;
+        if (outMs >= 0 && denomMs > 0) {
             const int pct = std::clamp(
-                static_cast<int>((outMs * 100) / m_mediaDurationMs),
+                static_cast<int>((outMs * 100) / denomMs),
                 0,
                 99
             );
             m_progressBar->setValue(pct);
+            const QString speedSuffix = m_lastSpeedText.isEmpty()
+                                            ? QString()
+                                            : QStringLiteral("  •  %1").arg(m_lastSpeedText);
             m_statusLabel->setText(
-                QStringLiteral("Exporting... %1% (%2 / %3)")
+                QStringLiteral("Exporting... %1% (%2 / %3)%4")
                     .arg(pct)
                     .arg(QString::fromStdString(core::AssTime(outMs).toString()),
-                         QString::fromStdString(core::AssTime(m_mediaDurationMs).toString()))
+                         QString::fromStdString(core::AssTime(denomMs).toString()),
+                         speedSuffix)
             );
         }
         nlIdx = m_stdoutBuffer.indexOf(QLatin1Char('\n'));
@@ -521,6 +638,7 @@ void VideoExportDialog::handleProcessFinished(int exitCode, QProcess::ExitStatus
     m_progressBar->setRange(0, 100);
     if (exitStatus == QProcess::NormalExit && exitCode == 0) {
         m_progressBar->setValue(100);
+        m_openFolderBtn->setEnabled(true);
         m_statusLabel->setText(
             QStringLiteral("Export completed successfully: %1")
                 .arg(QFileInfo(m_outputFileEdit->text().trimmed()).fileName())

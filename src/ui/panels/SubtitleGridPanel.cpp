@@ -210,9 +210,21 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     refreshStyleOptions();
     updateCountLabel();
 
-    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
-        m_proxy->setSearchText(text);
+    m_searchDebounceTimer = new QTimer(this);
+    m_searchDebounceTimer->setSingleShot(true);
+    m_searchDebounceTimer->setInterval(100);
+    connect(m_searchDebounceTimer, &QTimer::timeout, this, [this]() {
+        m_proxy->setSearchText(m_searchEdit->text());
         updateCountLabel();
+    });
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
+        if (text.isEmpty() || !m_model || m_model->rowCount() < 500) {
+            m_searchDebounceTimer->stop();
+            m_proxy->setSearchText(text);
+            updateCountLabel();
+        } else {
+            m_searchDebounceTimer->start();
+        }
     });
     connect(m_styleFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         const QString style = (idx <= 0) ? QString() : m_styleFilter->itemData(idx).toString();

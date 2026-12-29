@@ -25,7 +25,16 @@ enum class QcCategory {
     TooLong,
     SameLayerOverlap,
     TooManyLines,
-    OuterWhitespace
+    OuterWhitespace,
+    HighCpl,
+    ShortGap
+};
+
+enum class QcProfile {
+    Fansub = 0,
+    Netflix,
+    Broadcast,
+    Karaoke
 };
 
 struct QcIssue {
@@ -42,7 +51,11 @@ struct QcThresholds {
     int64_t minDurationMs{700};
     int64_t maxDurationMs{7000};
     int maxVisibleLines{2};
+    int maxCpl{0};       // 0 = disabled; 42 for Netflix/Broadcast
+    int64_t minGapMs{0}; // 0 = disabled; 83ms (~2 frames @ 24fps) for Netflix
 };
+
+[[nodiscard]] QcThresholds qcThresholdsForProfile(QcProfile profile) noexcept;
 
 struct QcReport {
     std::vector<QcIssue> issues;

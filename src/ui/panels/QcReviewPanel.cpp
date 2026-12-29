@@ -22,17 +22,28 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     m_summaryLabel = new QLabel(QStringLiteral("0 Errors • 0 Warnings"), this);
     m_summaryLabel->setProperty("badge", QStringLiteral("ok"));
 
+    m_profileCombo = new QComboBox(this);
+    m_profileCombo->addItem(QStringLiteral("Fansub"), static_cast<int>(core::QcProfile::Fansub));
+    m_profileCombo->addItem(QStringLiteral("Netflix"), static_cast<int>(core::QcProfile::Netflix));
+    m_profileCombo->addItem(QStringLiteral("Broadcast"), static_cast<int>(core::QcProfile::Broadcast));
+    m_profileCombo->addItem(QStringLiteral("Karaoke"), static_cast<int>(core::QcProfile::Karaoke));
+    m_profileCombo->setFixedWidth(92);
+    m_profileCombo->setToolTip(QStringLiteral("QC Profile (CPS, CPL, duration & gap standards)"));
+    installWheelScrollGuard(m_profileCombo);
+
     m_severityFilter = new QComboBox(this);
     m_severityFilter->addItem(QStringLiteral("All Issues"), -1);
     m_severityFilter->addItem(QStringLiteral("Errors Only"), static_cast<int>(core::QcSeverity::Error));
     m_severityFilter->addItem(QStringLiteral("Warnings"), static_cast<int>(core::QcSeverity::Warning));
-    m_severityFilter->setFixedWidth(104);
+    m_severityFilter->addItem(QStringLiteral("Info"), static_cast<int>(core::QcSeverity::Info));
+    m_severityFilter->setFixedWidth(98);
     installWheelScrollGuard(m_severityFilter);
 
     auto* rescanBtn = new QPushButton(QStringLiteral("Scan"), this);
     rescanBtn->setProperty("compact", true);
 
     topRow->addWidget(m_summaryLabel, 1);
+    topRow->addWidget(m_profileCombo);
     topRow->addWidget(m_severityFilter);
     topRow->addWidget(rescanBtn);
     root->addLayout(topRow);
@@ -66,6 +77,7 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     root->addLayout(btnRow);
 
     connect(rescanBtn, &QPushButton::clicked, this, &QcAuditorPanel::refreshAudit);
+    connect(m_profileCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { refreshAudit(); });
     connect(m_severityFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { rebuildListView(); });
     connect(m_issueList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (!item) return;
@@ -94,11 +106,28 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     refreshAudit();
 }
 
+void QcAuditorPanel::setQcProfile(core::QcProfile profile) {
+    if (!m_profileCombo) {
+        return;
+    }
+    const int idx = m_profileCombo->findData(static_cast<int>(profile));
+    if (idx >= 0) {
+        m_profileCombo->setCurrentIndex(idx);
+    }
+}
+
+core::QcProfile QcAuditorPanel::activeProfile() const noexcept {
+    if (!m_profileCombo) {
+        return core::QcProfile::Fansub;
+    }
+    return static_cast<core::QcProfile>(m_profileCombo->currentData().toInt());
+}
+
 void QcAuditorPanel::refreshAudit() {
     if (!m_model) {
         return;
     }
-    m_report = core::analyzeDocumentQc(m_model->document());
+    m_report = core::analyzeDocumentQc(m_model->document(), core::qcThresholdsForProfile(activeProfile()));
     m_summaryLabel->setText(
         QStringLiteral("%1 Err • %2 Warn • %3 Avg CPS")
             .arg(m_report.errorCount)

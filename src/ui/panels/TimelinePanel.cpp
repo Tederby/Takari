@@ -581,6 +581,7 @@ void TimelinePanel::jumpToNextMarker() {
     for (size_t i = 0; i < m_markers.size(); ++i) {
         if (m_markers[i].timeMs > cur + 1) {
             m_canvas->setSelectedMarkerIndex(static_cast<int>(i));
+            m_canvas->setPlayheadMs(m_markers[i].timeMs);
             emit playheadScrubbed(m_markers[i].timeMs);
             emit playheadScrubFinished(m_markers[i].timeMs);
             return;
@@ -596,6 +597,7 @@ void TimelinePanel::jumpToPrevMarker() {
     for (int i = static_cast<int>(m_markers.size()) - 1; i >= 0; --i) {
         if (m_markers[static_cast<size_t>(i)].timeMs < cur - 1) {
             m_canvas->setSelectedMarkerIndex(i);
+            m_canvas->setPlayheadMs(m_markers[static_cast<size_t>(i)].timeMs);
             emit playheadScrubbed(m_markers[static_cast<size_t>(i)].timeMs);
             emit playheadScrubFinished(m_markers[static_cast<size_t>(i)].timeMs);
             return;
