@@ -17,6 +17,7 @@ public:
     explicit ExportHubPanel(SubtitleTableModel* model, QWidget* parent = nullptr);
 
     void refreshSummary();
+    [[nodiscard]] QSize minimumSizeHint() const override { return QSize(220, 160); }
 
 signals:
     void saveAssRequested();
