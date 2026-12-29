@@ -51,6 +51,17 @@ struct AudioSelection {
     int64_t endMs{0};
 };
 
+// Pure C++20 read-only audio analysis snapshot exposed to Lua via `takari.audio.*`.
+struct AudioFeaturesSnapshot {
+    int64_t durationMs{0};
+    int peaksPerSecond{200};
+    std::vector<float> peakMax;
+    int spectrogramBins{64};
+    int spectrogramColsPerSecond{50};
+    std::vector<uint8_t> spectrogramData;
+    std::vector<int64_t> onsetTimesMs;
+};
+
 enum class DialogControlClass {
     Label,
     Edit,
@@ -167,6 +178,7 @@ struct LuaScriptMetadata {
     std::string scriptDescription;
     std::string scriptAuthor;
     std::string scriptVersion;
+    std::string scriptCategory;
     bool ok{false};
     std::string errorMessage;
     std::vector<LuaMacroInfo> macros;
@@ -233,6 +245,7 @@ public:
     [[nodiscard]] virtual std::vector<int64_t> keyframes() { return {}; }
     [[nodiscard]] virtual ProjectProperties projectProperties() { return {}; }
     [[nodiscard]] virtual std::optional<AudioSelection> audioSelection() { return std::nullopt; }
+    [[nodiscard]] virtual const AudioFeaturesSnapshot* audioFeatures() const { return nullptr; }
     [[nodiscard]] virtual std::string fileName() { return {}; }
     [[nodiscard]] virtual std::string decodePath(std::string_view path) { return std::string(path); }
 

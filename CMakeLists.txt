@@ -81,6 +81,7 @@ add_library(aegicut_core STATIC
     src/core/TimelineOps.cpp
     src/core/KaraokeEngine.cpp
     src/core/KaraokeFxEngine.cpp
+    src/core/AudioSyncAnalyzer.cpp
     src/core/KeyframeEngine.cpp
     src/core/TimingProcessor.cpp
     src/core/ResampleEngine.cpp

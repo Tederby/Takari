@@ -23,11 +23,34 @@ struct KaraokeSyllable {
     KaraokeTagType tagType{KaraokeTagType::Kf};
 };
 
+struct FuriganaSegment {
+    std::string base;
+    std::string ruby;
+};
+
 [[nodiscard]] std::string_view karaokeTagName(KaraokeTagType type) noexcept;
 
 // Automatic syllable splitter supporting Japanese Romaji, Indonesian/Latin, and Kana/Kanji.
 // Concatenating all returned syllables reproduces `plainText` verbatim (preserving spaces & punctuation).
 [[nodiscard]] std::vector<std::string> autoSyllabify(std::string_view plainText);
+
+// Automatic word-level splitter for YouTube/Reels/Podcast word-by-word captions.
+// Concatenating all returned tokens reproduces `plainText` verbatim (preserving spaces, punctuation, and \N).
+[[nodiscard]] std::vector<std::string> autoWordSplit(std::string_view plainText);
+
+// Furigana / Ruby helpers compatible with Aegisub karaskel.lua `kanji|furi` syntax.
+[[nodiscard]] FuriganaSegment parseFuriganaToken(std::string_view token);
+[[nodiscard]] std::string formatFuriganaToken(std::string_view base, std::string_view ruby);
+[[nodiscard]] std::string stripFuriganaMarkup(std::string_view text);
+
+// Kanji Timer: maps timed Kana/Romaji syllables onto Kanji groups preserving exact total duration.
+// When `kanaCountsPerGroup` is empty, distributes syllables proportionally across groups.
+[[nodiscard]] std::vector<KaraokeSyllable> mapKanjiSyllables(
+    const std::vector<KaraokeSyllable>& timedKana,
+    const std::vector<std::string>& kanjiGroups,
+    const std::vector<size_t>& kanaCountsPerGroup = {},
+    bool attachRubyMarkup = true
+);
 
 // Custom '|' delimited syllable split parser & formatter (e.g. "Fu|ke|ba |a|o").
 [[nodiscard]] std::vector<std::string> parsePipeSyllables(std::string_view delimitedText);
@@ -93,6 +116,17 @@ public:
     // If playhead is earlier than previous taps, cleanly rewinds taps >= playhead instead of clamping to +10ms.
     bool tap(AssTime playhead);
 
+    // Hold-to-Sing release: records when the held vocal ended so the next tap inserts a silent `{\k}` blank
+    // syllable if the silence gap exceeds `minGapMs`.
+    bool holdReleaseTap(AssTime releaseTime, int64_t minGapMs = 120);
+
+    // Non-destructive Punch-In Re-Tap: updates `syllableIndex`'s start boundary without deleting later taps.
+    bool punchInTap(size_t syllableIndex, AssTime playhead);
+
+    // Granular inline split/merge on the active session without losing surrounding syllable timings.
+    bool splitSyllableAt(size_t syllableIndex, size_t byteOffset);
+    bool mergeSyllableWithNext(size_t syllableIndex);
+
     // Undoes the most recent beat tap (never removes the pre-anchored start in Anchor-Start mode).
     bool undoTap();
 
@@ -111,6 +145,9 @@ public:
     // Moves a specific tap/divider boundary while preserving monotonic >= 10ms spacing.
     bool setBoundaryTime(size_t tapIndex, AssTime newTime);
 
+    // Ripple-shifts `tapIndex` AND all subsequent boundaries by the same delta (Shift+Drag divider).
+    bool rippleShiftBoundary(size_t tapIndex, AssTime newTime);
+
     [[nodiscard]] AssTime effectiveStart() const noexcept;
     [[nodiscard]] AssTime effectiveEnd() const noexcept;
     [[nodiscard]] std::vector<KaraokeSyllable> buildSyllables() const;
@@ -125,6 +162,8 @@ private:
     AssTime m_lineStart{0};
     AssTime m_lineEnd{0};
     KaraokeTagType m_tagType{KaraokeTagType::Kf};
+    std::optional<AssTime> m_pendingHoldRelease;
+    int64_t m_pendingHoldMinGapMs{120};
 };
 
 } // namespace aegicut::core

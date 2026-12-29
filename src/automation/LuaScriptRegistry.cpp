@@ -104,6 +104,9 @@ void LuaScriptRegistry::rescanAll(AutomationHost* host) {
         if (item.metadata.scriptDescription.empty()) {
             item.metadata.scriptDescription = tpl.description;
         }
+        if (!item.metadata.scriptCategory.empty()) {
+            item.category = item.metadata.scriptCategory;
+        }
         m_scripts.push_back(std::move(item));
     }
 
@@ -176,6 +179,15 @@ const LoadedLuaScript* LuaScriptRegistry::loadOrReloadFile(
         if (item.metadata.scriptName.empty()) {
             item.metadata.scriptName = pathToUtf8(p.filename());
         }
+        if (!item.metadata.scriptCategory.empty()) {
+            item.category = item.metadata.scriptCategory;
+        } else {
+            const std::string parentName = toLowerAscii(pathToUtf8(p.parent_path().filename()));
+            if (parentName == "karaoke" || parentName == "word-fx" ||
+                parentName == "dialogue" || parentName == "title" || parentName == "fx") {
+                item.category = parentName;
+            }
+        }
     }
 
     for (auto& existing : m_scripts) {
@@ -214,6 +226,19 @@ const LoadedLuaScript* LuaScriptRegistry::findById(std::string_view id) const no
         if (s.id == id) return &s;
     }
     return nullptr;
+}
+
+std::vector<const LoadedLuaScript*> LuaScriptRegistry::scriptsInCategory(std::string_view category) const {
+    std::vector<const LoadedLuaScript*> out;
+    const std::string wanted = toLowerAscii(category);
+    for (const auto& s : m_scripts) {
+        if (!s.enabled) continue;
+        if (wanted.empty() || toLowerAscii(s.category) == wanted ||
+            toLowerAscii(s.metadata.scriptCategory) == wanted) {
+            out.push_back(&s);
+        }
+    }
+    return out;
 }
 
 const LoadedLuaScript* LuaScriptRegistry::findByPath(std::string_view filePath) const noexcept {

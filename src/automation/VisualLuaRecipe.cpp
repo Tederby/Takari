@@ -950,6 +950,7 @@ std::string serializeVisualRecipeJson(const VisualLuaRecipe& recipe) {
        << ",\"desc\":" << jsonEscape(recipe.description)
        << ",\"author\":" << jsonEscape(recipe.author)
        << ",\"ver\":" << jsonEscape(recipe.version)
+       << ",\"cat\":" << jsonEscape(recipe.category)
        << ",\"furi\":" << (recipe.generateFurigana ? "true" : "false")
        << ",\"target\":{\"scope\":" << static_cast<int>(recipe.target.scope)
        << ",\"pat\":" << jsonEscape(recipe.target.matchPattern)
@@ -1003,6 +1004,7 @@ std::optional<VisualLuaRecipe> deserializeVisualRecipeJson(std::string_view json
     if (const auto* ds = root->find("desc")) r.description = ds->asStr();
     if (const auto* au = root->find("author")) r.author = au->asStr("Takari");
     if (const auto* vr = root->find("ver")) r.version = vr->asStr("1.0");
+    if (const auto* ct = root->find("cat")) r.category = ct->asStr("general");
     if (const auto* fr = root->find("furi")) r.generateFurigana = fr->asBool(false);
 
     if (const auto* tgt = root->find("target"); tgt && tgt->kind == JsonVal::Kind::Object) {
@@ -1051,7 +1053,8 @@ std::string compileVisualRecipeToLua(const VisualLuaRecipe& recipe, bool embedMe
     os << "script_name = " << luaEscapeString(recipe.name) << "\n";
     os << "script_description = " << luaEscapeString(recipe.description) << "\n";
     os << "script_author = " << luaEscapeString(recipe.author) << "\n";
-    os << "script_version = " << luaEscapeString(recipe.version) << "\n\n";
+    os << "script_version = " << luaEscapeString(recipe.version) << "\n";
+    os << "script_category = " << luaEscapeString(recipe.category.empty() ? "general" : recipe.category) << "\n\n";
 
     const bool needKaraskel = blocksNeedKaraskel(recipe.blocks) || recipe.generateFurigana;
     const bool needRegex = blocksNeedRegex(recipe.blocks) || (recipe.target.scope == RecipeTargetScope::ByRegex);
@@ -1403,6 +1406,7 @@ std::vector<VisualLuaRecipe> builtinVisualRecipes() {
         VisualLuaRecipe r;
         r.id = "visual_syl_sparkle_pop";
         r.name = "Syllable Pop + Vector Sparkles";
+        r.category = "karaoke";
         r.description = "Nested per-syllable highlight with eased scale pop and orbiting \\p1 sparkle particles.";
 
         LuaParamDef pAccent{"accent", "Highlight Color", "", "Style", LuaParamType::Color, {}, 0, 0, 1, {}};
@@ -1623,6 +1627,392 @@ std::vector<VisualLuaRecipe> builtinVisualRecipes() {
         layer.actions = {tf};
         frameLoop.children = {layer};
         r.blocks = {frameLoop};
+        recipes.push_back(std::move(r));
+    }
+
+    // 6. Smooth Glow Sweep (Karaoke)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_smooth_glow_sweep";
+        r.name = "Smooth Glow Sweep (Karaoke)";
+        r.category = "karaoke";
+        r.description = "2-layer soft outer glow underlay + crisp foreground preserving smooth \\kf karaoke sweep.";
+
+        LuaParamDef pHi{"highlight", "Highlight Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pHi.defaultValue.type = LuaParamType::Color;
+        pHi.defaultValue.stringVal = "#FFC248";
+
+        LuaParamDef pBase{"base", "Base Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pBase.defaultValue.type = LuaParamType::Color;
+        pBase.defaultValue.stringVal = "#F0F4FF";
+
+        LuaParamDef pGlow{"glow", "Glow Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pGlow.defaultValue.type = LuaParamType::Color;
+        pGlow.defaultValue.stringVal = "#48A8FF";
+
+        LuaParamDef pBlur{"blur", "Glow Blur", "", "Glow", LuaParamType::Float, {}, 0.5, 16.0, 0.5, {}};
+        pBlur.defaultValue.type = LuaParamType::Float;
+        pBlur.defaultValue.floatVal = 4.5;
+
+        r.params = {pHi, pBase, pGlow, pBlur};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock glowLayer;
+        glowLayer.kind = PipelineBlockKind::EmitLayer;
+        glowLayer.label = "Glow Underlay (\\kf)";
+        glowLayer.layerOffset = ExprField::literal("0");
+        glowLayer.textExpr = ExprField::expr("line.text");
+        LayerAction gApp;
+        gApp.kind = LayerActionKind::Appearance;
+        gApp.title = "Outer Glow";
+        gApp.primaryColor = ExprField::expr("P.glow");
+        gApp.secondaryColor = ExprField::expr("P.glow");
+        gApp.outlineColor = ExprField::expr("P.glow");
+        gApp.border = ExprField::literal("4.0");
+        gApp.shadow = ExprField::literal("0");
+        gApp.blur = ExprField::expr("P.blur");
+        gApp.alpha = ExprField::literal("110");
+        gApp.fadeIn = ExprField::literal("180");
+        gApp.fadeOut = ExprField::literal("180");
+        glowLayer.actions = {gApp};
+
+        PipelineBlock fgLayer;
+        fgLayer.kind = PipelineBlockKind::EmitLayer;
+        fgLayer.label = "Foreground Sweep (\\kf)";
+        fgLayer.layerOffset = ExprField::literal("1");
+        fgLayer.textExpr = ExprField::expr("line.text");
+        LayerAction fApp;
+        fApp.kind = LayerActionKind::Appearance;
+        fApp.title = "Crisp Foreground";
+        fApp.primaryColor = ExprField::expr("P.highlight");
+        fApp.secondaryColor = ExprField::expr("P.base");
+        fApp.outlineColor = ExprField::expr("P.glow");
+        fApp.border = ExprField::literal("1.8");
+        fApp.shadow = ExprField::literal("0");
+        fApp.blur = ExprField::literal("0.6");
+        fApp.fadeIn = ExprField::literal("180");
+        fApp.fadeOut = ExprField::literal("180");
+        fgLayer.actions = {fApp};
+
+        r.blocks = {glowLayer, fgLayer};
+        recipes.push_back(std::move(r));
+    }
+
+    // 7. Float Drift OP/ED (Karaoke)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_float_drift_oped";
+        r.name = "Float Drift OP/ED (Per-Syllable)";
+        r.category = "karaoke";
+        r.description = "Staggered per-syllable floating entrance, active color glow, and soft upward drift.";
+
+        LuaParamDef pHi{"highlight", "Active Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pHi.defaultValue.type = LuaParamType::Color;
+        pHi.defaultValue.stringVal = "#FFCF5A";
+
+        LuaParamDef pGlow{"glow", "Outline Glow", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pGlow.defaultValue.type = LuaParamType::Color;
+        pGlow.defaultValue.stringVal = "#3B8EEA";
+
+        LuaParamDef pDrift{"drift_px", "Float Distance (px)", "", "Motion", LuaParamType::Float, {}, 4, 60, 1, {}};
+        pDrift.defaultValue.type = LuaParamType::Float;
+        pDrift.defaultValue.floatVal = 16.0;
+
+        r.params = {pHi, pGlow, pDrift};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock sylLoop;
+        sylLoop.kind = PipelineBlockKind::ForEachSyllable;
+        sylLoop.label = "For Each Syllable";
+
+        PipelineBlock skipBlank;
+        skipBlank.kind = PipelineBlockKind::IfCondition;
+        skipBlank.label = "Skip Blank Syllables";
+        skipBlank.conditionExpr = "syl_text:match(\"%S\") ~= nil";
+
+        PipelineBlock layer;
+        layer.kind = PipelineBlockKind::EmitLayer;
+        layer.label = "Floating Syllable";
+        layer.layerOffset = ExprField::literal("1");
+
+        LayerAction moveIn;
+        moveIn.kind = LayerActionKind::Transform;
+        moveIn.title = "Float Upward Entrance";
+        moveIn.alignment = ExprField::literal("5");
+        moveIn.useMove = true;
+        moveIn.posX = ExprField::expr("syl_x");
+        moveIn.posY = ExprField::expr("syl_y + P.drift_px");
+        moveIn.moveX2 = ExprField::expr("syl_x");
+        moveIn.moveY2 = ExprField::expr("syl_y");
+        moveIn.moveT1 = ExprField::expr("math.max(0, syl_start - 260)");
+        moveIn.moveT2 = ExprField::expr("syl_start");
+
+        LayerAction app;
+        app.kind = LayerActionKind::Appearance;
+        app.title = "Base Style & Fade";
+        app.outlineColor = ExprField::expr("P.glow");
+        app.blur = ExprField::literal("1.0");
+        app.fadeIn = ExprField::literal("180");
+        app.fadeOut = ExprField::literal("200");
+
+        LayerAction hiAnim;
+        hiAnim.kind = LayerActionKind::AnimateT;
+        hiAnim.title = "Active Color Bloom";
+        hiAnim.t1 = ExprField::expr("syl_start");
+        hiAnim.t2 = ExprField::expr("math.max(syl_start + 40, syl_end)");
+        hiAnim.easingId = "ease_out";
+        hiAnim.primaryColor = ExprField::expr("P.highlight");
+        hiAnim.blur = ExprField::literal("2.6");
+
+        layer.actions = {moveIn, app, hiAnim};
+        skipBlank.children = {layer};
+        sylLoop.children = {skipBlank};
+        r.blocks = {sylLoop};
+        recipes.push_back(std::move(r));
+    }
+
+    // 8. Clip-Wipe Progress Highlight (Karaoke)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_clip_wipe_highlight";
+        r.name = "Clip-Wipe Progress Highlight";
+        r.category = "karaoke";
+        r.description = "Crisp base layer with an animated left-to-right \\clip reveal sweeping across each syllable.";
+
+        LuaParamDef pHi{"highlight", "Wipe Fill Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pHi.defaultValue.type = LuaParamType::Color;
+        pHi.defaultValue.stringVal = "#FFB224";
+
+        LuaParamDef pGlow{"glow", "Wipe Glow Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pGlow.defaultValue.type = LuaParamType::Color;
+        pGlow.defaultValue.stringVal = "#FF6B35";
+
+        r.params = {pHi, pGlow};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock sylLoop;
+        sylLoop.kind = PipelineBlockKind::ForEachSyllable;
+        sylLoop.label = "For Each Syllable";
+
+        PipelineBlock skipBlank;
+        skipBlank.kind = PipelineBlockKind::IfCondition;
+        skipBlank.label = "Skip Spaces";
+        skipBlank.conditionExpr = "syl_text:match(\"%S\") ~= nil";
+
+        PipelineBlock baseLayer;
+        baseLayer.kind = PipelineBlockKind::EmitLayer;
+        baseLayer.label = "Unsung Base Syllable";
+        baseLayer.layerOffset = ExprField::literal("0");
+        LayerAction bTf;
+        bTf.kind = LayerActionKind::Transform;
+        bTf.alignment = ExprField::literal("5");
+        bTf.posX = ExprField::expr("syl_x");
+        bTf.posY = ExprField::expr("syl_y");
+        LayerAction bApp;
+        bApp.kind = LayerActionKind::Appearance;
+        bApp.fadeIn = ExprField::literal("120");
+        bApp.fadeOut = ExprField::literal("140");
+        bApp.blur = ExprField::literal("0.6");
+        baseLayer.actions = {bTf, bApp};
+
+        PipelineBlock wipeLayer;
+        wipeLayer.kind = PipelineBlockKind::EmitLayer;
+        wipeLayer.label = "Clipped Highlight Overlay";
+        wipeLayer.layerOffset = ExprField::literal("1");
+        LayerAction wTf = bTf;
+        LayerAction wApp;
+        wApp.kind = LayerActionKind::Appearance;
+        wApp.primaryColor = ExprField::expr("P.highlight");
+        wApp.outlineColor = ExprField::expr("P.glow");
+        wApp.blur = ExprField::literal("1.4");
+        wApp.fadeIn = ExprField::literal("120");
+        wApp.fadeOut = ExprField::literal("140");
+
+        LayerAction wClip;
+        wClip.kind = LayerActionKind::ClipVector;
+        wClip.title = "Animated Syllable Clip Wipe";
+        wClip.isVectorShape = false;
+        wClip.clipX1 = ExprField::expr("syl_left - 8");
+        wClip.clipY1 = ExprField::expr("line.top - 16");
+        wClip.clipX2 = ExprField::expr("syl_left - 8");
+        wClip.clipY2 = ExprField::expr("line.bottom + 16");
+        wClip.animateClip = true;
+        wClip.clipT1 = ExprField::expr("syl_start");
+        wClip.clipT2 = ExprField::expr("math.max(syl_start + 20, syl_end)");
+        wClip.clipEndX1 = ExprField::expr("syl_left - 8");
+        wClip.clipEndY1 = ExprField::expr("line.top - 16");
+        wClip.clipEndX2 = ExprField::expr("syl_right + 8");
+        wClip.clipEndY2 = ExprField::expr("line.bottom + 16");
+
+        wipeLayer.actions = {wTf, wApp, wClip};
+        skipBlank.children = {baseLayer, wipeLayer};
+        sylLoop.children = {skipBlank};
+        r.blocks = {sylLoop};
+        recipes.push_back(std::move(r));
+    }
+
+    // 9. Audio-Reactive Beat Glow (Karaoke + takari.audio.*)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_audio_reactive_glow";
+        r.name = "Audio-Reactive Beat Glow (MV)";
+        r.category = "karaoke";
+        r.description = "Uses takari.audio.band() to scale pop bounce and neon glow dynamically with song bass/beats.";
+
+        LuaParamDef pHi{"accent", "Beat Accent", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pHi.defaultValue.type = LuaParamType::Color;
+        pHi.defaultValue.stringVal = "#FF5EA8";
+
+        LuaParamDef pGlow{"glow", "Beat Glow", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pGlow.defaultValue.type = LuaParamType::Color;
+        pGlow.defaultValue.stringVal = "#48C6FF";
+
+        LuaParamDef pReact{"reactivity", "Beat Reactivity", "", "Audio", LuaParamType::Float, {}, 0.0, 2.0, 0.1, {}};
+        pReact.defaultValue.type = LuaParamType::Float;
+        pReact.defaultValue.floatVal = 1.0;
+
+        r.params = {pHi, pGlow, pReact};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock sylLoop;
+        sylLoop.kind = PipelineBlockKind::ForEachSyllable;
+        sylLoop.label = "For Each Syllable";
+
+        PipelineBlock skipBlank;
+        skipBlank.kind = PipelineBlockKind::IfCondition;
+        skipBlank.label = "Skip Spaces";
+        skipBlank.conditionExpr = "syl_text:match(\"%S\") ~= nil";
+
+        PipelineBlock bassVar;
+        bassVar.kind = PipelineBlockKind::SetVariable;
+        bassVar.label = "Sample Bass Energy";
+        bassVar.varName = "beat_e";
+        bassVar.valueExpr = ExprField::expr(
+            "(takari and takari.audio and takari.audio.available()) and "
+            "takari.audio.band(line.start_time + syl_start, \"bass\") or 0.5"
+        );
+
+        PipelineBlock layer;
+        layer.kind = PipelineBlockKind::EmitLayer;
+        layer.label = "Audio-Reactive Syllable";
+        layer.layerOffset = ExprField::literal("2");
+
+        LayerAction tf;
+        tf.kind = LayerActionKind::Transform;
+        tf.alignment = ExprField::literal("5");
+        tf.posX = ExprField::expr("syl_x");
+        tf.posY = ExprField::expr("syl_y");
+
+        LayerAction app;
+        app.kind = LayerActionKind::Appearance;
+        app.outlineColor = ExprField::expr("P.glow");
+        app.blur = ExprField::literal("0.9");
+        app.fadeIn = ExprField::literal("140");
+        app.fadeOut = ExprField::literal("160");
+
+        LayerAction beatPop;
+        beatPop.kind = LayerActionKind::AnimateT;
+        beatPop.title = "Beat-Scaled Pop";
+        beatPop.t1 = ExprField::expr("syl_start");
+        beatPop.t2 = ExprField::expr("syl_start + math.max(35, syl_dur * 0.4)");
+        beatPop.easingId = "ease_out";
+        beatPop.primaryColor = ExprField::expr("P.accent");
+        beatPop.scaleX = ExprField::expr("108 + beat_e * 26 * P.reactivity");
+        beatPop.scaleY = ExprField::expr("108 + beat_e * 26 * P.reactivity");
+        beatPop.blur = ExprField::expr("1.2 + beat_e * 4.5 * P.reactivity");
+
+        LayerAction settle;
+        settle.kind = LayerActionKind::AnimateT;
+        settle.title = "Settle Back";
+        settle.t1 = ExprField::expr("syl_start + math.max(35, syl_dur * 0.4)");
+        settle.t2 = ExprField::expr("math.max(syl_start + 70, syl_end)");
+        settle.easingId = "ease_in";
+        settle.scaleX = ExprField::literal("100");
+        settle.scaleY = ExprField::literal("100");
+        settle.blur = ExprField::literal("0.9");
+
+        layer.actions = {tf, app, beatPop, settle};
+        skipBlank.children = {bassVar, layer};
+        sylLoop.children = {skipBlank};
+        r.blocks = {sylLoop};
+        recipes.push_back(std::move(r));
+    }
+
+    // 10. Active Word Pop Caption (Word Sync / YouTube / Reels / Shorts)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_active_word_pop";
+        r.name = "Active Word Pop Caption (Reels / Shorts)";
+        r.category = "word-fx";
+        r.description = "Modern YouTube/Reels/Shorts caption highlight: active timed word pops boldly in accent color.";
+
+        LuaParamDef pAccent{"accent", "Active Word Color", "", "Colors", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pAccent.defaultValue.type = LuaParamType::Color;
+        pAccent.defaultValue.stringVal = "#FFE138";
+
+        LuaParamDef pPop{"pop_scale", "Active Pop (%)", "", "Motion", LuaParamType::Float, {}, 100, 150, 1, {}};
+        pPop.defaultValue.type = LuaParamType::Float;
+        pPop.defaultValue.floatVal = 116.0;
+
+        r.params = {pAccent, pPop};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock sylLoop;
+        sylLoop.kind = PipelineBlockKind::ForEachSyllable;
+        sylLoop.label = "For Each Timed Word";
+
+        PipelineBlock skipBlank;
+        skipBlank.kind = PipelineBlockKind::IfCondition;
+        skipBlank.label = "Skip Spaces";
+        skipBlank.conditionExpr = "syl_text:match(\"%S\") ~= nil";
+
+        PipelineBlock layer;
+        layer.kind = PipelineBlockKind::EmitLayer;
+        layer.label = "Caption Word";
+        layer.layerOffset = ExprField::literal("1");
+
+        LayerAction tf;
+        tf.kind = LayerActionKind::Transform;
+        tf.alignment = ExprField::literal("5");
+        tf.posX = ExprField::expr("syl_x");
+        tf.posY = ExprField::expr("syl_y");
+
+        LayerAction app;
+        app.kind = LayerActionKind::Appearance;
+        app.border = ExprField::literal("3.2");
+        app.shadow = ExprField::literal("1.5");
+        app.blur = ExprField::literal("0.5");
+        app.fadeIn = ExprField::literal("60");
+        app.fadeOut = ExprField::literal("80");
+
+        LayerAction popIn;
+        popIn.kind = LayerActionKind::AnimateT;
+        popIn.title = "Word Active Pop";
+        popIn.t1 = ExprField::expr("syl_start");
+        popIn.t2 = ExprField::expr("syl_start + math.min(90, math.max(20, syl_dur * 0.4))");
+        popIn.easingId = "ease_out";
+        popIn.primaryColor = ExprField::expr("P.accent");
+        popIn.scaleX = ExprField::expr("P.pop_scale");
+        popIn.scaleY = ExprField::expr("P.pop_scale");
+
+        LayerAction popOut;
+        popOut.kind = LayerActionKind::AnimateT;
+        popOut.title = "Word Settle";
+        popOut.t1 = ExprField::expr("math.max(syl_start + 30, syl_end - 40)");
+        popOut.t2 = ExprField::expr("math.max(syl_start + 50, syl_end)");
+        popOut.easingId = "ease_in";
+        popOut.scaleX = ExprField::literal("100");
+        popOut.scaleY = ExprField::literal("100");
+
+        layer.actions = {tf, app, popIn, popOut};
+        skipBlank.children = {layer};
+        sylLoop.children = {skipBlank};
+        r.blocks = {sylLoop};
         recipes.push_back(std::move(r));
     }
 

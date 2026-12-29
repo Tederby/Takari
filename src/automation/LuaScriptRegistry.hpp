@@ -55,6 +55,7 @@ public:
     bool setScriptEnabled(std::string_view idOrPath, bool enabled);
 
     [[nodiscard]] const std::vector<LoadedLuaScript>& scripts() const noexcept { return m_scripts; }
+    [[nodiscard]] std::vector<const LoadedLuaScript*> scriptsInCategory(std::string_view category) const;
     [[nodiscard]] const LoadedLuaScript* findById(std::string_view id) const noexcept;
     [[nodiscard]] const LoadedLuaScript* findByPath(std::string_view filePath) const noexcept;
 

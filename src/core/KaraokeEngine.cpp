@@ -242,6 +242,173 @@ std::vector<std::string> autoSyllabify(std::string_view plainText) {
     return result;
 }
 
+std::vector<std::string> autoWordSplit(std::string_view plainText) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < plainText.size()) {
+        // Keep ASS line breaks attached to previous word (or start new token if leading)
+        if (plainText[i] == '\\' && i + 1 < plainText.size() &&
+            (plainText[i + 1] == 'N' || plainText[i + 1] == 'n' || plainText[i + 1] == 'h')) {
+            const std::string_view esc = plainText.substr(i, 2);
+            if (!out.empty()) {
+                out.back().append(esc);
+            } else {
+                out.emplace_back(esc);
+            }
+            i += 2;
+            continue;
+        }
+
+        // Consume non-whitespace word body (stops before whitespace or \N/\n/\h)
+        const size_t start = i;
+        while (i < plainText.size()) {
+            if (plainText[i] == '\\' && i + 1 < plainText.size() &&
+                (plainText[i + 1] == 'N' || plainText[i + 1] == 'n' || plainText[i + 1] == 'h')) {
+                break;
+            }
+            const unsigned char c = static_cast<unsigned char>(plainText[i]);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                break;
+            }
+            ++i;
+        }
+        // Attach trailing spaces directly after this word so concat(out) == plainText
+        while (i < plainText.size()) {
+            const unsigned char c = static_cast<unsigned char>(plainText[i]);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+                break;
+            }
+            ++i;
+        }
+        if (i > start) {
+            out.emplace_back(plainText.substr(start, i - start));
+        }
+    }
+    return out;
+}
+
+FuriganaSegment parseFuriganaToken(std::string_view token) {
+    FuriganaSegment seg;
+    const size_t pipe = token.find('|');
+    if (pipe == std::string_view::npos) {
+        seg.base = std::string(token);
+        return seg;
+    }
+    seg.base = std::string(token.substr(0, pipe));
+    seg.ruby = std::string(token.substr(pipe + 1));
+    return seg;
+}
+
+std::string formatFuriganaToken(std::string_view base, std::string_view ruby) {
+    if (ruby.empty()) {
+        return std::string(base);
+    }
+    std::string out;
+    out.reserve(base.size() + 1 + ruby.size());
+    out.append(base);
+    out.push_back('|');
+    out.append(ruby);
+    return out;
+}
+
+std::string stripFuriganaMarkup(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '|') {
+            // Skip ruby text up to next whitespace, ASS override brace, or ASS line break
+            ++i;
+            while (i < text.size()) {
+                const char c = text[i];
+                if (c == ' ' || c == '\t' || c == '{' || c == '}' ||
+                    (c == '\\' && i + 1 < text.size() && (text[i + 1] == 'N' || text[i + 1] == 'n' || text[i + 1] == 'h'))) {
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        out.push_back(text[i]);
+        ++i;
+    }
+    return out;
+}
+
+std::vector<KaraokeSyllable> mapKanjiSyllables(
+    const std::vector<KaraokeSyllable>& timedKana,
+    const std::vector<std::string>& kanjiGroups,
+    const std::vector<size_t>& kanaCountsPerGroup,
+    bool attachRubyMarkup
+) {
+    std::vector<KaraokeSyllable> out;
+    if (kanjiGroups.empty()) {
+        return out;
+    }
+    if (timedKana.empty()) {
+        for (const auto& g : kanjiGroups) {
+            out.push_back(KaraokeSyllable{g, 0, KaraokeTagType::Kf});
+        }
+        return out;
+    }
+
+    const KaraokeTagType tagType = timedKana.front().tagType;
+    std::vector<size_t> counts(kanjiGroups.size(), 0);
+
+    if (kanaCountsPerGroup.size() == kanjiGroups.size()) {
+        counts = kanaCountsPerGroup;
+    } else {
+        // Proportional auto-distribution across kanjiGroups preserving every timedKana syllable
+        const size_t totalKana = timedKana.size();
+        const size_t nGroups = kanjiGroups.size();
+        size_t assigned = 0;
+        for (size_t g = 0; g < nGroups; ++g) {
+            const size_t targetCum = ((g + 1) * totalKana) / nGroups;
+            counts[g] = (targetCum > assigned) ? (targetCum - assigned) : 0u;
+            assigned += counts[g];
+        }
+        if (assigned < totalKana) {
+            counts.back() += (totalKana - assigned);
+        }
+    }
+
+    out.reserve(kanjiGroups.size());
+    size_t kIdx = 0;
+    for (size_t g = 0; g < kanjiGroups.size(); ++g) {
+        int sumCs = 0;
+        std::string combinedRuby;
+        const size_t take = std::min(counts[g], timedKana.size() - kIdx);
+        for (size_t t = 0; t < take; ++t) {
+            sumCs += std::max(0, timedKana[kIdx].durationCs);
+            combinedRuby += timedKana[kIdx].text;
+            ++kIdx;
+        }
+        // Attach any trailing leftover kana on the final group so total duration is conserved 100%
+        if (g + 1 == kanjiGroups.size()) {
+            while (kIdx < timedKana.size()) {
+                sumCs += std::max(0, timedKana[kIdx].durationCs);
+                combinedRuby += timedKana[kIdx].text;
+                ++kIdx;
+            }
+        }
+
+        // Only attach `|ruby` when base differs from ruby and ruby has visible content
+        std::string token = kanjiGroups[g];
+        if (attachRubyMarkup && !combinedRuby.empty() && combinedRuby != kanjiGroups[g]) {
+            // Trim trailing spaces from ruby so spaces stay on base cleanly
+            std::string trimmedRuby = combinedRuby;
+            while (!trimmedRuby.empty() && (trimmedRuby.back() == ' ' || trimmedRuby.back() == '\t')) {
+                trimmedRuby.pop_back();
+            }
+            if (!trimmedRuby.empty() && trimmedRuby != kanjiGroups[g]) {
+                token = formatFuriganaToken(kanjiGroups[g], trimmedRuby);
+            }
+        }
+        out.push_back(KaraokeSyllable{std::move(token), sumCs, tagType});
+    }
+    return out;
+}
+
 std::vector<std::string> parsePipeSyllables(std::string_view delimitedText) {
     std::vector<std::string> result;
     if (delimitedText.empty()) {
@@ -455,6 +622,7 @@ void KaraokeTapSession::start(
     m_tagType = tagType;
     m_active = !m_syllables.empty();
     m_anchoredStart = m_active && anchorStartToLine;
+    m_pendingHoldRelease.reset();
     if (m_anchoredStart) {
         m_tapTimes.push_back(m_lineStart);
     }
@@ -472,6 +640,7 @@ void KaraokeTapSession::loadTimedSyllables(
     m_lineStart = lineStart;
     m_lineEnd = lineEnd;
     m_anchoredStart = true;
+    m_pendingHoldRelease.reset();
 
     if (timedSyllables.empty()) {
         m_active = false;
@@ -499,6 +668,7 @@ void KaraokeTapSession::reset() {
     m_tapTimes.clear();
     m_lineStart = AssTime(0);
     m_lineEnd = AssTime(0);
+    m_pendingHoldRelease.reset();
 }
 
 bool KaraokeTapSession::isComplete() const noexcept {
@@ -532,6 +702,7 @@ bool KaraokeTapSession::tap(AssTime playhead) {
     // cleanly rewind all taps at or after `playhead` so re-tapping an earlier section works smoothly
     // instead of jamming broken +10ms (\kf1) tags.
     if (!m_tapTimes.empty() && playhead.milliseconds() < m_tapTimes.back().milliseconds()) {
+        m_pendingHoldRelease.reset();
         while (!m_tapTimes.empty() && m_tapTimes.back().milliseconds() >= playhead.milliseconds()) {
             m_tapTimes.pop_back();
         }
@@ -546,6 +717,21 @@ bool KaraokeTapSession::tap(AssTime playhead) {
         return false;
     }
 
+    // Hold-to-Sing auto-blank: if the previous vocal syllable was released earlier and a musical rest
+    // >= m_pendingHoldMinGapMs elapsed before this tap, insert an empty silent syllable `{\k..}`!
+    if (m_pendingHoldRelease.has_value() && !m_tapTimes.empty() && m_tapTimes.size() < m_syllables.size()) {
+        const int64_t relMs = m_pendingHoldRelease->milliseconds();
+        m_pendingHoldRelease.reset();
+        if (relMs > m_tapTimes.back().milliseconds() + 10 &&
+            playhead.milliseconds() - relMs >= m_pendingHoldMinGapMs) {
+            const size_t insertSylIdx = m_tapTimes.size();
+            m_syllables.insert(m_syllables.begin() + static_cast<std::ptrdiff_t>(insertSylIdx), std::string{});
+            m_tapTimes.push_back(AssTime(relMs));
+        }
+    } else {
+        m_pendingHoldRelease.reset();
+    }
+
     if (!m_tapTimes.empty() && playhead.milliseconds() <= m_tapTimes.back().milliseconds()) {
         // Guard only against identical-frame double tap
         playhead = AssTime(m_tapTimes.back().milliseconds() + 10);
@@ -554,7 +740,90 @@ bool KaraokeTapSession::tap(AssTime playhead) {
     return true;
 }
 
+bool KaraokeTapSession::holdReleaseTap(AssTime releaseTime, int64_t minGapMs) {
+    if (!m_active || m_tapTimes.empty() || isComplete()) {
+        return false;
+    }
+    if (releaseTime.milliseconds() <= m_tapTimes.back().milliseconds() + 10) {
+        return false;
+    }
+    m_pendingHoldRelease = releaseTime;
+    m_pendingHoldMinGapMs = std::max<int64_t>(40, minGapMs);
+    return true;
+}
+
+bool KaraokeTapSession::punchInTap(size_t syllableIndex, AssTime playhead) {
+    if (!m_active || m_syllables.empty() || syllableIndex > m_syllables.size()) {
+        return false;
+    }
+    m_pendingHoldRelease.reset();
+    if (syllableIndex < m_tapTimes.size()) {
+        // Non-destructively adjust this boundary in-place without deleting subsequent taps
+        return setBoundaryTime(syllableIndex, playhead);
+    }
+    if (syllableIndex == m_tapTimes.size()) {
+        return tap(playhead);
+    }
+    return false;
+}
+
+bool KaraokeTapSession::splitSyllableAt(size_t syllableIndex, size_t byteOffset) {
+    if (!m_active || syllableIndex >= m_syllables.size()) {
+        return false;
+    }
+    const std::string& orig = m_syllables[syllableIndex];
+    if (byteOffset == 0 || byteOffset >= orig.size()) {
+        return false;
+    }
+    m_pendingHoldRelease.reset();
+    std::string left = orig.substr(0, byteOffset);
+    std::string right = orig.substr(byteOffset);
+
+    m_syllables[syllableIndex] = left;
+    m_syllables.insert(m_syllables.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1), right);
+
+    // If this syllable already has both start and end boundaries, insert a proportional interior boundary
+    if (syllableIndex + 1 < m_tapTimes.size()) {
+        const int64_t t0 = m_tapTimes[syllableIndex].milliseconds();
+        const int64_t t1 = m_tapTimes[syllableIndex + 1].milliseconds();
+        const int64_t span = t1 - t0;
+        if (span >= 20) {
+            const double ratio = static_cast<double>(left.size()) / static_cast<double>(orig.size());
+            const int64_t mid = std::clamp(
+                t0 + static_cast<int64_t>(std::llround(static_cast<double>(span) * ratio)),
+                t0 + 10,
+                t1 - 10
+            );
+            m_tapTimes.insert(m_tapTimes.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1), AssTime(mid));
+        } else {
+            // Ensure >= 10ms per half by expanding right boundary slightly if needed
+            m_tapTimes.insert(m_tapTimes.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1), AssTime(t0 + 10));
+            for (size_t k = syllableIndex + 2; k < m_tapTimes.size(); ++k) {
+                if (m_tapTimes[k].milliseconds() < m_tapTimes[k - 1].milliseconds() + 10) {
+                    m_tapTimes[k] = AssTime(m_tapTimes[k - 1].milliseconds() + 10);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool KaraokeTapSession::mergeSyllableWithNext(size_t syllableIndex) {
+    if (!m_active || syllableIndex + 1 >= m_syllables.size()) {
+        return false;
+    }
+    m_pendingHoldRelease.reset();
+    m_syllables[syllableIndex] += m_syllables[syllableIndex + 1];
+    m_syllables.erase(m_syllables.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1));
+
+    if (syllableIndex + 1 < m_tapTimes.size()) {
+        m_tapTimes.erase(m_tapTimes.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1));
+    }
+    return true;
+}
+
 bool KaraokeTapSession::undoTap() {
+    m_pendingHoldRelease.reset();
     const size_t minTaps = m_anchoredStart ? 1u : 0u;
     if (!m_active || m_tapTimes.size() <= minTaps) {
         return false;
@@ -567,6 +836,7 @@ void KaraokeTapSession::clearTaps() {
     if (!m_active) {
         return;
     }
+    m_pendingHoldRelease.reset();
     m_tapTimes.clear();
     if (m_anchoredStart) {
         m_tapTimes.push_back(m_lineStart);
@@ -577,6 +847,7 @@ bool KaraokeTapSession::rewindToSyllable(size_t syllableIndex) {
     if (!m_active || m_syllables.empty()) {
         return false;
     }
+    m_pendingHoldRelease.reset();
     const size_t minTaps = m_anchoredStart ? 1u : 0u;
     const size_t targetTaps = std::max(minTaps, std::min(syllableIndex, m_syllables.size()));
     if (m_tapTimes.size() <= targetTaps) {
@@ -644,10 +915,28 @@ bool KaraokeTapSession::setBoundaryTime(size_t tapIndex, AssTime newTime) {
     return true;
 }
 
+bool KaraokeTapSession::rippleShiftBoundary(size_t tapIndex, AssTime newTime) {
+    if (!m_active || tapIndex >= m_tapTimes.size()) {
+        return false;
+    }
+    const int64_t minMs = (tapIndex > 0) ? (m_tapTimes[tapIndex - 1].milliseconds() + 10) : 0;
+    const int64_t targetMs = std::max(minMs, newTime.milliseconds());
+    const int64_t deltaMs = targetMs - m_tapTimes[tapIndex].milliseconds();
+    if (deltaMs == 0) {
+        return false;
+    }
+    for (size_t k = tapIndex; k < m_tapTimes.size(); ++k) {
+        const int64_t floorMs = (k > 0) ? (m_tapTimes[k - 1].milliseconds() + 10) : 0;
+        m_tapTimes[k] = AssTime(std::max(floorMs, m_tapTimes[k].milliseconds() + deltaMs));
+    }
+    return true;
+}
+
 bool KaraokeTapSession::finalize(AssTime endTime) {
     if (!m_active || m_syllables.empty()) {
         return false;
     }
+    m_pendingHoldRelease.reset();
     if (m_tapTimes.empty()) {
         m_tapTimes.push_back(m_lineStart);
     }

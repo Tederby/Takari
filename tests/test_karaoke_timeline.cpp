@@ -1,4 +1,5 @@
 #include "core/AssDocument.hpp"
+#include "core/AudioSyncAnalyzer.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/TimelineOps.hpp"
@@ -526,4 +527,165 @@ TEST(KaraokeEngineTest, BuildKaraokeAssTextPreservesMidLineOverrideTags) {
     const std::string rawInner = "He{\\i1}llo";
     const std::vector<KaraokeSyllable> single = {{"Hello", 50, KaraokeTagType::K}};
     EXPECT_EQ(buildKaraokeAssText(rawInner, single), "{\\k50}He{\\i1}llo");
+}
+
+TEST(KaraokeEngineTest, AutoWordSplitFuriganaAndKanjiTimer) {
+    // 1. autoWordSplit preserves spaces, punctuation, and \N verbatim
+    const std::string caption = "Hello, world!\\NThis is Takari.";
+    const auto words = autoWordSplit(caption);
+    const std::vector<std::string> expectedWords = {"Hello, ", "world!\\N", "This ", "is ", "Takari."};
+    EXPECT_EQ(words, expectedWords);
+    EXPECT_EQ(joinStrings(words), caption);
+
+    // 2. Furigana parse / format / strip round-trip
+    const auto seg = parseFuriganaToken("漢字|かんじ");
+    EXPECT_EQ(seg.base, "漢字");
+    EXPECT_EQ(seg.ruby, "かんじ");
+    EXPECT_EQ(formatFuriganaToken(seg.base, seg.ruby), "漢字|かんじ");
+    EXPECT_EQ(stripFuriganaMarkup("{\\kf40}漢字|かんじ {\\kf20}の{\\kf30}風|かぜ"), "{\\kf40}漢字 {\\kf20}の{\\kf30}風");
+
+    // 3. Kanji Timer maps timed Kana durations onto Kanji groups conserving exact centisecond total
+    const std::vector<KaraokeSyllable> timedKana = {
+        {"か", 20, KaraokeTagType::Kf},
+        {"ん", 15, KaraokeTagType::Kf},
+        {"じ", 25, KaraokeTagType::Kf},
+        {"の", 20, KaraokeTagType::Kf},
+    };
+    const auto mapped = mapKanjiSyllables(timedKana, {"漢字", "の"}, {3, 1}, true);
+    ASSERT_EQ(mapped.size(), 2u);
+    EXPECT_EQ(mapped[0].text, "漢字|かんじ");
+    EXPECT_EQ(mapped[0].durationCs, 60);
+    EXPECT_EQ(mapped[1].text, "の");
+    EXPECT_EQ(mapped[1].durationCs, 20);
+}
+
+TEST(KaraokeEngineTest, HoldToSingPunchInSplitMergeAndRippleShift) {
+    KaraokeTapSession session;
+    session.start("Yume wo mita", {"Yu", "me ", "wo ", "mi", "ta"}, AssTime(1000), AssTime(4000), KaraokeTagType::Kf, false);
+
+    // Tap Yu [1000..1200], me [1200..1500], release hold at 1500ms, then musical rest until 2100ms -> auto-blank!
+    EXPECT_TRUE(session.tap(AssTime(1000)));
+    EXPECT_TRUE(session.tap(AssTime(1200)));
+    EXPECT_TRUE(session.holdReleaseTap(AssTime(1500), 120));
+    EXPECT_TRUE(session.tap(AssTime(2100))); // Inserts silent blank [1500..2100], stamps "wo " at 2100
+    EXPECT_TRUE(session.tap(AssTime(2400))); // mi
+    EXPECT_TRUE(session.tap(AssTime(2700))); // ta
+    EXPECT_TRUE(session.finalize(AssTime(3100)));
+
+    ASSERT_EQ(session.syllableCount(), 6u);
+    EXPECT_EQ(session.syllables()[2], ""); // Silent blank syllable inserted cleanly
+    EXPECT_EQ(session.tapTimes()[2], AssTime(1500));
+    EXPECT_EQ(session.tapTimes()[3], AssTime(2100));
+
+    // Punch-In Re-Tap updates boundary 4 ("mi") locally WITHOUT deleting boundary 5 ("ta") or end!
+    EXPECT_TRUE(session.punchInTap(4, AssTime(2450)));
+    EXPECT_EQ(session.tapTimes()[4], AssTime(2450));
+    EXPECT_EQ(session.tapTimes()[5], AssTime(2700));
+    EXPECT_EQ(session.tapTimes()[6], AssTime(3100));
+
+    // Ripple-shift boundary 4 by +100ms -> boundaries 4, 5, 6 all shift by +100ms
+    EXPECT_TRUE(session.rippleShiftBoundary(4, AssTime(2550)));
+    EXPECT_EQ(session.tapTimes()[4], AssTime(2550));
+    EXPECT_EQ(session.tapTimes()[5], AssTime(2800));
+    EXPECT_EQ(session.tapTimes()[6], AssTime(3200));
+
+    // Split "Yu" (index 0) at byte 1 -> "Y" + "u", preserving all later boundaries
+    EXPECT_TRUE(session.splitSyllableAt(0, 1));
+    ASSERT_EQ(session.syllableCount(), 7u);
+    EXPECT_EQ(session.syllables()[0], "Y");
+    EXPECT_EQ(session.syllables()[1], "u");
+    EXPECT_EQ(session.tapTimes()[2], AssTime(1200));
+
+    // Merge back -> restores "Yu" with exact combined duration
+    EXPECT_TRUE(session.mergeSyllableWithNext(0));
+    ASSERT_EQ(session.syllableCount(), 6u);
+    EXPECT_EQ(session.syllables()[0], "Yu");
+    EXPECT_EQ(session.tapTimes()[1], AssTime(1200));
+}
+
+TEST(AudioSyncAnalyzerTest, OnsetsVadChorusCloneAndLinearDrift) {
+    // Synthetic 64-bin spectrogram (50 cols/s = 20ms/col) for 6 seconds (300 cols)
+    constexpr int kBins = 64;
+    constexpr int kColsPerSec = 50;
+    constexpr size_t kCols = 300;
+    std::vector<uint8_t> spec(kCols * kBins, 8);
+    std::vector<float> peaks(6 * 200, 0.05f);
+
+    // Inject two speech bursts: [1000..2200ms] with vocal onset peaks at 1000, 1400, 1800ms,
+    // and matching chorus burst at [4000..5200ms] shifted +60ms -> [4060..5260ms]
+    auto paintVocalPulse = [&](int64_t startMs, int64_t durMs, uint8_t val) {
+        const size_t c0 = static_cast<size_t>((startMs * kColsPerSec) / 1000);
+        const size_t c1 = std::min(kCols, static_cast<size_t>(((startMs + durMs) * kColsPerSec) / 1000));
+        for (size_t c = c0; c < c1; ++c) {
+            for (int b = 4; b < 24; ++b) {
+                spec[c * kBins + static_cast<size_t>(b)] = val;
+            }
+        }
+    };
+    paintVocalPulse(1000, 300, 220);
+    paintVocalPulse(1400, 300, 230);
+    paintVocalPulse(1800, 350, 210);
+    paintVocalPulse(4060, 300, 220);
+    paintVocalPulse(4460, 300, 230);
+    paintVocalPulse(4860, 350, 210);
+
+    AudioFeatureView view;
+    view.durationMs = 6000;
+    view.peaksPerSecond = 200;
+    view.peakMax = peaks;
+    view.spectrogramBins = kBins;
+    view.spectrogramColsPerSecond = kColsPerSec;
+    view.spectrogramData = spec;
+
+    // 1. Vocal onset detection & smart syllable boundaries
+    const auto onsets = detectVocalOnsets(view, 800, 2400, 0.6, 150);
+    EXPECT_GE(onsets.size(), 2u);
+    const auto bounds = suggestSyllableBoundaries(view, 1000, 2200, 3);
+    ASSERT_EQ(bounds.size(), 4u);
+    EXPECT_EQ(bounds.front(), 1000);
+    EXPECT_EQ(bounds.back(), 2200);
+    EXPECT_GT(bounds[1], bounds[0]);
+    EXPECT_GT(bounds[2], bounds[1]);
+
+    // 2. VAD detects 2 speech regions and snaps rough line cleanly
+    const auto regions = detectSpeechRegions(view, 0.5, 120, 250);
+    ASSERT_EQ(regions.size(), 2u);
+    const auto snapped = snapLineToSpeech(regions, 850, 2350, 80, 100);
+    EXPECT_TRUE(snapped.changed);
+    EXPECT_LE(std::abs(snapped.startMs - 920), 60);
+
+    // 3. Chorus match & rhythm clone
+    AssDocument doc = AssDocument::createDefault();
+    AssEvent chorus1 = doc.eventAt(0);
+    chorus1.start = AssTime(1000);
+    chorus1.end = AssTime(2200);
+    chorus1.text = "{\\kf40}Fu{\\kf40}ke{\\kf40}ba";
+    doc.setEvent(0, chorus1);
+
+    AssEvent chorus2 = chorus1;
+    chorus2.start = AssTime(4000);
+    chorus2.end = AssTime(5200);
+    chorus2.text = "Fukeba"; // untimed second chorus
+    doc.insertEvent(1, chorus2);
+
+    const auto matches = findMatchingChorusLines(doc, 0, &view, 0.72);
+    ASSERT_EQ(matches.size(), 1u);
+    EXPECT_EQ(matches[0].targetRow, 1u);
+    EXPECT_DOUBLE_EQ(matches[0].textSimilarity, 1.0);
+    EXPECT_FALSE(matches[0].alreadyTimed);
+    EXPECT_LE(std::abs(matches[0].suggestedShiftMs - 60), 40);
+
+    const auto pat = extractKaraokeRhythm(chorus1);
+    const auto cloned = applyKaraokeRhythm(chorus2, pat, false);
+    EXPECT_EQ(cloned.text, "{\\kf40}Fu{\\kf40}ke{\\kf40}ba");
+
+    // 4. 2-Point Linear Drift Sync (10% faster + 500ms offset)
+    const auto drift = computeLinearDriftSync(1000, 1500, 5000, 5900);
+    ASSERT_TRUE(drift.valid);
+    EXPECT_NEAR(drift.scale, 1.1, 1e-6);
+    EXPECT_NEAR(drift.offsetMs, 400.0, 1e-6);
+    const size_t drifted = applyLinearDriftSync(doc, drift);
+    EXPECT_EQ(drifted, 2u);
+    EXPECT_EQ(doc.eventAt(0).start.milliseconds(), 1500);
+    EXPECT_EQ(doc.eventAt(1).start.milliseconds(), 4800);
 }

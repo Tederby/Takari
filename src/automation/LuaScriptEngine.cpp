@@ -3,6 +3,7 @@
 #include "automation/AssSubsProxy.hpp"
 #include "automation/LuaStdLib.hpp"
 #include "core/AssColor.hpp"
+#include "core/AudioSyncAnalyzer.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/KeyframeEngine.hpp"
 
@@ -1091,6 +1092,87 @@ int luaTakariCleanupFx(lua_State* L) {
     return 2;
 }
 
+// ---------------- takari.audio.* (Audio-Reactive Lua API) ----------------
+
+core::AudioFeatureView makeAudioFeatureView(const AudioFeaturesSnapshot& snap) noexcept {
+    core::AudioFeatureView v;
+    v.durationMs = snap.durationMs;
+    v.peaksPerSecond = snap.peaksPerSecond;
+    v.peakMax = snap.peakMax;
+    v.spectrogramBins = snap.spectrogramBins;
+    v.spectrogramColsPerSecond = snap.spectrogramColsPerSecond;
+    v.spectrogramData = snap.spectrogramData;
+    return v;
+}
+
+int luaTakariAudioAvailable(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const AudioFeaturesSnapshot* snap = (ctx && ctx->host) ? ctx->host->audioFeatures() : nullptr;
+    const bool ok = snap && (!snap->peakMax.empty() || !snap->spectrogramData.empty());
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int luaTakariAudioRms(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t ms = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
+    const int64_t winMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 2, 40.0)));
+    if (ctx && ctx->host) {
+        if (const auto* snap = ctx->host->audioFeatures()) {
+            const auto view = makeAudioFeatureView(*snap);
+            lua_pushnumber(L, core::sampleAudioRms(view, ms, winMs));
+            return 1;
+        }
+    }
+    lua_pushnumber(L, 0.0);
+    return 1;
+}
+
+int luaTakariAudioBand(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t ms = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
+    const char* band = luaL_optstring(L, 2, "vocal");
+    if (ctx && ctx->host) {
+        if (const auto* snap = ctx->host->audioFeatures()) {
+            const auto view = makeAudioFeatureView(*snap);
+            lua_pushnumber(L, core::sampleAudioBandEnergy(view, ms, band ? band : "vocal"));
+            return 1;
+        }
+    }
+    lua_pushnumber(L, 0.0);
+    return 1;
+}
+
+int luaTakariAudioOnsets(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t startMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
+    const int64_t endMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 2, 0.0)));
+    const double sens = luaL_optnumber(L, 3, 0.55);
+    lua_newtable(L);
+    if (ctx && ctx->host) {
+        if (const auto* snap = ctx->host->audioFeatures()) {
+            if (!snap->onsetTimesMs.empty() && lua_gettop(L) < 4) {
+                int outIdx = 1;
+                for (const int64_t t : snap->onsetTimesMs) {
+                    if (t >= startMs && (endMs <= startMs || t <= endMs)) {
+                        lua_pushinteger(L, static_cast<lua_Integer>(t));
+                        lua_rawseti(L, -2, outIdx++);
+                    }
+                }
+                return 1;
+            }
+            const auto view = makeAudioFeatureView(*snap);
+            const int64_t effEnd = (endMs > startMs) ? endMs : snap->durationMs;
+            const auto onsets = core::detectVocalOnsets(view, startMs, effEnd, sens);
+            for (size_t i = 0; i < onsets.size(); ++i) {
+                lua_pushinteger(L, static_cast<lua_Integer>(onsets[i]));
+                lua_rawseti(L, -2, static_cast<int>(i + 1));
+            }
+        }
+    }
+    return 1;
+}
+
 void setupLuaEnvironment(
     lua_State* L,
     RunContext& ctx,
@@ -1175,6 +1257,15 @@ void setupLuaEnvironment(
     lua_pushcfunction(L, &luaTakariEmitFx); lua_setfield(L, -2, "emit_fx");
     lua_pushcfunction(L, &luaTakariArchiveSource); lua_setfield(L, -2, "archive_source");
     lua_pushcfunction(L, &luaTakariCleanupFx); lua_setfield(L, -2, "cleanup_fx");
+
+    // takari.audio
+    lua_newtable(L);
+    lua_pushcfunction(L, &luaTakariAudioAvailable); lua_setfield(L, -2, "available");
+    lua_pushcfunction(L, &luaTakariAudioRms); lua_setfield(L, -2, "rms");
+    lua_pushcfunction(L, &luaTakariAudioBand); lua_setfield(L, -2, "band");
+    lua_pushcfunction(L, &luaTakariAudioOnsets); lua_setfield(L, -2, "onsets");
+    lua_setfield(L, -2, "audio");
+
     lua_setglobal(L, "takari");
 
     // Convenience resolution globals
@@ -1488,6 +1579,7 @@ end
 script_description = "Precision karaskel per-syllable wave highlight + optional vector sparkles"
 script_author = "Takari"
 script_version = "2.0"
+script_category = "karaoke"
 
 include("karaskel.lua")
 
@@ -1765,6 +1857,7 @@ LuaScriptMetadata inspectLuaScript(std::string_view scriptSource, const LuaRunOp
     meta.scriptDescription = getGlobalStr(L, "script_description");
     meta.scriptAuthor = getGlobalStr(L, "script_author");
     meta.scriptVersion = getGlobalStr(L, "script_version");
+    meta.scriptCategory = getGlobalStr(L, "script_category");
 
     for (const auto& m : ctx.macros) {
         meta.macros.push_back(LuaMacroInfo{

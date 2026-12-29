@@ -22,7 +22,12 @@ public:
     DialogResult nextDialogResult;
     std::string clipboardText;
     std::vector<int64_t> kfList{0, 1000, 2500, 5000};
+    AudioFeaturesSnapshot audioSnap;
     int progressCalls{0};
+
+    const AudioFeaturesSnapshot* audioFeatures() const override {
+        return (!audioSnap.peakMax.empty() || !audioSnap.spectrogramData.empty()) ? &audioSnap : nullptr;
+    }
 
     std::optional<int64_t> frameFromMs(int64_t ms) override {
         return static_cast<int64_t>(ms * 24 / 1000);
@@ -434,5 +439,63 @@ aegisub.register_macro("Test KT", "", test_kt)
         EXPECT_EQ(doc.eventAt(0).text, "Keep Me Active");
     }
 }
+
+TEST(Automation4Test, ScriptCategoryAndTakariAudioReactiveApi) {
+    // 1. Inspect script_category and category filtering in LuaScriptRegistry
+    const auto recipes = builtinVisualRecipes();
+    bool foundKaraoke = false;
+    bool foundWordFx = false;
+    for (const auto& r : recipes) {
+        if (r.category == "karaoke") foundKaraoke = true;
+        if (r.category == "word-fx") foundWordFx = true;
+    }
+    EXPECT_TRUE(foundKaraoke);
+    EXPECT_TRUE(foundWordFx);
+
+    LuaScriptRegistry reg;
+    reg.rescanAll();
+    const auto karaokeScripts = reg.scriptsInCategory("karaoke");
+    EXPECT_FALSE(karaokeScripts.empty());
+
+    // 2. Verify takari.audio.{available, rms, band, onsets}
+    MockAutomationHost host;
+    host.audioSnap.durationMs = 4000;
+    host.audioSnap.peaksPerSecond = 200;
+    host.audioSnap.peakMax.assign(800, 0.25f);
+    host.audioSnap.peakMax[200] = 0.95f; // at 1000ms
+    host.audioSnap.spectrogramBins = 64;
+    host.audioSnap.spectrogramColsPerSecond = 50;
+    host.audioSnap.spectrogramData.assign(200 * 64, 20);
+    for (int b = 0; b < 8; ++b) {
+        host.audioSnap.spectrogramData[50 * 64 + static_cast<size_t>(b)] = 240; // strong bass at 1000ms
+    }
+    host.audioSnap.onsetTimesMs = {500, 1000, 1750, 3200};
+
+    AssDocument doc = AssDocument::createDefault();
+    const std::string audioScript = R"lua(
+script_name = "Audio Reactive Probe"
+script_category = "karaoke"
+function probe(subs, sel)
+    assert(takari.audio.available() == true)
+    local rms = takari.audio.rms(1000, 20)
+    assert(rms > 0.25, "expected rms > 0.25, got " .. tostring(rms))
+    local bass = takari.audio.band(1000, "bass")
+    assert(bass > 0.8, "expected bass > 0.8, got " .. tostring(bass))
+    local onsets = takari.audio.onsets(400, 2000)
+    assert(#onsets == 3, "expected 3 onsets in [400..2000], got " .. tostring(#onsets))
+end
+aegisub.register_macro("Audio Probe", "", probe)
+)lua";
+
+    const auto meta = inspectLuaScript(audioScript);
+    ASSERT_TRUE(meta.ok) << meta.errorMessage;
+    EXPECT_EQ(meta.scriptCategory, "karaoke");
+
+    LuaRunOptions opt;
+    opt.host = &host;
+    const auto res = runLuaScript(doc, {0}, 0, audioScript, opt);
+    ASSERT_TRUE(res.ok) << res.errorMessage;
+}
+
 
 
