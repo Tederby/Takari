@@ -1,0 +1,85 @@
+#pragma once
+
+#include "automation/LuaScriptEngine.hpp"
+#include "automation/VisualLuaRecipe.hpp"
+#include "ui/panels/VisualLuaBuilderWidget.hpp"
+#include "ui/widgets/LuaCodeEditor.hpp"
+
+#include <QCheckBox>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTabWidget>
+#include <QTimer>
+#include <QWidget>
+
+namespace aegicut::ui {
+
+// Right dockable panel in WorkspacePreset::Lua hosting BOTH authoring modes:
+//   - Tab 1 ("Code Mode"): Native LuaCodeEditor + Snippets + Diagnostics Console
+//   - Tab 2 ("Visual Builder"): Power Structured Pipeline Builder -> .lua
+// Coordinates Non-Destructive Live Preview, Before/After bypass, Apply, and Revert.
+class LuaStudioPanel : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit LuaStudioPanel(QWidget* parent = nullptr);
+
+    void openScriptSource(
+        const QString& scriptId,
+        const QString& title,
+        const QString& filePath,
+        const QString& sourceCode,
+        bool preferVisualIfEmbedded = true
+    );
+    void openVisualRecipe(const automation::VisualLuaRecipe& recipe);
+    void createNewScript();
+    void insertParamsBoilerplate();
+
+    void displayExecutionResult(const automation::LuaExecutionResult& res, bool wasPreview);
+    void setRunningState(bool running, const QString& statusText = {});
+
+    [[nodiscard]] QString currentSourceCode() const;
+    [[nodiscard]] const QString& activeScriptId() const noexcept { return m_scriptId; }
+    [[nodiscard]] const QString& activeFilePath() const noexcept { return m_filePath; }
+    [[nodiscard]] bool isLivePreviewEnabled() const noexcept;
+    [[nodiscard]] bool isPreviewBypassed() const noexcept;
+    [[nodiscard]] int activeModeTab() const noexcept { return m_modeTabs ? m_modeTabs->currentIndex() : 0; }
+
+    [[nodiscard]] LuaCodeEditor* codeEditor() const noexcept { return m_codeEditor; }
+    [[nodiscard]] VisualLuaBuilderWidget* visualBuilder() const noexcept { return m_visualBuilder; }
+    [[nodiscard]] QPlainTextEdit* consoleEdit() const noexcept { return m_consoleEdit; }
+
+signals:
+    void sourceEdited(const QString& sourceCode, const QString& scriptId);
+    void livePreviewToggled(bool enabled);
+    void bypassPreviewToggled(bool bypassed);
+    void previewRequested();
+    void applyRequested(bool allLines);
+    void revertScriptFxRequested(const QString& scriptId);
+    void saveScriptRequested(const QString& suggestedPath, const QString& sourceCode);
+    void cancelRunRequested();
+
+private:
+    void insertSnippetById(int id);
+    void handleConsoleClick();
+
+    QString m_scriptId{"custom_script"};
+    QString m_filePath;
+    bool m_syncingCode{false};
+    int m_lastErrorLine{-1};
+
+    QLabel* m_titleLabel{nullptr};
+    QLabel* m_metricsLabel{nullptr};
+    QCheckBox* m_livePreviewCheck{nullptr};
+    QPushButton* m_bypassBtn{nullptr};
+    QPushButton* m_cancelBtn{nullptr};
+
+    QTabWidget* m_modeTabs{nullptr};
+    LuaCodeEditor* m_codeEditor{nullptr};
+    VisualLuaBuilderWidget* m_visualBuilder{nullptr};
+    QPlainTextEdit* m_consoleEdit{nullptr};
+    QTimer* m_editDebounceTimer{nullptr};
+};
+
+} // namespace aegicut::ui

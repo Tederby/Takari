@@ -1,13 +1,18 @@
 #pragma once
 
+#include "automation/LuaScriptRegistry.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/KaraokeFxEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
+#include "ui/automation/LuaWorkerRunner.hpp"
+#include "ui/automation/QtAutomationHost.hpp"
 #include "ui/panels/EffectControlsPanel.hpp"
 #include "ui/dialogs/FindReplaceDialog.hpp"
 #include "ui/panels/KaraokeWorkbenchPanel.hpp"
 #include "ui/app/KeymapRegistry.hpp"
+#include "ui/panels/LuaLibraryPanel.hpp"
+#include "ui/panels/LuaStudioPanel.hpp"
 #include "ui/widgets/NleWidgets.hpp"
 #include "ui/panels/ExportHubPanel.hpp"
 #include "ui/panels/ProgramMonitorPanel.hpp"
@@ -24,6 +29,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
+#include <QFileSystemWatcher>
 #include <QMainWindow>
 #include <QMenu>
 #include <QStringList>
@@ -32,6 +38,7 @@
 #include <QUndoStack>
 
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -124,6 +131,12 @@ public:
     void openFindReplaceDialog();
     void openScriptPropertiesDialog();
     void openLuaScriptsDialog();
+    void openAutomationManagerDialog();
+    void rescanAutomationScripts();
+    void runAutomationMacro(const QString& scriptId, const QString& scriptPath, const QString& macroName);
+    void runLuaStudioScript(bool isPreview, bool allLines = false);
+    void revertActiveLuaScriptFx(const QString& scriptId);
+    void clearLuaLivePreview();
     void runSafeQcCleanups();
     void applyKaraokeFx(bool allKaraokeLines, const core::KaraokeFxConfig& config);
     void revertKaraokeFx();
@@ -193,6 +206,10 @@ public:
     [[nodiscard]] KaraokeWorkbenchPanel* karaokeWorkbench() const noexcept { return m_karaokeWorkbench; }
     [[nodiscard]] QcAuditorPanel* qcPanel() const noexcept { return m_qcPanel; }
     [[nodiscard]] ExportHubPanel* exportPanel() const noexcept { return m_exportPanel; }
+    [[nodiscard]] LuaLibraryPanel* luaLibraryPanel() const noexcept { return m_luaLibraryPanel; }
+    [[nodiscard]] LuaStudioPanel* luaStudioPanel() const noexcept { return m_luaStudioPanel; }
+    [[nodiscard]] automation::LuaScriptRegistry& luaRegistry() noexcept { return m_luaRegistry; }
+    [[nodiscard]] bool hasActiveLuaPreview() const noexcept { return m_luaPreviewDoc.has_value(); }
     [[nodiscard]] WorkspaceSwitcherBar* workspaceSwitcher() const noexcept { return m_workspaceBar; }
     [[nodiscard]] QTableView* subtitleGrid() const noexcept { return m_subtitleGrid; }
     [[nodiscard]] const QString& currentFilePath() const noexcept { return m_currentFilePath; }
@@ -206,6 +223,18 @@ protected:
 private:
     void setupDockWorkspace();
     void setupMenusAndToolbar();
+    void initAutomationSubsystem();
+    void rebuildAutomationMenu();
+    void scheduleLuaLivePreview();
+    void saveLuaStudioScript(const QString& suggestedPath, const QString& sourceCode);
+    void handleLuaWorkerFinished(
+        quint64 requestId,
+        bool isPreview,
+        const core::AssDocument& resultDocument,
+        const automation::LuaExecutionResult& res
+    );
+    [[nodiscard]] QtAutomationSnapshot captureAutomationSnapshot() const;
+    [[nodiscard]] QString userLuaScriptsDir() const;
     void resetPremiereLayout();
     void applyWorkspaceLayout(WorkspacePreset preset);
     void saveWorkspaceState() const;
@@ -276,6 +305,8 @@ private:
     bool m_preMaxKaraokeVisible{false};
     bool m_preMaxQcVisible{false};
     bool m_preMaxExportVisible{false};
+    bool m_preMaxLuaLibVisible{false};
+    bool m_preMaxLuaStudioVisible{false};
     int m_lastActiveRow{0};
     std::set<int> m_lastSelectedRows{0};
     int m_lastFollowMatchedRow{-2};
@@ -302,11 +333,22 @@ private:
     KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};
     QcAuditorPanel* m_qcPanel{nullptr};
     ExportHubPanel* m_exportPanel{nullptr};
+    LuaLibraryPanel* m_luaLibraryPanel{nullptr};
+    LuaStudioPanel* m_luaStudioPanel{nullptr};
     FindReplaceDialog* m_findReplaceDialog{nullptr};
+
+    automation::LuaScriptRegistry m_luaRegistry;
+    automation::LuaParamMap m_luaActiveParams;
+    LuaWorkerRunner* m_luaWorker{nullptr};
+    QFileSystemWatcher* m_luaWatcher{nullptr};
+    QTimer* m_luaPreviewTimer{nullptr};
+    std::optional<core::AssDocument> m_luaPreviewDoc;
+    bool m_luaPreviewBypass{false};
     WorkspaceSwitcherBar* m_workspaceBar{nullptr};
     QTableView* m_subtitleGrid{nullptr};
 
     QMenu* m_recentFilesMenu{nullptr};
+    QMenu* m_automationMenu{nullptr};
     QAction* m_followPlayheadAction{nullptr};
     QAction* m_audioScrubAction{nullptr};
     QAction* m_collisionMoveTrackAct{nullptr};
@@ -321,6 +363,8 @@ private:
     QDockWidget* m_karaokeDock{nullptr};
     QDockWidget* m_qcDock{nullptr};
     QDockWidget* m_exportDock{nullptr};
+    QDockWidget* m_luaLibraryDock{nullptr};
+    QDockWidget* m_luaStudioDock{nullptr};
     TakariDockTitleBar* m_effectTitleBar{nullptr};
     TakariDockTitleBar* m_gridTitleBar{nullptr};
     TakariDockTitleBar* m_rawEditorTitleBar{nullptr};
@@ -328,6 +372,8 @@ private:
     TakariDockTitleBar* m_karaokeTitleBar{nullptr};
     TakariDockTitleBar* m_qcTitleBar{nullptr};
     TakariDockTitleBar* m_exportTitleBar{nullptr};
+    TakariDockTitleBar* m_luaLibraryTitleBar{nullptr};
+    TakariDockTitleBar* m_luaStudioTitleBar{nullptr};
 };
 
 } // namespace aegicut::ui

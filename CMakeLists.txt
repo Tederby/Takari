@@ -118,7 +118,11 @@ endif()
 # Automation 4 / LuaJIT Style & FX scripting engine (zero Qt dependency)
 add_library(aegicut_automation STATIC
     src/automation/AutomationPlaceholder.cpp
+    src/automation/AssSubsProxy.cpp
+    src/automation/LuaStdLib.cpp
     src/automation/LuaScriptEngine.cpp
+    src/automation/LuaScriptRegistry.cpp
+    src/automation/VisualLuaRecipe.cpp
 )
 target_include_directories(aegicut_automation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_automation
@@ -142,10 +146,16 @@ add_library(aegicut_ui STATIC
     src/ui/app/MainWindowEditing.cpp
     src/ui/app/MainWindowKaraoke.cpp
     src/ui/app/MainWindowDialogs.cpp
+    src/ui/app/MainWindowAutomation.cpp
+    src/ui/automation/QtAutomationHost.cpp
+    src/ui/automation/LuaWorkerRunner.cpp
     src/ui/models/SubtitleTableModel.cpp
     src/ui/models/UndoCommands.cpp
     src/ui/widgets/NleWidgets.cpp
     src/ui/widgets/VideoOverlayWidget.cpp
+    src/ui/widgets/LuaCodeEditor.cpp
+    src/ui/widgets/LuaParamsWidget.cpp
+    src/ui/widgets/ExprFieldWidget.cpp
     src/ui/panels/ProgramMonitorPanel.cpp
     src/ui/panels/TimelineCanvas.cpp
     src/ui/panels/TimelineInteraction.cpp
@@ -154,6 +164,9 @@ add_library(aegicut_ui STATIC
     src/ui/panels/EffectControlsPanel.cpp
     src/ui/panels/EffectControlsSections.cpp
     src/ui/panels/KaraokeWorkbenchPanel.cpp
+    src/ui/panels/LuaLibraryPanel.cpp
+    src/ui/panels/LuaStudioPanel.cpp
+    src/ui/panels/VisualLuaBuilderWidget.cpp
     src/ui/panels/RawAssEditorPanel.cpp
     src/ui/panels/QcReviewPanel.cpp
     src/ui/panels/ExportHubPanel.cpp
@@ -163,6 +176,7 @@ add_library(aegicut_ui STATIC
     src/ui/dialogs/ScriptPropertiesDialog.cpp
     src/ui/dialogs/VideoExportDialog.cpp
     src/ui/dialogs/LuaScriptsDialog.cpp
+    src/ui/dialogs/AutomationManagerDialog.cpp
     resources/resources.qrc
 )
 target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -234,6 +248,15 @@ if(AEGICUT_BUILD_TESTS)
             aegicut_warnings
     )
     gtest_discover_tests(test_phase_b_core)
+
+    add_executable(test_automation tests/test_automation.cpp)
+    target_link_libraries(test_automation
+        PRIVATE
+            aegicut_automation
+            GTest::gtest_main
+            aegicut_warnings
+    )
+    gtest_discover_tests(test_automation)
 
     add_executable(test_ui_shell tests/test_ui_shell.cpp)
     target_link_libraries(test_ui_shell

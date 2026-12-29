@@ -234,8 +234,7 @@ void MainWindow::setupMenusAndToolbar() {
     subtitleMenu->addAction(QStringLiteral("Copy &Plain Text"), this, &MainWindow::copySelectedPlainText);
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("&Style Manager..."), this, &MainWindow::openStyleManagerDialog);
-    subtitleMenu->addAction(QStringLiteral("&Lua Style && FX Scripts..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L),
-                            this, &MainWindow::openLuaScriptsDialog);
+    subtitleMenu->addAction(QStringLiteral("&Lua Studio && Automation..."), this, &MainWindow::openLuaScriptsDialog);
     subtitleMenu->addAction(QStringLiteral("S&hift Times..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this, [this]() {
         openTimingToolsDialog(TimingToolsDialog::ModeTab::ShiftTimes);
     });
@@ -382,12 +381,16 @@ void MainWindow::setupMenusAndToolbar() {
         statusBar()->showMessage(QStringLiteral("Hardware Decoding: Software CPU Fallback"), 3000);
     });
 
-    // 7. &Window
+    // 7. &Automation (Dynamic Aegisub Automation 4 + Takari LuaJIT macros & manager)
+    m_automationMenu = menuBar()->addMenu(QStringLiteral("&Automation"));
+
+    // 8. &Window
     auto* windowMenu = menuBar()->addMenu(QStringLiteral("&Window"));
     auto* wsMenu = windowMenu->addMenu(QStringLiteral("&Workspaces"));
     wsMenu->addAction(QStringLiteral("&Subtitling (Default)"), this, [this]() { setWorkspacePreset(WorkspacePreset::Subtitling); });
     wsMenu->addAction(QStringLiteral("&Typesetting"), this, [this]() { setWorkspacePreset(WorkspacePreset::Typesetting); });
     wsMenu->addAction(QStringLiteral("&Karaoke"), this, [this]() { setWorkspacePreset(WorkspacePreset::Karaoke); });
+    wsMenu->addAction(QStringLiteral("&Lua / Automation"), this, [this]() { setWorkspacePreset(WorkspacePreset::Lua); });
     wsMenu->addAction(QStringLiteral("&Review && Export"), this, [this]() { setWorkspacePreset(WorkspacePreset::Review); });
     windowMenu->addSeparator();
     windowMenu->addAction(m_effectDock->toggleViewAction());
@@ -395,6 +398,8 @@ void MainWindow::setupMenusAndToolbar() {
     windowMenu->addAction(m_gridDock->toggleViewAction());
     windowMenu->addAction(m_timelineDock->toggleViewAction());
     windowMenu->addAction(m_karaokeDock->toggleViewAction());
+    windowMenu->addAction(m_luaLibraryDock->toggleViewAction());
+    windowMenu->addAction(m_luaStudioDock->toggleViewAction());
     windowMenu->addAction(m_qcDock->toggleViewAction());
     windowMenu->addAction(m_exportDock->toggleViewAction());
     windowMenu->addSeparator();

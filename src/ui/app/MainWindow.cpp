@@ -163,6 +163,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     setupDockWorkspace();
     setupMenusAndToolbar();
+    initAutomationSubsystem();
     loadSessionSettings();
 
     connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool) {
@@ -293,6 +294,14 @@ MainWindow::~MainWindow() {
         m_scrubSeekTimer->stop();
         m_scrubSeekTimer->disconnect(this);
     }
+    if (m_luaPreviewTimer) {
+        m_luaPreviewTimer->stop();
+        m_luaPreviewTimer->disconnect(this);
+    }
+    if (m_luaWorker) {
+        m_luaWorker->disconnect(this);
+        m_luaWorker->cancelActive();
+    }
     if (m_programMonitor) {
         m_programMonitor->disconnect(this);
     }
@@ -392,6 +401,23 @@ void MainWindow::setupDockWorkspace() {
     m_exportDock->setTitleBarWidget(m_exportTitleBar);
     m_exportDock->setWidget(m_exportPanel);
     configureDock(m_exportDock, 270, 140);
+
+    // Lua Automation & Visual Pipeline Studio Workspace Docks
+    m_luaLibraryPanel = new LuaLibraryPanel(this);
+    m_luaLibraryDock = new QDockWidget(QStringLiteral("Lua Library & Params"), this);
+    m_luaLibraryDock->setObjectName(QStringLiteral("LuaLibraryDock"));
+    m_luaLibraryTitleBar = new TakariDockTitleBar(QStringLiteral("Lua Library & Params"), m_luaLibraryDock);
+    m_luaLibraryDock->setTitleBarWidget(m_luaLibraryTitleBar);
+    m_luaLibraryDock->setWidget(m_luaLibraryPanel);
+    configureDock(m_luaLibraryDock, 250, 140);
+
+    m_luaStudioPanel = new LuaStudioPanel(this);
+    m_luaStudioDock = new QDockWidget(QStringLiteral("Lua Studio"), this);
+    m_luaStudioDock->setObjectName(QStringLiteral("LuaStudioDock"));
+    m_luaStudioTitleBar = new TakariDockTitleBar(QStringLiteral("Lua Studio"), m_luaStudioDock);
+    m_luaStudioDock->setTitleBarWidget(m_luaStudioTitleBar);
+    m_luaStudioDock->setWidget(m_luaStudioPanel);
+    configureDock(m_luaStudioDock, 380, 180);
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
@@ -713,6 +739,12 @@ void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
     }
     if (m_exportTitleBar) {
         m_exportTitleBar->setFocused(containsWidget(m_exportDock, newFocusWidget));
+    }
+    if (m_luaLibraryTitleBar) {
+        m_luaLibraryTitleBar->setFocused(containsWidget(m_luaLibraryDock, newFocusWidget));
+    }
+    if (m_luaStudioTitleBar) {
+        m_luaStudioTitleBar->setFocused(containsWidget(m_luaStudioDock, newFocusWidget));
     }
     if (m_programMonitor) {
         m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));

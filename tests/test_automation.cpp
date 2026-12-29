@@ -1,0 +1,345 @@
+#include "automation/AutomationHost.hpp"
+#include "automation/LuaScriptEngine.hpp"
+#include "automation/LuaScriptRegistry.hpp"
+#include "automation/LuaStdLib.hpp"
+#include "automation/VisualLuaRecipe.hpp"
+#include "core/AssDocument.hpp"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using namespace aegicut::automation;
+using namespace aegicut::core;
+
+namespace {
+
+class MockAutomationHost : public AutomationHost {
+public:
+    DialogResult nextDialogResult;
+    std::string clipboardText;
+    std::vector<int64_t> kfList{0, 1000, 2500, 5000};
+    int progressCalls{0};
+
+    std::optional<int64_t> frameFromMs(int64_t ms) override {
+        return static_cast<int64_t>(ms * 24 / 1000);
+    }
+    std::optional<int64_t> msFromFrame(int64_t frame) override {
+        return static_cast<int64_t>(frame * 1000 / 24);
+    }
+    std::optional<VideoInfo> videoSize() override {
+        return VideoInfo{1920, 1080, 16.0 / 9.0, 2, 24.0};
+    }
+    std::vector<int64_t> keyframes() override { return kfList; }
+    std::string fileName() override { return "episode01.ass"; }
+    std::string clipboardGet() override { return clipboardText; }
+    bool clipboardSet(std::string_view text) override {
+        clipboardText = std::string(text);
+        return true;
+    }
+    void progressSet(double /*pct*/) override { ++progressCalls; }
+    DialogResult showDialog(const DialogSpec& /*spec*/) override {
+        return nextDialogResult;
+    }
+};
+
+} // namespace
+
+TEST(Automation4Test, SubsProxyCrudAndLosslessRoundTrip) {
+    const std::string rawAss =
+        "[Script Info]\n"
+        "Title: Lossless Test\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1280\n"
+        "PlayResY: 720\n"
+        "\n"
+        "[Aegisub Project Garbage]\n"
+        "Last Style Storage: Default\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,First line\n"
+        "Dialogue: 0,0:00:03.50,0:00:05.00,Default,,0,0,0,,Second line\n";
+
+    AssDocument doc = AssDocument::parse(rawAss);
+    ASSERT_EQ(doc.eventCount(), 2u);
+
+    const std::string script = R"lua(
+script_name = "Subs Proxy CRUD"
+function test_macro(subs, sel, act)
+    local rx, ry = subs.script_resolution()
+    assert(rx == 1280 and ry == 720, "resolution mismatch")
+    assert(#sel == 1, "expected 1 selected line")
+
+    local l1 = subs[sel[1]]
+    assert(l1.class == "dialogue")
+    assert(l1.text == "First line")
+    l1.text = "Edited first"
+    subs[sel[1]] = l1
+
+    local extra = {
+        class = "dialogue",
+        comment = false,
+        layer = 1,
+        start_time = 6000,
+        end_time = 8000,
+        style = "Default",
+        actor = "Hero",
+        margin_l = 0, margin_r = 0, margin_t = 0, margin_b = 0,
+        effect = "",
+        text = "Appended line"
+    }
+    subs.append(extra)
+    return { #subs }, #subs
+end
+aegisub.register_macro("Test CRUD", "Desc", test_macro)
+)lua";
+
+    const auto res = runLuaScript(doc, {0}, 0, script);
+    ASSERT_TRUE(res.ok) << res.errorMessage;
+    EXPECT_TRUE(res.changed);
+    ASSERT_EQ(doc.eventCount(), 3u);
+    EXPECT_EQ(doc.eventAt(0).text, "Edited first");
+    EXPECT_EQ(doc.eventAt(2).text, "Appended line");
+    EXPECT_EQ(doc.eventAt(2).actor, "Hero");
+    ASSERT_TRUE(res.newSelectedRows.has_value());
+    ASSERT_EQ(res.newSelectedRows->size(), 1u);
+    EXPECT_EQ((*res.newSelectedRows)[0], 2u);
+    EXPECT_EQ(res.newActiveRow.value_or(-1), 2);
+
+    // Untouched [Aegisub Project Garbage] section must remain intact
+    const std::string serialized = doc.serialize();
+    EXPECT_NE(serialized.find("[Aegisub Project Garbage]"), std::string::npos);
+    EXPECT_NE(serialized.find("Last Style Storage: Default"), std::string::npos);
+}
+
+TEST(Automation4Test, HostApisDialogRegexUnicodeAndCancel) {
+    AssDocument doc = AssDocument::createDefault();
+    AssEvent ev = doc.eventAt(0);
+    ev.text = "Hello   world 123";
+    doc.setEvent(0, ev);
+
+    MockAutomationHost host;
+    host.nextDialogResult.accepted = true;
+    host.nextDialogResult.hasCustomButtons = true;
+    host.nextDialogResult.clickedButton = "Run";
+    host.nextDialogResult.values["suffix"] = std::string(" [OK]");
+
+    const std::string script = R"lua(
+local re = require("aegisub.re")
+local unicode = require("aegisub.unicode")
+local clip = require("aegisub.clipboard")
+
+function host_macro(subs, sel)
+    assert(aegisub.lua_automation_version == 4)
+    assert(aegisub.frame_from_ms(1000) == 24)
+    assert(aegisub.ms_from_frame(24) == 1000)
+    local vw, vh = aegisub.video_size()
+    assert(vw == 1920 and vh == 1080)
+    assert(#aegisub.keyframes() == 4)
+    assert(aegisub.file_name() == "episode01.ass")
+
+    clip.set("takari-clip")
+    assert(clip.get() == "takari-clip")
+
+    local btn, vals = aegisub.dialog.display({
+        { class = "edit", name = "suffix", text = "!" }
+    }, { "Run", "Cancel" })
+    assert(btn == "Run")
+
+    local line = subs[sel[1]]
+    local cleaned, cnt = re.sub(line.text, "\\s+", " ")
+    assert(cnt >= 1)
+    assert(unicode.len("日本語") == 3)
+    line.text = cleaned .. vals.suffix
+    subs[sel[1]] = line
+    aegisub.progress.set(100)
+end
+aegisub.register_macro("Host API Test", "", host_macro)
+)lua";
+
+    LuaRunOptions opt;
+    opt.host = &host;
+    const auto res = runLuaScript(doc, {0}, 0, script, opt);
+    ASSERT_TRUE(res.ok) << res.errorMessage;
+    EXPECT_FALSE(res.cancelled);
+    EXPECT_EQ(doc.eventAt(0).text, "Hello world 123 [OK]");
+    EXPECT_GT(host.progressCalls, 0);
+
+    // Test aegisub.cancel()
+    const std::string cancelScript = R"lua(
+function c_macro(subs, sel)
+    aegisub.cancel()
+end
+aegisub.register_macro("Cancel", "", c_macro)
+)lua";
+    const auto cRes = runLuaScript(doc, {0}, 0, cancelScript, opt);
+    EXPECT_TRUE(cRes.ok);
+    EXPECT_TRUE(cRes.cancelled);
+    EXPECT_FALSE(cRes.changed);
+}
+
+TEST(Automation4Test, KaraskelAndOfficialKaraTemplater) {
+    AssDocument doc = AssDocument::createDefault();
+    AssEvent tpl = doc.eventAt(0);
+    tpl.type = AssEventType::Comment;
+    tpl.effect = "template syl";
+    tpl.text = "{\\an5\\pos($center,$middle)\\t($start,$end,\\fscx120\\fscy120)}";
+    doc.setEvent(0, tpl);
+
+    AssEvent kara = doc.eventAt(0);
+    kara.type = AssEventType::Dialogue;
+    kara.effect = "karaoke";
+    kara.start = AssTime(1000);
+    kara.end = AssTime(3000);
+    kara.text = "{\\k50}Ta{\\k50}ka{\\k100}ri";
+    doc.insertEvent(1, kara);
+
+    const std::string templater = builtinKaraTemplaterSource();
+    const auto meta = inspectLuaScript(templater);
+    ASSERT_TRUE(meta.ok) << meta.errorMessage;
+    ASSERT_FALSE(meta.macros.empty());
+    ASSERT_FALSE(meta.filters.empty());
+
+    const auto val = validateLuaMacro(doc, {1}, 1, templater, meta.macros.front().name);
+    EXPECT_TRUE(val.enabled) << val.errorMessage;
+
+    const auto res = runLuaScript(doc, {1}, 1, templater);
+    ASSERT_TRUE(res.ok) << res.errorMessage;
+    EXPECT_TRUE(res.changed);
+    // Original template + commented karaoke source + 3 generated fx lines = 5 events
+    EXPECT_EQ(doc.eventCount(), 5u);
+    EXPECT_EQ(doc.eventAt(1).type, AssEventType::Comment);
+    EXPECT_EQ(doc.eventAt(2).effect, "fx");
+    EXPECT_NE(doc.eventAt(2).text.find("\\pos("), std::string::npos);
+}
+
+TEST(Automation4Test, TakariParamsAndIdempotentEmitFxRevert) {
+    AssDocument doc = AssDocument::createDefault();
+    AssEvent ev = doc.eventAt(0);
+    ev.text = "Glowing Title";
+    doc.setEvent(0, ev);
+
+    const auto templates = builtinLuaScriptTemplates();
+    ASSERT_GE(templates.size(), 3u);
+    const auto& neon = templates[2]; // neon_bloom_dual_layer
+
+    const auto meta = inspectLuaScript(neon.sourceCode);
+    ASSERT_TRUE(meta.ok) << meta.errorMessage;
+    ASSERT_GE(meta.params.size(), 4u);
+
+    LuaRunOptions opt;
+    opt.scriptId = "neon_bloom";
+    LuaParamValue blurVal;
+    blurVal.type = LuaParamType::Float;
+    blurVal.floatVal = 11.5;
+    opt.paramValues["blur"] = blurVal;
+
+    const auto res = runLuaScript(doc, {0}, 0, neon.sourceCode, opt);
+    ASSERT_TRUE(res.ok) << res.errorMessage;
+    EXPECT_TRUE(res.changed);
+    ASSERT_EQ(doc.eventCount(), 3u); // archived source + underlay + fg
+    EXPECT_EQ(doc.eventAt(0).type, AssEventType::Comment);
+    EXPECT_EQ(doc.eventAt(0).effect, "takari-lua-src:neon_bloom");
+    EXPECT_EQ(doc.eventAt(1).effect, "takari-lua:neon_bloom");
+    EXPECT_NE(doc.eventAt(1).text.find("\\blur11.5"), std::string::npos);
+
+    // Revert must cleanly restore original line and remove all generated FX
+    const size_t reverted = revertLuaScriptFx(doc, "neon_bloom");
+    EXPECT_EQ(reverted, 3u);
+    ASSERT_EQ(doc.eventCount(), 1u);
+    EXPECT_EQ(doc.eventAt(0).type, AssEventType::Dialogue);
+    EXPECT_EQ(doc.eventAt(0).text, "Glowing Title");
+}
+
+TEST(Automation4Test, WatchdogAbortsInfiniteLoopAndRegistryLoadsDiskScript) {
+    AssDocument doc = AssDocument::createDefault();
+    LuaRunOptions opt;
+    opt.timeoutMs = 120;
+    const auto res = runLuaScript(doc, {0}, 0, "while true do end", opt);
+    EXPECT_FALSE(res.ok);
+    EXPECT_NE(res.errorMessage.find("timeout"), std::string::npos);
+
+    // Atomic cancel flag stops execution cleanly
+    std::atomic<bool> cancel{true};
+    LuaRunOptions optCancel;
+    optCancel.cancelFlag = &cancel;
+    const auto cRes = runLuaScript(doc, {0}, 0, "local x = 0; for i = 1, 10000000 do x = x + i end", optCancel);
+    EXPECT_TRUE(cRes.ok);
+    EXPECT_TRUE(cRes.cancelled);
+
+    // Registry discovery test on temporary directory
+    const auto tmpDir = std::filesystem::temp_directory_path() / "takari_test_lua_registry";
+    std::error_code ec;
+    std::filesystem::create_directories(tmpDir, ec);
+    const auto scriptFile = tmpDir / "sample_macro.lua";
+    {
+        std::ofstream ofs(scriptFile);
+        ofs << "script_name = 'Sample Disk Macro'\n"
+               "aegisub.register_macro('Demo/Say Hi', 'Says hi', function(subs, sel) end)\n";
+    }
+
+    LuaScriptRegistry reg;
+    reg.setSearchDirectories({tmpDir.string()}, {}, {});
+    reg.rescanAll();
+    const auto* loaded = reg.findByPath(scriptFile.string());
+    ASSERT_NE(loaded, nullptr);
+    EXPECT_TRUE(loaded->metadata.ok);
+    EXPECT_EQ(loaded->metadata.scriptName, "Sample Disk Macro");
+    ASSERT_EQ(loaded->metadata.macros.size(), 1u);
+    EXPECT_EQ(loaded->metadata.macros[0].name, "Demo/Say Hi");
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(VisualLuaRecipeTest, CompilesExecutesAndRoundTripsAllBuiltinRecipes) {
+    const auto recipes = builtinVisualRecipes();
+    ASSERT_GE(recipes.size(), 3u);
+
+    for (const auto& r : recipes) {
+        const std::string lua = compileVisualRecipeToLua(r, true);
+        EXPECT_NE(lua.find("aegisub.register_macro"), std::string::npos);
+
+        // Lossless metadata extraction + integrity hash check
+        const auto ext = extractVisualRecipeFromLua(lua);
+        ASSERT_TRUE(ext.embeddedMetadataFound);
+        EXPECT_FALSE(ext.codeModifiedManually);
+        ASSERT_TRUE(ext.recipe.has_value());
+        EXPECT_EQ(ext.recipe->id, r.id);
+        EXPECT_EQ(compileVisualRecipeToLua(*ext.recipe, true), lua);
+
+        // Tamper detection after manual Lua edit
+        const auto tampered = extractVisualRecipeFromLua("-- manual tweak\n" + lua);
+        EXPECT_TRUE(tampered.embeddedMetadataFound);
+        EXPECT_TRUE(tampered.codeModifiedManually);
+
+        // Actually execute compiled Visual Recipe Lua on a timed karaoke document!
+        AssDocument doc = AssDocument::createDefault();
+        AssEvent ev = doc.eventAt(0);
+        ev.start = AssTime(1000);
+        ev.end = AssTime(3000);
+        ev.text = "{\\kf50}Ta{\\kf50}ka{\\kf100}ri";
+        doc.setEvent(0, ev);
+
+        LuaRunOptions opt;
+        opt.scriptId = r.id;
+        const auto res = runLuaScript(doc, {0}, 0, lua, opt);
+        ASSERT_TRUE(res.ok) << "Recipe " << r.id << " failed: " << res.errorMessage;
+        EXPECT_TRUE(res.changed);
+        EXPECT_GT(doc.eventCount(), 1u);
+
+        // Idempotent revert restores single original line cleanly
+        const size_t reverted = revertLuaScriptFx(doc, r.id);
+        EXPECT_GT(reverted, 0u);
+        ASSERT_EQ(doc.eventCount(), 1u);
+        EXPECT_EQ(doc.eventAt(0).type, AssEventType::Dialogue);
+    }
+}
+

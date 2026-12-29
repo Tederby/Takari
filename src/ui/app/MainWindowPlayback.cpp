@@ -271,15 +271,21 @@ void MainWindow::syncLiveAssToPlayer() {
     if (!m_programMonitor || !m_programMonitor->isMediaLoaded()) {
         return;
     }
+    // Non-destructive Lua Live Preview overrides rendered ASS without mutating m_model or QUndoStack
+    const core::AssDocument& sourceDoc =
+        (m_luaPreviewDoc.has_value() && !m_luaPreviewBypass)
+            ? *m_luaPreviewDoc
+            : m_model->document();
+
     // Respect hidden track toggles (Eyeball) in live preview without mutating the document
     const auto& hidden = (m_timeline && m_timeline->canvas())
                              ? m_timeline->canvas()->hiddenLayers()
                              : std::set<int>{};
     std::string serialized;
     if (hidden.empty()) {
-        serialized = m_model->document().serialize();
+        serialized = sourceDoc.serialize();
     } else {
-        core::AssDocument previewDoc = m_model->document();
+        core::AssDocument previewDoc = sourceDoc;
         for (size_t i = 0; i < previewDoc.eventCount(); ++i) {
             auto ev = previewDoc.eventAt(i);
             if (hidden.contains(ev.layer) && ev.type == core::AssEventType::Dialogue) {

@@ -2,7 +2,6 @@
 
 #include "core/QcAnalyzer.hpp"
 #include "core/TimingProcessor.hpp"
-#include "ui/dialogs/LuaScriptsDialog.hpp"
 #include "ui/dialogs/ScriptPropertiesDialog.hpp"
 #include "ui/dialogs/StyleManagerDialog.hpp"
 #include "ui/models/UndoCommands.hpp"
@@ -243,23 +242,11 @@ void MainWindow::openScriptPropertiesDialog() {
 }
 
 void MainWindow::openLuaScriptsDialog() {
-    const auto sel = selectedRows();
-    std::vector<size_t> selIndices;
-    selIndices.reserve(sel.size());
-    for (const int r : sel) {
-        if (r >= 0) selIndices.push_back(static_cast<size_t>(r));
-    }
-    LuaScriptsDialog dlg(m_model->document(), std::move(selIndices), currentGridSourceRow(), this);
-    if (dlg.exec() == QDialog::Accepted && dlg.hasChanges()) {
-        core::AssDocument before = m_model->document();
-        core::AssDocument after = dlg.resultDocument();
-        m_undoStack->push(new DocumentSnapshotCommand(
-            m_model, std::move(before), std::move(after), dlg.undoDescription()
-        ));
-        if (m_effectControls) m_effectControls->refreshStyleOptions();
-        if (m_gridPanel) m_gridPanel->refreshStyleOptions();
-        if (m_rawAssEditor) m_rawAssEditor->refreshStyleOptions();
-        statusBar()->showMessage(QStringLiteral("Applied %1").arg(dlg.undoDescription()), 3500);
+    // Switch directly to the dedicated non-modal Dual-Mode Lua Workspace
+    setWorkspacePreset(WorkspacePreset::Lua, true);
+    if (m_luaStudioDock) {
+        m_luaStudioDock->show();
+        m_luaStudioDock->raise();
     }
 }
 

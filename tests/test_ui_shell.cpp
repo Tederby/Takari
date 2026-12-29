@@ -1,4 +1,5 @@
 #include "automation/LuaScriptEngine.hpp"
+#include "automation/VisualLuaRecipe.hpp"
 #include "core/AssDocument.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "ui/app/MainWindow.hpp"
@@ -1040,6 +1041,39 @@ private slots:
 
         // ProgramMonitor media filename badge exists
         QVERIFY(win.programMonitor()->mediaNameBadge() != nullptr);
+
+        // 9. Dual-Mode Lua Workspace (Code Mode + Visual Pipeline Builder + Non-Destructive Live Preview)
+        win.setWorkspacePreset(WorkspacePreset::Lua, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Lua);
+        QVERIFY(win.luaLibraryPanel() != nullptr);
+        QVERIFY(win.luaStudioPanel() != nullptr);
+        QVERIFY(win.luaLibraryPanel()->paramsWidget()->paramCount() >= 1u);
+        QVERIFY(!win.luaRegistry().allEnabledMacros().empty());
+
+        // Non-destructive Live Preview must NOT mutate model or undo stack
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\kf50}Ta{\\kf50}ka{\\kf100}ri"));
+        const int undoBeforePreview = win.undoStack()->index();
+        const int rowsBeforePreview = win.model()->rowCount();
+
+        const auto visualRecipes = aegicut::automation::builtinVisualRecipes();
+        QVERIFY(!visualRecipes.empty());
+        win.luaStudioPanel()->openVisualRecipe(visualRecipes.front());
+        QCOMPARE(win.luaStudioPanel()->activeModeTab(), 1);
+        win.runLuaStudioScript(true, false);
+        QVERIFY(win.hasActiveLuaPreview());
+        QCOMPARE(win.model()->rowCount(), rowsBeforePreview);
+        QCOMPARE(win.undoStack()->index(), undoBeforePreview);
+
+        // Apply commits atomically to QUndoStack and clears preview
+        win.runLuaStudioScript(false, false);
+        QVERIFY(!win.hasActiveLuaPreview());
+        QVERIFY(win.model()->rowCount() > rowsBeforePreview);
+        QCOMPARE(win.undoStack()->index(), undoBeforePreview + 1);
+
+        // Undo restores exact pre-script row count
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->rowCount(), rowsBeforePreview);
     }
 };
 

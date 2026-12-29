@@ -16,6 +16,7 @@ enum class WorkspacePreset {
     Subtitling = 0, // Default: Film / Anime / YouTube dialogue timing & editing
     Typesetting,    // Visual styling, large Program Monitor + Properties
     Karaoke,        // MV / OP-ED syllable timing + dedicated Karaoke Workbench + tall Audio lane
+    Lua,            // Full Automation 4 LuaJIT Code IDE + Visual Pipeline Builder + Live Preview
     Review          // Translation & full-width Grid review
 };
 
@@ -55,7 +56,7 @@ private:
 
     WorkspacePreset m_active{WorkspacePreset::Subtitling};
     int m_hoverIdx{-1};
-    mutable std::array<TabRect, 4> m_tabs;
+    mutable std::array<TabRect, 5> m_tabs;
 };
 
 // Installs a lightweight event filter that passes QWheelEvent through to parent QScrollArea

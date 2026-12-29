@@ -42,8 +42,13 @@ Takari (src/main.cpp)
 - `SubtitleFormats.{hpp,cpp}` — Import/export converters for `.srt`, `.vtt`, `.sbv`, `.sub` (MicroDVD), `.lrc` (standard & enhanced karaoke), `.ttml`/`.dfxp`, YouTube `.ytt`/`.srv3`, and plain `.txt`, plus unified extension dispatcher.
 - `FrameTimeIndex.{hpp,cpp}` — CFR/VFR frame index and keyframe time lookup.
 
-### `src/automation/` (LuaJIT Scripting Engine)
-- `LuaScriptEngine.{hpp,cpp}` — Sandboxed LuaJIT 5.1 runtime exposing `subtitles[]` (with pre-parsed karaoke `syllables[]`), `styles[]`, `selected_lines[]`, `aegisub.register_macro` / `aegisub.debug.out` / `aegisub.set_undo_point`, `takari.{color,style_color,easing,parse_karaoke}`, instruction-count timeout watchdog, and 4 built-in style/karaoke FX templates.
+### `src/automation/` (LuaJIT Automation 4 & Visual Pipeline Engine — Zero Qt)
+- `AutomationHost.hpp` — Pure C++20 host callback interface (`measureTextExtents`, `showDialog`, `frameFromMs`/`msFromFrame`, `videoSize`, `keyframes`, `projectProperties`, `audioSelection`, `clipboard`, `progress`/`cancel`, Unicode regex/case hooks) keeping `aegicut_automation` free of Qt and media dependencies.
+- `AssSubsProxy.{hpp,cpp}` — Full Aegisub Automation 4 `subs` userdata (`#subs`, `subs.n`, `subs[i]`, `subs[0]`, `subs[-i]`, `append`, `insert`, `delete`, `deleterange`, `script_resolution`, `ipairs(subs)`, `aegisub.parse_karaoke_data`) spanning `[Script Info]`, `[V4+ Styles]`, and `[Events]` with O(N) lossless batch commit and selection mapping.
+- `LuaBundledAegisub.hpp` & `LuaStdLib.{hpp,cpp}` — Embedded Aegisub Automation 4 standard library (`karaskel.lua`, `karaskel-auto4.lua`, `kara-templater.lua`, `utils.lua`, `unicode.lua`, `cleantags.lua`, `aegisub.util`, `aegisub.unicode`, `aegisub.re`, `aegisub.clipboard`) plus sandboxed `include()` and `require()` searchers.
+- `LuaScriptEngine.{hpp,cpp}` — Sandboxed LuaJIT 5.1 Automation 4 runtime (`aegisub.register_macro` multi-macro + validation, `aegisub.register_filter`, `aegisub.text_extents`, `aegisub.dialog.display`, `aegisub.progress.*`, `aegisub.cancel`, `takari.{params,param,emit_fx,archive_source,cleanup_fx,vector_shape,color,style_color,easing,parse_karaoke}`), atomic cancel + time watchdog, and idempotent `revertLuaScriptFx()`.
+- `LuaScriptRegistry.{hpp,cpp}` — Filesystem discovery and metadata/macro/filter/param cache for built-in, `autoload/`, and user `scripts/` folders.
+- `VisualLuaRecipe.{hpp,cpp}` — Pure C++20 structured pipeline IR (Parameters, Target Filter, Nested Iterators `ForEachSyllable`/`ForEachChar`/`ForEachWord`/`ForEachFrameStep`/`RepeatN`, `IfCondition`, `SetVariable`, `StyleUpsert`, Multi-Layer `EmitLayer` with Dual `Val | fx` expressions, `\t` keyframes, `\clip`/`\p1` vectors, and `CustomLuaCode` escape hatch) compiling deterministically to clean `.lua` with embedded lossless round-trip metadata (`-- [[TAKARI_RECIPE_V1:...]]`).
 - `AutomationPlaceholder.cpp` — `luajitVersion()` version helper.
 
 ### `src/media/` (Playback & Extraction)
@@ -56,15 +61,19 @@ Takari (src/main.cpp)
 - `app/`:
   - `MainWindow.hpp` + scoped translation units:
     - `MainWindow.cpp` — QSS/resource initialization, zero-reflow `TakariDockTitleBar`, constructor/destructor, dock workspace wiring, panel focus tracking, window title, close handling.
-    - `MainWindowWorkspace.cpp` — 4 workspace presets (`Subtitling` with tabbed Timeline/Subtitle Grid, `Typesetting`, `Karaoke`, `Review`), versioned dock layout/session persistence (`QSettings` `workspaces/v2/`), and hover-maximize (`` ` `` / `~`).
+    - `MainWindowWorkspace.cpp` — 5 workspace presets (`Subtitling` with tabbed Timeline/Subtitle Grid, `Typesetting`, `Karaoke`, `Lua`, `Review`), versioned dock layout/session persistence (`QSettings` `workspaces/v3/`), and hover-maximize (`` ` `` / `~`).
     - `MainWindowShortcuts.cpp` — Application-level `eventFilter`, strict text-focus guard, visual typesetting keyboard nudges, and `KeymapRegistry` action dispatch.
-    - `MainWindowMenus.cpp` — Menu bar, main toolbar, workspace switcher wiring, Clip Collision Behavior menu, and Recent Files menu.
+    - `MainWindowMenus.cpp` — Menu bar (including dynamic `&Automation` menu), main toolbar, workspace switcher wiring, Clip Collision Behavior menu, and Recent Files menu.
     - `MainWindowFileIO.cpp` — New/open/save, autosave & crash recovery, drag-and-drop, multi-format subtitle I/O (`.ass`/`.ssa`/`.srt`/`.vtt`/`.sbv`/`.sub`/`.lrc`/`.ttml`/`.dfxp`/`.ytt`/`.txt`), MKV subtitle extraction, and FFmpeg video export dialog launch.
-    - `MainWindowPlayback.cpp` — Media loading, coalesced scrub seeking, playhead/loop control, `J`/`K`/`L` shuttle (with timer-driven reverse shuttle), keyframe/edit-point/marker jumping, debounced live ASS sync to `libmpv`, and PlayRes overlay sync.
+    - `MainWindowPlayback.cpp` — Media loading, coalesced scrub seeking, playhead/loop control, `J`/`K`/`L` shuttle (with timer-driven reverse shuttle), keyframe/edit-point/marker jumping, debounced live ASS sync (with non-destructive Lua Live Preview override) to `libmpv`, and PlayRes overlay sync.
     - `MainWindowSelection.cpp` — Single/multi-row selection synchronization across Grid, Timeline, Effect Controls, Raw Editor, and Overlay; track-targeted Selection Follows Playhead.
     - `MainWindowEditing.cpp` — Premiere-style track-targeted `Ctrl+K` live-cut split/trim, razor splits, frame nudging, layer moves, insert/delete/ripple-delete/duplicate/join/sort/style assignment.
     - `MainWindowKaraoke.cpp` — Karaoke Tap Mode session lifecycle, custom pipe splits, syllable chip seeking, live boundary drag, undo/finalize tap, and non-destructive Karaoke FX apply/revert.
-    - `MainWindowDialogs.cpp` — Style Manager, Timing Tools, Find/Replace, Script Properties/Resample, Lua Style/FX Studio (`LuaScriptsDialog`), and QC safe cleanups.
+    - `MainWindowDialogs.cpp` — Style Manager, Timing Tools, Find/Replace, Script Properties/Resample, Lua Workspace launch, and QC safe cleanups.
+    - `MainWindowAutomation.cpp` — Automation 4 script registry, `QFileSystemWatcher` hot-reload, dynamic `&Automation` menu, async `LuaWorkerRunner` live preview & atomic `QUndoStack` commit, and per-script FX revert.
+- `automation/`:
+  - `QtAutomationHost.{hpp,cpp}` — Thread-safe Qt 6 `AutomationHost` implementation (`QFontMetricsF` PlayRes-scaled `text_extents` with cache, dynamic `aegisub.dialog.display` `QDialog` builder, `FrameTimeIndex`/keyframes/clipboard/`QRegularExpression` bridges).
+  - `LuaWorkerRunner.{hpp,cpp}` — Background `QThread` Lua runner with atomic cancellation for non-blocking live preview and heavy FX scripts.
   - `KeymapRegistry.{hpp,cpp}` — Data-driven shortcut resolution supporting **Premiere Pro (Default)** and **Aegisub Classic** profiles with typing-safe global bindings.
 - `models/`:
   - `SubtitleTableModel.{hpp,cpp}` — `QAbstractTableModel` wrapping `core::AssDocument` with row-level `eventModified` and `documentReset` notifications.
@@ -72,6 +81,9 @@ Takari (src/main.cpp)
 - `widgets/`:
   - `NleWidgets.{hpp,cpp}` — `WorkspaceSwitcherBar`, `CollapsibleSection`, Enter-to-apply `ScrubDoubleSpinBox` / `ScrubSpinBox`, and `installWheelScrollGuard`.
   - `VideoOverlayWidget.{hpp,cpp}` — Transparent on-video multi-clip Visual Typesetting gizmo layer (`\pos`/`\move`, `\fscx`/`\fscy`, `\frz`/`\org`, `\clip`/`\iclip`, cached-frame RGB Eyedropper, Action/Title safe margins, handle hit-miss rejection, and Escape rollback).
+  - `LuaCodeEditor.{hpp,cpp}` — Native Qt Lua code editor with line-number gutter, error markers, multi-line syntax highlighting, auto-indent, `Ctrl+/` comments, and API/ASS-tag `QCompleter`.
+  - `LuaParamsWidget.{hpp,cpp}` — Reactive NLE parameter panel dynamically built from `takari.params({ ... })`.
+  - `ExprFieldWidget.{hpp,cpp}` — Dual-mode `Val | fx` input widget for the Visual Pipeline Builder.
 - `panels/`:
   - `ProgramMonitorPanel.{hpp,cpp}` — Central video viewport (`QStackedWidget` + `MpvVideoWidget` + `VideoOverlayWidget`), loaded media filename badge, independent `MonitorScrubBar`, transport controls, `AudioScrubEngine` PCM grain playback, and visual typesetting toolbar.
   - `TimelineCanvas.{hpp,cpp}` — `TimelineZoomScrollBar` and `TimelineCanvasWidget` (ruler, overlap sub-lanes, clip boxes, integrated karaoke A1 syllable dividers, floating drag HUD, playhead, markers, PCM waveform / FFT spectrogram rendering).
@@ -80,11 +92,12 @@ Takari (src/main.cpp)
   - `SubtitleGridPanel.{hpp,cpp}` — Filterable/sortable subtitle table panel with quick-filter bar and context actions.
   - `EffectControlsPanel.{hpp,cpp}` + `EffectControlsSections.cpp` — Collapsible multi-clip inspector (`Typography`, `Appearance`, `Transform & Anchor`, `Animation, Fade & 3D`, `Keyframes & Interpolation` with `KeyframeTrackStrip` & `KeyframeCurvePreview`) with full mixed-value handling and persistent multi-selection.
   - `KaraokeWorkbenchPanel.{hpp,cpp}` — Dockable Karaoke Studio (`Timing` tab with `KaraokeSyllableStripWidget`, `KaraokeZoomedAudioWidget`, and `Frame Lyric` timeline sync; `Fansub FX` tab with `Lua FX...` launcher).
+  - `LuaLibraryPanel.{hpp,cpp}`, `LuaStudioPanel.{hpp,cpp}`, `VisualLuaBuilderWidget.{hpp,cpp}` — Dedicated Dual-Mode Lua Workspace panels (Library + Reactive Parameters left; Code Mode IDE + Power Visual Pipeline Builder + Diagnostics Console right).
   - `RawAssEditorPanel.{hpp,cpp}` — Dual-view Clean Text / Raw ASS editor with mid-line override preservation, full karaoke Raw ASS/metadata editing, live override syntax validation, and quick tag insertion.
   - `QcReviewPanel.{hpp,cpp}` — Live `QcAuditorPanel` with dynamic `ok`/`warn`/`error` badge, severity filter, jump-to-issue list, and finishing tool shortcuts.
   - `ExportHubPanel.{hpp,cpp}` — Dynamic script health summary and 1-click multi-format import/export deliverable hub.
 - `dialogs/`:
-  - `StyleManagerDialog.{hpp,cpp}`, `TimingToolsDialog.{hpp,cpp}`, `FindReplaceDialog.{hpp,cpp}`, `ScriptPropertiesDialog.{hpp,cpp}`, `VideoExportDialog.{hpp,cpp}`, `LuaScriptsDialog.{hpp,cpp}`.
+  - `StyleManagerDialog.{hpp,cpp}`, `TimingToolsDialog.{hpp,cpp}`, `FindReplaceDialog.{hpp,cpp}`, `ScriptPropertiesDialog.{hpp,cpp}`, `VideoExportDialog.{hpp,cpp}`, `LuaScriptsDialog.{hpp,cpp}`, `AutomationManagerDialog.{hpp,cpp}`.
 
 ---
 

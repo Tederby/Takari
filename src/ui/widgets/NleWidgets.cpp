@@ -55,6 +55,7 @@ QString workspacePresetName(WorkspacePreset preset) {
         case WorkspacePreset::Subtitling:  return QStringLiteral("Subtitling");
         case WorkspacePreset::Typesetting: return QStringLiteral("Typesetting");
         case WorkspacePreset::Karaoke:     return QStringLiteral("Karaoke");
+        case WorkspacePreset::Lua:         return QStringLiteral("Lua");
         case WorkspacePreset::Review:      return QStringLiteral("Review");
     }
     return QStringLiteral("Subtitling");
@@ -65,6 +66,7 @@ QString workspacePresetKey(WorkspacePreset preset) {
         case WorkspacePreset::Subtitling:  return QStringLiteral("subtitling");
         case WorkspacePreset::Typesetting: return QStringLiteral("typesetting");
         case WorkspacePreset::Karaoke:     return QStringLiteral("karaoke");
+        case WorkspacePreset::Lua:         return QStringLiteral("lua");
         case WorkspacePreset::Review:      return QStringLiteral("review");
     }
     return QStringLiteral("subtitling");
@@ -74,6 +76,7 @@ WorkspacePreset workspacePresetFromKey(const QString& key) {
     const QString lower = key.trimmed().toLower();
     if (lower == QLatin1String("typesetting")) return WorkspacePreset::Typesetting;
     if (lower == QLatin1String("karaoke")) return WorkspacePreset::Karaoke;
+    if (lower == QLatin1String("lua") || lower == QLatin1String("scripting")) return WorkspacePreset::Lua;
     if (lower == QLatin1String("review")) return WorkspacePreset::Review;
     return WorkspacePreset::Subtitling;
 }
@@ -91,6 +94,7 @@ WorkspaceSwitcherBar::WorkspaceSwitcherBar(QWidget* parent)
         {WorkspacePreset::Subtitling,  QStringLiteral("Subtitling"),      {}},
         {WorkspacePreset::Typesetting, QStringLiteral("Typesetting"),     {}},
         {WorkspacePreset::Karaoke,     QStringLiteral("Karaoke"),         {}},
+        {WorkspacePreset::Lua,         QStringLiteral("Lua"),             {}},
         {WorkspacePreset::Review,      QStringLiteral("Review & Export"), {}}
     }};
     recomputeRects();

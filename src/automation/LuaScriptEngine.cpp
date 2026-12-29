@@ -1,9 +1,10 @@
 #include "automation/LuaScriptEngine.hpp"
 
+#include "automation/AssSubsProxy.hpp"
+#include "automation/LuaStdLib.hpp"
 #include "core/AssColor.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/KeyframeEngine.hpp"
-#include "core/OverrideTag.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -13,24 +14,52 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 
 namespace aegicut::automation {
 
 namespace {
 
-struct RunContext {
-    std::ostringstream log;
-    std::string undoDescription;
-    int macroFuncRef{LUA_NOREF};
-    std::string macroName;
-    int hookTicks{0};
-    static constexpr int kMaxHookTicks = 60; // 60 * 50,000 = 3,000,000 VM instructions
+constexpr const char* kCtxRegistryKey = "takari_run_ctx";
+constexpr const char* kCancelSentinel = "__TAKARI_USER_CANCELLED__";
+
+struct RegisteredMacro {
+    std::string name;
+    std::string description;
+    int procRef{LUA_NOREF};
+    int validateRef{LUA_NOREF};
+    int activeRef{LUA_NOREF};
 };
 
-constexpr const char* kCtxRegistryKey = "takari_run_ctx";
+struct RegisteredFilter {
+    std::string name;
+    std::string description;
+    int priority{0};
+    int procRef{LUA_NOREF};
+    int configRef{LUA_NOREF};
+};
+
+struct RunContext {
+    AutomationHost* host{nullptr};
+    std::atomic<bool>* cancelFlag{nullptr};
+    std::chrono::steady_clock::time_point startTime;
+    int timeoutMs{15000};
+    bool previewMode{false};
+    bool cancelled{false};
+    std::string scriptId;
+    LuaParamMap paramValues;
+    std::vector<LuaParamDef> declaredParams;
+
+    std::ostringstream log;
+    std::string undoDescription;
+    std::vector<RegisteredMacro> macros;
+    std::vector<RegisteredFilter> filters;
+};
 
 RunContext* getRunContext(lua_State* L) {
     lua_getfield(L, LUA_REGISTRYINDEX, kCtxRegistryKey);
@@ -39,11 +68,35 @@ RunContext* getRunContext(lua_State* L) {
     return ctx;
 }
 
+void releaseRefs(lua_State* L, RunContext& ctx) {
+    for (auto& m : ctx.macros) {
+        if (m.procRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, m.procRef);
+        if (m.validateRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, m.validateRef);
+        if (m.activeRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, m.activeRef);
+    }
+    for (auto& f : ctx.filters) {
+        if (f.procRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, f.procRef);
+        if (f.configRef != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, f.configRef);
+    }
+    ctx.macros.clear();
+    ctx.filters.clear();
+}
+
 void watchdogHook(lua_State* L, lua_Debug* /*ar*/) {
-    if (auto* ctx = getRunContext(L)) {
-        ++ctx->hookTicks;
-        if (ctx->hookTicks > RunContext::kMaxHookTicks) {
-            luaL_error(L, "Script aborted: instruction limit exceeded (possible infinite loop)");
+    auto* ctx = getRunContext(L);
+    if (!ctx) return;
+    if ((ctx->cancelFlag && ctx->cancelFlag->load(std::memory_order_relaxed)) ||
+        (ctx->host && ctx->host->isCancelled())) {
+        ctx->cancelled = true;
+        luaL_error(L, "%s", kCancelSentinel);
+        return;
+    }
+    if (ctx->timeoutMs > 0) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - ctx->startTime
+        ).count();
+        if (elapsed > ctx->timeoutMs) {
+            luaL_error(L, "Script aborted: execution timeout (%d ms) exceeded (possible infinite loop)", ctx->timeoutMs);
         }
     }
 }
@@ -54,23 +107,106 @@ void openSafeLib(lua_State* L, const char* name, lua_CFunction fn) {
     lua_call(L, 1, 0);
 }
 
-int luaDebugOut(lua_State* L) {
-    auto* ctx = getRunContext(L);
+int parseLuaErrorLine(std::string_view err) {
+    // Lua error messages follow "<chunkname>:<line>: <msg>"
+    const size_t firstColon = err.find(':');
+    if (firstColon == std::string_view::npos) return -1;
+    // Handle Windows drive prefix like "C:\..."
+    size_t searchFrom = firstColon + 1;
+    if (firstColon == 1 && searchFrom < err.size() && (err[searchFrom] == '\\' || err[searchFrom] == '/')) {
+        const size_t nextColon = err.find(':', searchFrom);
+        if (nextColon == std::string_view::npos) return -1;
+        searchFrom = nextColon + 1;
+    }
+    size_t endDigits = searchFrom;
+    while (endDigits < err.size() && err[endDigits] >= '0' && err[endDigits] <= '9') {
+        ++endDigits;
+    }
+    if (endDigits > searchFrom && endDigits < err.size() && err[endDigits] == ':') {
+        return std::atoi(std::string(err.substr(searchFrom, endDigits - searchFrom)).c_str());
+    }
+    return -1;
+}
+
+std::string formatLuaDebugArgs(lua_State* L, int startArg, int& outLevel) {
     const int n = lua_gettop(L);
-    if (ctx) {
-        for (int i = 1; i <= n; ++i) {
-            if (i > 1) ctx->log << " ";
-            if (const char* s = lua_tostring(L, i)) {
-                ctx->log << s;
-            } else if (lua_isboolean(L, i)) {
-                ctx->log << (lua_toboolean(L, i) ? "true" : "false");
-            } else if (lua_isnil(L, i)) {
-                ctx->log << "nil";
+    outLevel = 3;
+    int firstMsgArg = startArg;
+    if (n >= startArg + 1 && lua_type(L, startArg) == LUA_TNUMBER && lua_type(L, startArg + 1) == LUA_TSTRING) {
+        outLevel = static_cast<int>(lua_tointeger(L, startArg));
+        firstMsgArg = startArg + 1;
+    }
+
+    // If first message arg is a string and there are extra args, try string.format (Aegisub style)
+    if (firstMsgArg <= n && lua_type(L, firstMsgArg) == LUA_TSTRING && firstMsgArg < n) {
+        lua_getglobal(L, "string");
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "format");
+            if (lua_isfunction(L, -1)) {
+                const int fmtArgs = n - firstMsgArg + 1;
+                for (int i = firstMsgArg; i <= n; ++i) {
+                    lua_pushvalue(L, i);
+                }
+                if (lua_pcall(L, fmtArgs, 1, 0) == 0) {
+                    size_t len = 0;
+                    const char* s = lua_tolstring(L, -1, &len);
+                    std::string formatted = s ? std::string(s, len) : std::string{};
+                    lua_pop(L, 2); // result + string table
+                    return formatted;
+                }
+                lua_pop(L, 1); // error msg
             } else {
-                ctx->log << luaL_typename(L, i);
+                lua_pop(L, 1);
             }
         }
+        lua_pop(L, 1); // string table
+    }
+
+    std::ostringstream oss;
+    for (int i = firstMsgArg; i <= n; ++i) {
+        if (i > firstMsgArg) oss << " ";
+        if (const char* s = lua_tostring(L, i)) {
+            oss << s;
+        } else if (lua_isboolean(L, i)) {
+            oss << (lua_toboolean(L, i) ? "true" : "false");
+        } else if (lua_isnil(L, i)) {
+            oss << "nil";
+        } else {
+            oss << luaL_typename(L, i);
+        }
+    }
+    return oss.str();
+}
+
+int luaPrint(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (!ctx) return 0;
+    const int n = lua_gettop(L);
+    std::ostringstream oss;
+    for (int i = 1; i <= n; ++i) {
+        if (i > 1) oss << "\t";
+        if (const char* s = lua_tostring(L, i)) oss << s;
+        else if (lua_isboolean(L, i)) oss << (lua_toboolean(L, i) ? "true" : "false");
+        else if (lua_isnil(L, i)) oss << "nil";
+        else oss << luaL_typename(L, i);
+    }
+    const std::string line = oss.str();
+    ctx->log << line << "\n";
+    if (ctx->host) ctx->host->log(3, line);
+    return 0;
+}
+
+int luaDebugOut(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (!ctx) return 0;
+    int level = 3;
+    std::string msg = formatLuaDebugArgs(L, 1, level);
+    ctx->log << msg;
+    if (msg.empty() || msg.back() != '\n') {
         ctx->log << "\n";
+    }
+    if (ctx->host) {
+        ctx->host->log(level, msg);
     }
     return 0;
 }
@@ -84,23 +220,621 @@ int luaSetUndoPoint(lua_State* L) {
     return 0;
 }
 
+int luaCancel(lua_State* L) {
+    if (auto* ctx = getRunContext(L)) {
+        ctx->cancelled = true;
+    }
+    return luaL_error(L, "%s", kCancelSentinel);
+}
+
 int luaRegisterMacro(lua_State* L) {
     auto* ctx = getRunContext(L);
     if (!ctx) return 0;
     const char* name = luaL_optstring(L, 1, "Lua Macro");
+    const char* desc = luaL_optstring(L, 2, "");
     if (!lua_isfunction(L, 3)) {
         return luaL_error(L, "aegisub.register_macro expects a processing function as argument #3");
     }
-    if (ctx->macroFuncRef != LUA_NOREF) {
-        luaL_unref(L, LUA_REGISTRYINDEX, ctx->macroFuncRef);
-    }
+
+    RegisteredMacro m;
+    m.name = name ? name : "Lua Macro";
+    m.description = desc ? desc : "";
     lua_pushvalue(L, 3);
-    ctx->macroFuncRef = luaL_ref(L, LUA_REGISTRYINDEX);
-    ctx->macroName = name ? name : "Lua Macro";
+    m.procRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (lua_isfunction(L, 4)) {
+        lua_pushvalue(L, 4);
+        m.validateRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    if (lua_isfunction(L, 5)) {
+        lua_pushvalue(L, 5);
+        m.activeRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    ctx->macros.push_back(std::move(m));
     return 0;
 }
 
+int luaRegisterFilter(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (!ctx) return 0;
+    const char* name = luaL_optstring(L, 1, "Lua Filter");
+    const char* desc = luaL_optstring(L, 2, "");
+    const int priority = static_cast<int>(luaL_optinteger(L, 3, 0));
+    if (!lua_isfunction(L, 4)) {
+        return luaL_error(L, "aegisub.register_filter expects a processing function as argument #4");
+    }
+
+    RegisteredFilter f;
+    f.name = name ? name : "Lua Filter";
+    f.description = desc ? desc : "";
+    f.priority = priority;
+    lua_pushvalue(L, 4);
+    f.procRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (lua_isfunction(L, 5)) {
+        lua_pushvalue(L, 5);
+        f.configRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    ctx->filters.push_back(std::move(f));
+    return 0;
+}
+
+int luaTextExtents(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    size_t len = 0;
+    const char* txt = luaL_checklstring(L, 2, &len);
+    const core::AssStyle st = AssSubsProxy::readStyleTable(L, 1);
+
+    AutomationHost fallbackHost;
+    AutomationHost& host = (ctx && ctx->host) ? *ctx->host : fallbackHost;
+    const TextExtents ext = host.measureTextExtents(st, std::string_view(txt, len));
+
+    lua_pushnumber(L, ext.width);
+    lua_pushnumber(L, ext.height);
+    lua_pushnumber(L, ext.descent);
+    lua_pushnumber(L, ext.extLead);
+    return 4;
+}
+
+int luaFrameFromMs(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t ms = static_cast<int64_t>(std::llround(luaL_checknumber(L, 1)));
+    if (ctx && ctx->host) {
+        if (const auto frame = ctx->host->frameFromMs(ms)) {
+            lua_pushinteger(L, static_cast<lua_Integer>(*frame));
+            return 1;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int luaMsFromFrame(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t frame = static_cast<int64_t>(luaL_checkinteger(L, 1));
+    if (ctx && ctx->host) {
+        if (const auto ms = ctx->host->msFromFrame(frame)) {
+            lua_pushinteger(L, static_cast<lua_Integer>(*ms));
+            return 1;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int luaVideoSize(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (ctx && ctx->host) {
+        if (const auto info = ctx->host->videoSize()) {
+            lua_pushinteger(L, static_cast<lua_Integer>(info->width));
+            lua_pushinteger(L, static_cast<lua_Integer>(info->height));
+            lua_pushnumber(L, info->aspectRatio);
+            lua_pushinteger(L, static_cast<lua_Integer>(info->aspectType));
+            return 4;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int luaKeyframes(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    lua_newtable(L);
+    if (ctx && ctx->host) {
+        const auto kfs = ctx->host->keyframes();
+        for (size_t i = 0; i < kfs.size(); ++i) {
+            lua_pushinteger(L, static_cast<lua_Integer>(kfs[i]));
+            lua_rawseti(L, -2, static_cast<int>(i + 1));
+        }
+    }
+    return 1;
+}
+
+int luaProjectProperties(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    ProjectProperties p;
+    if (ctx && ctx->host) {
+        p = ctx->host->projectProperties();
+    }
+    lua_newtable(L);
+    lua_pushlstring(L, p.audioFile.data(), p.audioFile.size()); lua_setfield(L, -2, "audio_file");
+    lua_pushlstring(L, p.videoFile.data(), p.videoFile.size()); lua_setfield(L, -2, "video_file");
+    lua_pushlstring(L, p.timecodesFile.data(), p.timecodesFile.size()); lua_setfield(L, -2, "timecodes_file");
+    lua_pushlstring(L, p.keyframesFile.data(), p.keyframesFile.size()); lua_setfield(L, -2, "keyframes_file");
+    lua_pushinteger(L, static_cast<lua_Integer>(p.videoPosition)); lua_setfield(L, -2, "video_position");
+    lua_pushnumber(L, p.videoZoom); lua_setfield(L, -2, "video_zoom");
+    lua_pushnumber(L, p.arValue); lua_setfield(L, -2, "ar_value");
+    lua_pushinteger(L, static_cast<lua_Integer>(p.arMode)); lua_setfield(L, -2, "ar_mode");
+    lua_pushinteger(L, static_cast<lua_Integer>(p.scrollPosition)); lua_setfield(L, -2, "scroll_position");
+    lua_pushinteger(L, static_cast<lua_Integer>(p.activeRow)); lua_setfield(L, -2, "active_row");
+    lua_pushlstring(L, p.automationScripts.data(), p.automationScripts.size()); lua_setfield(L, -2, "automation_scripts");
+    lua_pushlstring(L, p.exportFilters.data(), p.exportFilters.size()); lua_setfield(L, -2, "export_filters");
+    lua_pushlstring(L, p.exportEncoding.data(), p.exportEncoding.size()); lua_setfield(L, -2, "export_encoding");
+    lua_pushlstring(L, p.styleStorage.data(), p.styleStorage.size()); lua_setfield(L, -2, "style_storage");
+    return 1;
+}
+
+int luaGetAudioSelection(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (ctx && ctx->host) {
+        if (const auto sel = ctx->host->audioSelection()) {
+            lua_pushinteger(L, static_cast<lua_Integer>(sel->startMs));
+            lua_pushinteger(L, static_cast<lua_Integer>(sel->endMs));
+            return 2;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int luaFileName(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (ctx && ctx->host) {
+        const std::string fn = ctx->host->fileName();
+        if (!fn.empty()) {
+            lua_pushlstring(L, fn.data(), fn.size());
+            return 1;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int luaDecodePath(lua_State* L) {
+    size_t len = 0;
+    const char* p = luaL_checklstring(L, 1, &len);
+    auto* ctx = getRunContext(L);
+    if (ctx && ctx->host) {
+        const std::string out = ctx->host->decodePath(std::string_view(p, len));
+        lua_pushlstring(L, out.data(), out.size());
+        return 1;
+    }
+    lua_pushlstring(L, p, len);
+    return 1;
+}
+
+int luaGetText(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TSTRING);
+    lua_pushvalue(L, 1);
+    return 1;
+}
+
+int luaSetStatusText(lua_State* L) {
+    size_t len = 0;
+    const char* s = luaL_optlstring(L, 1, "", &len);
+    if (auto* ctx = getRunContext(L); ctx && ctx->host && s) {
+        ctx->host->setStatusText(std::string_view(s, len));
+    }
+    return 0;
+}
+
+int luaProgressSet(lua_State* L) {
+    const double pct = luaL_optnumber(L, 1, 0.0);
+    if (auto* ctx = getRunContext(L); ctx && ctx->host) {
+        ctx->host->progressSet(pct);
+    }
+    return 0;
+}
+
+int luaProgressTask(lua_State* L) {
+    int level = 3;
+    const std::string msg = formatLuaDebugArgs(L, 1, level);
+    if (auto* ctx = getRunContext(L); ctx && ctx->host) {
+        ctx->host->progressTask(msg);
+    }
+    return 0;
+}
+
+int luaProgressTitle(lua_State* L) {
+    int level = 3;
+    const std::string msg = formatLuaDebugArgs(L, 1, level);
+    if (auto* ctx = getRunContext(L); ctx && ctx->host) {
+        ctx->host->progressTitle(msg);
+    }
+    return 0;
+}
+
+int luaProgressIsCancelled(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const bool c = ctx && ((ctx->cancelFlag && ctx->cancelFlag->load(std::memory_order_relaxed)) ||
+                           (ctx->host && ctx->host->isCancelled()) || ctx->cancelled);
+    lua_pushboolean(L, c ? 1 : 0);
+    return 1;
+}
+
+DialogControlClass parseDialogControlClass(std::string_view s) {
+    if (s == "edit") return DialogControlClass::Edit;
+    if (s == "intedit") return DialogControlClass::IntEdit;
+    if (s == "floatedit") return DialogControlClass::FloatEdit;
+    if (s == "textbox") return DialogControlClass::TextBox;
+    if (s == "dropdown") return DialogControlClass::Dropdown;
+    if (s == "checkbox") return DialogControlClass::Checkbox;
+    if (s == "color") return DialogControlClass::Color;
+    if (s == "coloralpha") return DialogControlClass::ColorAlpha;
+    if (s == "alpha") return DialogControlClass::Alpha;
+    return DialogControlClass::Label;
+}
+
+int luaDialogDisplay(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+
+    DialogSpec spec;
+    spec.title = (ctx && !ctx->undoDescription.empty()) ? ctx->undoDescription : "Lua Script Options";
+
+    const size_t nControls = lua_objlen(L, 1);
+    spec.controls.reserve(nControls);
+    for (size_t i = 1; i <= nControls; ++i) {
+        lua_rawgeti(L, 1, static_cast<int>(i));
+        if (lua_istable(L, -1)) {
+            DialogControlSpec c;
+            auto getStr = [&](const char* f) -> std::string {
+                lua_getfield(L, -1, f);
+                std::string r;
+                if (lua_isstring(L, -1)) {
+                    size_t len = 0;
+                    if (const char* p = lua_tolstring(L, -1, &len)) r.assign(p, len);
+                }
+                lua_pop(L, 1);
+                return r;
+            };
+            auto getOptNum = [&](const char* f) -> std::optional<double> {
+                lua_getfield(L, -1, f);
+                std::optional<double> r;
+                if (lua_isnumber(L, -1)) {
+                    const double v = lua_tonumber(L, -1);
+                    if (std::isfinite(v)) r = v;
+                }
+                lua_pop(L, 1);
+                return r;
+            };
+
+            c.kind = parseDialogControlClass(getStr("class"));
+            c.name = getStr("name");
+            c.label = getStr("label");
+            c.hint = getStr("hint");
+            c.x = std::max(0, static_cast<int>(std::lround(getOptNum("x").value_or(0.0))));
+            c.y = std::max(0, static_cast<int>(std::lround(getOptNum("y").value_or(0.0))));
+            c.width = std::max(1, static_cast<int>(std::lround(getOptNum("width").value_or(1.0))));
+            c.height = std::max(1, static_cast<int>(std::lround(getOptNum("height").value_or(1.0))));
+            c.textValue = getStr("text");
+            if (c.textValue.empty()) {
+                c.textValue = getStr("value");
+            }
+            c.numberValue = getOptNum("value").value_or(0.0);
+            c.minValue = getOptNum("min");
+            c.maxValue = getOptNum("max");
+            c.stepValue = getOptNum("step");
+
+            lua_getfield(L, -1, "value");
+            if (lua_isboolean(L, -1)) {
+                c.boolValue = (lua_toboolean(L, -1) != 0);
+            }
+            lua_pop(L, 1);
+
+            lua_getfield(L, -1, "items");
+            if (lua_istable(L, -1)) {
+                const size_t ni = lua_objlen(L, -1);
+                for (size_t k = 1; k <= ni; ++k) {
+                    lua_rawgeti(L, -1, static_cast<int>(k));
+                    if (lua_isstring(L, -1)) {
+                        size_t len = 0;
+                        if (const char* p = lua_tolstring(L, -1, &len)) {
+                            c.items.emplace_back(p, len);
+                        }
+                    }
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+
+            spec.controls.push_back(std::move(c));
+        }
+        lua_pop(L, 1);
+    }
+
+    if (lua_gettop(L) >= 2 && lua_istable(L, 2)) {
+        const size_t nb = lua_objlen(L, 2);
+        for (size_t i = 1; i <= nb; ++i) {
+            lua_rawgeti(L, 2, static_cast<int>(i));
+            if (lua_isstring(L, -1)) {
+                size_t len = 0;
+                if (const char* p = lua_tolstring(L, -1, &len)) {
+                    spec.buttons.emplace_back(p, len);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    if (lua_gettop(L) >= 3 && lua_istable(L, 3)) {
+        lua_pushnil(L);
+        while (lua_next(L, 3) != 0) {
+            if (lua_isstring(L, -2) && lua_isstring(L, -1)) {
+                spec.buttonIds[lua_tostring(L, -2)] = lua_tostring(L, -1);
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    DialogResult res;
+    if (ctx && ctx->previewMode) {
+        // In non-destructive live preview mode, never block with modal dialogs; return defaults immediately
+        res.accepted = true;
+        res.hasCustomButtons = !spec.buttons.empty();
+        if (!spec.buttons.empty()) res.clickedButton = spec.buttons.front();
+        for (const auto& c : spec.controls) {
+            if (c.name.empty()) continue;
+            switch (c.kind) {
+                case DialogControlClass::IntEdit:
+                    res.values[c.name] = static_cast<int64_t>(std::llround(c.numberValue));
+                    break;
+                case DialogControlClass::FloatEdit:
+                    res.values[c.name] = c.numberValue;
+                    break;
+                case DialogControlClass::Checkbox:
+                    res.values[c.name] = c.boolValue;
+                    break;
+                case DialogControlClass::Label:
+                    break;
+                default:
+                    res.values[c.name] = c.textValue;
+                    break;
+            }
+        }
+    } else if (ctx && ctx->host) {
+        res = ctx->host->showDialog(spec);
+    }
+
+    if (res.hasCustomButtons) {
+        if (res.accepted) {
+            lua_pushlstring(L, res.clickedButton.data(), res.clickedButton.size());
+        } else {
+            lua_pushboolean(L, 0);
+        }
+    } else {
+        lua_pushboolean(L, res.accepted ? 1 : 0);
+    }
+
+    lua_newtable(L);
+    for (const auto& [k, v] : res.values) {
+        if (const auto* s = std::get_if<std::string>(&v)) {
+            lua_pushlstring(L, s->data(), s->size());
+        } else if (const auto* d = std::get_if<double>(&v)) {
+            lua_pushnumber(L, *d);
+        } else if (const auto* i64 = std::get_if<int64_t>(&v)) {
+            lua_pushinteger(L, static_cast<lua_Integer>(*i64));
+        } else if (const auto* b = std::get_if<bool>(&v)) {
+            lua_pushboolean(L, *b ? 1 : 0);
+        } else {
+            lua_pushnil(L);
+        }
+        lua_setfield(L, -2, k.c_str());
+    }
+    return 2;
+}
+
+// ---------------- Takari Extensions ----------------
+
+LuaParamType parseParamType(std::string_view s) {
+    if (s == "int" || s == "integer") return LuaParamType::Int;
+    if (s == "bool" || s == "boolean") return LuaParamType::Bool;
+    if (s == "string" || s == "text") return LuaParamType::String;
+    if (s == "color") return LuaParamType::Color;
+    if (s == "font") return LuaParamType::Font;
+    if (s == "enum" || s == "dropdown") return LuaParamType::Enum;
+    if (s == "easing") return LuaParamType::Easing;
+    if (s == "pos" || s == "point") return LuaParamType::Pos;
+    return LuaParamType::Float;
+}
+
+void pushParamValueToLua(lua_State* L, const LuaParamValue& val) {
+    switch (val.type) {
+        case LuaParamType::Float:
+            lua_pushnumber(L, val.floatVal);
+            break;
+        case LuaParamType::Int:
+            lua_pushinteger(L, static_cast<lua_Integer>(val.intVal));
+            break;
+        case LuaParamType::Bool:
+            lua_pushboolean(L, val.boolVal ? 1 : 0);
+            break;
+        case LuaParamType::Pos:
+            lua_newtable(L);
+            lua_pushnumber(L, val.posX); lua_setfield(L, -2, "x");
+            lua_pushnumber(L, val.posY); lua_setfield(L, -2, "y");
+            break;
+        case LuaParamType::Color:
+        case LuaParamType::String:
+        case LuaParamType::Font:
+        case LuaParamType::Enum:
+        case LuaParamType::Easing:
+            lua_pushlstring(L, val.stringVal.data(), val.stringVal.size());
+            break;
+    }
+}
+
+int luaTakariParams(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+
+    lua_newtable(L); // Return resolved param map { [id] = value }
+    const int resultTableIdx = lua_gettop(L);
+
+    const size_t n = lua_objlen(L, 1);
+    for (size_t i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, static_cast<int>(i));
+        if (lua_istable(L, -1)) {
+            const int entryIdx = lua_gettop(L);
+            auto getStr = [&](const char* f, const std::string& def = {}) -> std::string {
+                lua_getfield(L, entryIdx, f);
+                std::string r = def;
+                if (lua_isstring(L, -1)) {
+                    size_t len = 0;
+                    if (const char* p = lua_tolstring(L, -1, &len)) r.assign(p, len);
+                }
+                lua_pop(L, 1);
+                return r;
+            };
+            auto getNum = [&](const char* f, double def) -> double {
+                lua_getfield(L, entryIdx, f);
+                double r = def;
+                if (lua_isnumber(L, -1)) {
+                    const double v = lua_tonumber(L, -1);
+                    if (std::isfinite(v)) r = v;
+                }
+                lua_pop(L, 1);
+                return r;
+            };
+
+            LuaParamDef def;
+            def.id = getStr("id");
+            if (def.id.empty()) def.id = getStr("name");
+            if (def.id.empty()) {
+                lua_pop(L, 1);
+                continue;
+            }
+            def.label = getStr("label", def.id);
+            def.hint = getStr("hint");
+            def.group = getStr("group", "Parameters");
+            def.type = parseParamType(getStr("type", "float"));
+            def.minVal = getNum("min", def.type == LuaParamType::Int ? -10000.0 : -10000.0);
+            def.maxVal = getNum("max", def.type == LuaParamType::Int ? 10000.0 : 10000.0);
+            def.step = getNum("step", def.type == LuaParamType::Int ? 1.0 : 0.1);
+
+            lua_getfield(L, entryIdx, "items");
+            if (lua_istable(L, -1)) {
+                const size_t ni = lua_objlen(L, -1);
+                for (size_t k = 1; k <= ni; ++k) {
+                    lua_rawgeti(L, -1, static_cast<int>(k));
+                    if (lua_isstring(L, -1)) {
+                        size_t len = 0;
+                        if (const char* p = lua_tolstring(L, -1, &len)) def.items.emplace_back(p, len);
+                    }
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+
+            LuaParamValue dv;
+            dv.type = def.type;
+            lua_getfield(L, entryIdx, "default");
+            switch (def.type) {
+                case LuaParamType::Float:
+                    dv.floatVal = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
+                    break;
+                case LuaParamType::Int:
+                    dv.intVal = lua_isnumber(L, -1) ? static_cast<int64_t>(std::llround(lua_tonumber(L, -1))) : 0;
+                    break;
+                case LuaParamType::Bool:
+                    dv.boolVal = (lua_toboolean(L, -1) != 0);
+                    break;
+                case LuaParamType::Pos:
+                    if (lua_istable(L, -1)) {
+                        lua_getfield(L, -1, "x"); dv.posX = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0; lua_pop(L, 1);
+                        lua_getfield(L, -1, "y"); dv.posY = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0; lua_pop(L, 1);
+                    }
+                    break;
+                case LuaParamType::Color:
+                case LuaParamType::String:
+                case LuaParamType::Font:
+                case LuaParamType::Enum:
+                case LuaParamType::Easing:
+                    if (lua_isstring(L, -1)) {
+                        size_t len = 0;
+                        if (const char* p = lua_tolstring(L, -1, &len)) dv.stringVal.assign(p, len);
+                    }
+                    break;
+            }
+            lua_pop(L, 1);
+            def.defaultValue = dv;
+
+            LuaParamValue resolved = dv;
+            if (ctx) {
+                if (const auto it = ctx->paramValues.find(def.id); it != ctx->paramValues.end()) {
+                    resolved = it->second;
+                    resolved.type = def.type;
+                } else {
+                    ctx->paramValues[def.id] = dv;
+                }
+                // Deduplicate parameter declaration if re-invoked
+                auto existing = std::find_if(ctx->declaredParams.begin(), ctx->declaredParams.end(),
+                                             [&](const LuaParamDef& d) { return d.id == def.id; });
+                if (existing != ctx->declaredParams.end()) {
+                    *existing = def;
+                } else {
+                    ctx->declaredParams.push_back(def);
+                }
+            }
+
+            pushParamValueToLua(L, resolved);
+            lua_setfield(L, resultTableIdx, def.id.c_str());
+        }
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
+int luaTakariParam(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const char* id = luaL_checkstring(L, 1);
+    if (ctx && id) {
+        if (const auto it = ctx->paramValues.find(id); it != ctx->paramValues.end()) {
+            pushParamValueToLua(L, it->second);
+            return 1;
+        }
+    }
+    if (lua_gettop(L) >= 2) {
+        lua_pushvalue(L, 2);
+        return 1;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
 int luaTakariColor(lua_State* L) {
+    // Accepts either (r, g, b) or ("#RRGGBB")
+    if (lua_isstring(L, 1)) {
+        const char* s = lua_tostring(L, 1);
+        if (s) {
+            std::string sv(s);
+            if (sv.size() >= 7 && sv[0] == '#') {
+                const int r = static_cast<int>(std::strtol(sv.substr(1, 2).c_str(), nullptr, 16));
+                const int g = static_cast<int>(std::strtol(sv.substr(3, 2).c_str(), nullptr, 16));
+                const int b = static_cast<int>(std::strtol(sv.substr(5, 2).c_str(), nullptr, 16));
+                const core::AssColor col{static_cast<uint8_t>(std::clamp(r, 0, 255)),
+                                         static_cast<uint8_t>(std::clamp(g, 0, 255)),
+                                         static_cast<uint8_t>(std::clamp(b, 0, 255)), 0};
+                const std::string out = col.toAssOverrideColor();
+                lua_pushlstring(L, out.data(), out.size());
+                return 1;
+            }
+            if (const auto parsed = core::AssColor::parse(sv)) {
+                const std::string out = parsed->toAssOverrideColor();
+                lua_pushlstring(L, out.data(), out.size());
+                return 1;
+            }
+        }
+    }
     const int r = std::clamp(static_cast<int>(luaL_checkinteger(L, 1)), 0, 255);
     const int g = std::clamp(static_cast<int>(luaL_checkinteger(L, 2)), 0, 255);
     const int b = std::clamp(static_cast<int>(luaL_checkinteger(L, 3)), 0, 255);
@@ -111,6 +845,25 @@ int luaTakariColor(lua_State* L) {
 }
 
 int luaTakariStyleColor(lua_State* L) {
+    if (lua_isstring(L, 1)) {
+        const char* s = lua_tostring(L, 1);
+        const int a = std::clamp(static_cast<int>(luaL_optinteger(L, 2, 0)), 0, 255);
+        if (s) {
+            std::string sv(s);
+            if (sv.size() >= 7 && sv[0] == '#') {
+                const int r = static_cast<int>(std::strtol(sv.substr(1, 2).c_str(), nullptr, 16));
+                const int g = static_cast<int>(std::strtol(sv.substr(3, 2).c_str(), nullptr, 16));
+                const int b = static_cast<int>(std::strtol(sv.substr(5, 2).c_str(), nullptr, 16));
+                const core::AssColor col{static_cast<uint8_t>(std::clamp(r, 0, 255)),
+                                         static_cast<uint8_t>(std::clamp(g, 0, 255)),
+                                         static_cast<uint8_t>(std::clamp(b, 0, 255)),
+                                         static_cast<uint8_t>(a)};
+                const std::string out = col.toAssStyleString();
+                lua_pushlstring(L, out.data(), out.size());
+                return 1;
+            }
+        }
+    }
     const int r = std::clamp(static_cast<int>(luaL_checkinteger(L, 1)), 0, 255);
     const int g = std::clamp(static_cast<int>(luaL_checkinteger(L, 2)), 0, 255);
     const int b = std::clamp(static_cast<int>(luaL_checkinteger(L, 3)), 0, 255);
@@ -155,424 +908,136 @@ int luaTakariParseKaraoke(lua_State* L) {
     return 1;
 }
 
-void pushEventTable(lua_State* L, const core::AssEvent& ev) {
-    lua_newtable(L);
+int luaTakariVectorShape(lua_State* L) {
+    const char* kind = luaL_optstring(L, 1, "circle");
+    const double radius = luaL_optnumber(L, 2, 12.0);
+    const std::string path = generateAssVectorShape(kind ? kind : "circle", radius);
+    lua_pushlstring(L, path.data(), path.size());
+    return 1;
+}
+
+// takari.emit_fx(line_table, script_id?) -> tags line.effect = "takari-lua:<id>" and returns line_table
+int luaTakariEmitFx(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    std::string id;
+    if (lua_isstring(L, 2)) {
+        id = lua_tostring(L, 2);
+    } else if (ctx && !ctx->scriptId.empty()) {
+        id = ctx->scriptId;
+    } else {
+        id = "fx";
+    }
+    const std::string tag = std::string(kTakariLuaFxPrefix) + id;
     lua_pushstring(L, "dialogue");
-    lua_setfield(L, -2, "class");
-    lua_pushboolean(L, ev.type == core::AssEventType::Comment ? 1 : 0);
-    lua_setfield(L, -2, "comment");
-    lua_pushinteger(L, static_cast<lua_Integer>(ev.layer));
-    lua_setfield(L, -2, "layer");
-    lua_pushinteger(L, static_cast<lua_Integer>(ev.start.milliseconds()));
-    lua_setfield(L, -2, "start_time");
-    lua_pushinteger(L, static_cast<lua_Integer>(ev.end.milliseconds()));
-    lua_setfield(L, -2, "end_time");
-    lua_pushlstring(L, ev.style.data(), ev.style.size());
-    lua_setfield(L, -2, "style");
-    lua_pushlstring(L, ev.actor.data(), ev.actor.size());
-    lua_setfield(L, -2, "actor");
-    lua_pushinteger(L, static_cast<lua_Integer>(ev.marginL));
-    lua_setfield(L, -2, "margin_l");
-    lua_pushinteger(L, static_cast<lua_Integer>(ev.marginR));
-    lua_setfield(L, -2, "margin_r");
-    lua_pushinteger(L, static_cast<lua_Integer>(ev.marginV));
-    lua_setfield(L, -2, "margin_v");
-    lua_pushlstring(L, ev.effect.data(), ev.effect.size());
-    lua_setfield(L, -2, "effect");
-    lua_pushlstring(L, ev.text.data(), ev.text.size());
-    lua_setfield(L, -2, "text");
+    lua_setfield(L, 1, "class");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, 1, "comment");
+    lua_pushlstring(L, tag.data(), tag.size());
+    lua_setfield(L, 1, "effect");
+    lua_pushvalue(L, 1);
+    return 1;
+}
 
-    const std::string plain = ev.visibleText();
-    lua_pushlstring(L, plain.data(), plain.size());
-    lua_setfield(L, -2, "plain_text");
-
-    // Pre-parsed karaoke syllables for effortless Lua karaoke FX scripting
-    const auto syls = core::parseKaraokeSyllables(ev.text);
-    lua_newtable(L);
-    int64_t offsetMs = 0;
-    for (size_t k = 0; k < syls.size(); ++k) {
-        lua_newtable(L);
-        lua_pushlstring(L, syls[k].text.data(), syls[k].text.size());
-        lua_setfield(L, -2, "text");
-        lua_pushinteger(L, static_cast<lua_Integer>(syls[k].durationCs));
-        lua_setfield(L, -2, "duration_cs");
-        const int64_t durMs = static_cast<int64_t>(std::max(0, syls[k].durationCs)) * 10;
-        lua_pushinteger(L, static_cast<lua_Integer>(offsetMs));
-        lua_setfield(L, -2, "start_ms");
-        lua_pushinteger(L, static_cast<lua_Integer>(offsetMs + durMs));
-        lua_setfield(L, -2, "end_ms");
-        offsetMs += durMs;
-        lua_rawseti(L, -2, static_cast<int>(k + 1));
+// takari.archive_source(line_table, script_id?) -> marks source line as Comment + Effect="takari-lua-src:<id>"
+int luaTakariArchiveSource(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    std::string id;
+    if (lua_isstring(L, 2)) {
+        id = lua_tostring(L, 2);
+    } else if (ctx && !ctx->scriptId.empty()) {
+        id = ctx->scriptId;
+    } else {
+        id = "fx";
     }
-    lua_setfield(L, -2, "syllables");
+    const std::string tag = std::string(kTakariLuaSrcPrefix) + id;
+    lua_pushboolean(L, 1);
+    lua_setfield(L, 1, "comment");
+    lua_pushlstring(L, tag.data(), tag.size());
+    lua_setfield(L, 1, "effect");
+    lua_pushvalue(L, 1);
+    return 1;
 }
 
-core::AssEvent readEventTable(lua_State* L, int idx) {
-    core::AssEvent ev;
-    auto getStr = [&](const char* field, const std::string& def) -> std::string {
-        lua_getfield(L, idx, field);
-        std::string res = def;
-        if (lua_isstring(L, -1)) {
-            size_t len = 0;
-            if (const char* s = lua_tolstring(L, -1, &len)) {
-                res.assign(s, len);
-            }
-        }
-        lua_pop(L, 1);
-        return res;
-    };
-    auto getInt64 = [&](const char* field, int64_t def) -> int64_t {
-        lua_getfield(L, idx, field);
-        int64_t res = def;
-        if (lua_isnumber(L, -1)) {
-            res = static_cast<int64_t>(std::llround(lua_tonumber(L, -1)));
-        }
-        lua_pop(L, 1);
-        return res;
-    };
-    auto getBool = [&](const char* field, bool def) -> bool {
-        lua_getfield(L, idx, field);
-        bool res = def;
-        if (!lua_isnil(L, -1)) {
-            res = (lua_toboolean(L, -1) != 0);
-        }
-        lua_pop(L, 1);
-        return res;
-    };
+// takari.cleanup_fx(subs, script_id?) -> removes previous takari-lua:<id> lines and restores archived sources in-place
+int luaTakariCleanupFx(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    std::string id;
+    if (lua_isstring(L, 2)) {
+        id = lua_tostring(L, 2);
+    } else if (ctx && !ctx->scriptId.empty()) {
+        id = ctx->scriptId;
+    } else {
+        id = "fx";
+    }
+    const std::string fxTag = std::string(kTakariLuaFxPrefix) + id;
+    const std::string srcTag = std::string(kTakariLuaSrcPrefix) + id;
 
-    ev.type = getBool("comment", false) ? core::AssEventType::Comment : core::AssEventType::Dialogue;
-    ev.layer = std::max(0, static_cast<int>(getInt64("layer", 0)));
-    ev.start = core::AssTime(std::max<int64_t>(0, getInt64("start_time", 0)));
-    ev.end = core::AssTime(std::max<int64_t>(ev.start.milliseconds(), getInt64("end_time", 0)));
-    ev.style = getStr("style", "Default");
-    ev.actor = getStr("actor", "");
-    ev.marginL = std::max(0, static_cast<int>(getInt64("margin_l", 0)));
-    ev.marginR = std::max(0, static_cast<int>(getInt64("margin_r", 0)));
-    ev.marginV = std::max(0, static_cast<int>(getInt64("margin_v", 0)));
-    ev.effect = getStr("effect", "");
-    ev.text = getStr("text", "");
-    ev.dirty = true;
-    return ev;
-}
+    // Works on both `subs` userdata and legacy `subtitles` plain table
+    const size_t n = lua_objlen(L, 1);
+    // Call via Lua helper snippet logic directly in C
+    int removed = 0;
+    for (size_t i = n; i >= 1; --i) {
+        lua_pushinteger(L, static_cast<lua_Integer>(i));
+        lua_gettable(L, 1);
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "class");
+            const char* cls = lua_tostring(L, -1);
+            const bool isDialogue = (!cls || std::strcmp(cls, "dialogue") == 0);
+            lua_pop(L, 1);
 
-void pushStyleTable(lua_State* L, const core::AssStyle& st) {
-    lua_newtable(L);
-    lua_pushstring(L, "style");
-    lua_setfield(L, -2, "class");
-    lua_pushlstring(L, st.name.data(), st.name.size());
-    lua_setfield(L, -2, "name");
-    lua_pushlstring(L, st.fontName.data(), st.fontName.size());
-    lua_setfield(L, -2, "fontname");
-    lua_pushnumber(L, st.fontSize);
-    lua_setfield(L, -2, "fontsize");
+            if (isDialogue) {
+                lua_getfield(L, -1, "effect");
+                const char* eff = lua_tostring(L, -1);
+                const std::string effStr = eff ? eff : "";
+                lua_pop(L, 1);
 
-    const std::string c1 = st.primaryColor.toAssStyleString();
-    const std::string c2 = st.secondaryColor.toAssStyleString();
-    const std::string c3 = st.outlineColor.toAssStyleString();
-    const std::string c4 = st.backColor.toAssStyleString();
-    lua_pushlstring(L, c1.data(), c1.size()); lua_setfield(L, -2, "color1");
-    lua_pushlstring(L, c2.data(), c2.size()); lua_setfield(L, -2, "color2");
-    lua_pushlstring(L, c3.data(), c3.size()); lua_setfield(L, -2, "color3");
-    lua_pushlstring(L, c4.data(), c4.size()); lua_setfield(L, -2, "color4");
-
-    lua_pushboolean(L, st.bold ? 1 : 0);      lua_setfield(L, -2, "bold");
-    lua_pushboolean(L, st.italic ? 1 : 0);    lua_setfield(L, -2, "italic");
-    lua_pushboolean(L, st.underline ? 1 : 0); lua_setfield(L, -2, "underline");
-    lua_pushboolean(L, st.strikeOut ? 1 : 0); lua_setfield(L, -2, "strikeout");
-    lua_pushnumber(L, st.scaleX);             lua_setfield(L, -2, "scale_x");
-    lua_pushnumber(L, st.scaleY);             lua_setfield(L, -2, "scale_y");
-    lua_pushnumber(L, st.spacing);            lua_setfield(L, -2, "spacing");
-    lua_pushnumber(L, st.angle);              lua_setfield(L, -2, "angle");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.borderStyle)); lua_setfield(L, -2, "borderstyle");
-    lua_pushnumber(L, st.outline);            lua_setfield(L, -2, "outline");
-    lua_pushnumber(L, st.shadow);             lua_setfield(L, -2, "shadow");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.alignment));   lua_setfield(L, -2, "align");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.marginL));     lua_setfield(L, -2, "margin_l");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.marginR));     lua_setfield(L, -2, "margin_r");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.marginV));     lua_setfield(L, -2, "margin_v");
-}
-
-core::AssStyle readStyleTable(lua_State* L, int idx) {
-    core::AssStyle st;
-    auto getStr = [&](const char* field, const std::string& def) -> std::string {
-        lua_getfield(L, idx, field);
-        std::string res = def;
-        if (lua_isstring(L, -1)) {
-            size_t len = 0;
-            if (const char* s = lua_tolstring(L, -1, &len)) res.assign(s, len);
-        }
-        lua_pop(L, 1);
-        return res;
-    };
-    auto getNum = [&](const char* field, double def) -> double {
-        lua_getfield(L, idx, field);
-        double res = def;
-        if (lua_isnumber(L, -1)) {
-            const double v = lua_tonumber(L, -1);
-            if (std::isfinite(v)) res = v;
-        }
-        lua_pop(L, 1);
-        return res;
-    };
-    auto getBool = [&](const char* field, bool def) -> bool {
-        lua_getfield(L, idx, field);
-        bool res = def;
-        if (!lua_isnil(L, -1)) res = (lua_toboolean(L, -1) != 0);
-        lua_pop(L, 1);
-        return res;
-    };
-
-    st.name = getStr("name", "Default");
-    st.fontName = getStr("fontname", "Arial");
-    st.fontSize = std::clamp(getNum("fontsize", 48.0), 4.0, 600.0);
-    if (const auto c1 = core::AssColor::parse(getStr("color1", "&H00FFFFFF"))) st.primaryColor = *c1;
-    if (const auto c2 = core::AssColor::parse(getStr("color2", "&H000000FF"))) st.secondaryColor = *c2;
-    if (const auto c3 = core::AssColor::parse(getStr("color3", "&H00000000"))) st.outlineColor = *c3;
-    if (const auto c4 = core::AssColor::parse(getStr("color4", "&H80000000"))) st.backColor = *c4;
-    st.bold = getBool("bold", false);
-    st.italic = getBool("italic", false);
-    st.underline = getBool("underline", false);
-    st.strikeOut = getBool("strikeout", false);
-    st.scaleX = std::clamp(getNum("scale_x", 100.0), 1.0, 1000.0);
-    st.scaleY = std::clamp(getNum("scale_y", 100.0), 1.0, 1000.0);
-    st.spacing = getNum("spacing", 0.0);
-    st.angle = getNum("angle", 0.0);
-    st.borderStyle = std::clamp(static_cast<int>(std::lround(getNum("borderstyle", 1.0))), 1, 3);
-    st.outline = std::max(0.0, getNum("outline", 2.0));
-    st.shadow = std::max(0.0, getNum("shadow", 2.0));
-    st.alignment = std::clamp(static_cast<int>(std::lround(getNum("align", 2.0))), 1, 9);
-    st.marginL = std::max(0, static_cast<int>(std::lround(getNum("margin_l", 20.0))));
-    st.marginR = std::max(0, static_cast<int>(std::lround(getNum("margin_r", 20.0))));
-    st.marginV = std::max(0, static_cast<int>(std::lround(getNum("margin_v", 20.0))));
-    st.dirty = true;
-    return st;
-}
-
-} // namespace
-
-std::vector<LuaScriptTemplate> builtinLuaScriptTemplates() {
-    return {
-        LuaScriptTemplate{
-            "anime_style_pack",
-            "Anime Dialogue & OP/ED Style Pack",
-            "Style",
-            "Creates/updates crisp Fansub Dialogue, Signs, and OP_Romaji styles in [V4+ Styles] via Lua.",
-            R"lua(script_name = "Anime Style Pack"
-script_description = "Creates clean Dialogue, Signs, and OP_Romaji styles"
-
-function apply(subtitles, selected, styles)
-    local function upsert_style(def)
-        for i = 1, #styles do
-            if styles[i].name == def.name then
-                styles[i] = def
-                return
-            end
-        end
-        styles[#styles + 1] = def
-    end
-
-    upsert_style({
-        name = "Dialogue_Anime",
-        fontname = "Trebuchet MS",
-        fontsize = 54,
-        color1 = takari.style_color(255, 255, 255, 0),
-        color2 = takari.style_color(255, 194, 72, 0),
-        color3 = takari.style_color(20, 24, 34, 0),
-        color4 = takari.style_color(0, 0, 0, 128),
-        bold = true,
-        outline = 2.6,
-        shadow = 1.4,
-        align = 2,
-        margin_l = 40, margin_r = 40, margin_v = 36
-    })
-
-    upsert_style({
-        name = "OP_Romaji",
-        fontname = "Segoe UI",
-        fontsize = 44,
-        color1 = takari.style_color(255, 210, 96, 0),
-        color2 = takari.style_color(235, 242, 255, 0),
-        color3 = takari.style_color(38, 86, 168, 0),
-        color4 = takari.style_color(0, 0, 0, 160),
-        bold = true,
-        outline = 2.2,
-        shadow = 0.0,
-        align = 8,
-        margin_l = 30, margin_r = 30, margin_v = 28
-    })
-
-    for _, idx in ipairs(selected) do
-        if subtitles[idx] then
-            subtitles[idx].style = "Dialogue_Anime"
-        end
-    end
-
-    aegisub.set_undo_point("Lua: Apply Anime Style Pack")
-    aegisub.debug.out("Upserted Dialogue_Anime & OP_Romaji styles and styled " .. tostring(#selected) .. " selected line(s).")
-end
-)lua"
-        },
-        LuaScriptTemplate{
-            "karaoke_wave_fx",
-            "Karaoke Syllable Wave FX (Lua)",
-            "Karaoke FX",
-            "Generates smooth per-syllable sine-wave bounce & color sweep FX from timed \\k/\\kf lines.",
-            R"lua(script_name = "Karaoke Syllable Wave FX"
-script_description = "Per-syllable wave bounce with amber highlight"
-
-function apply(subtitles, selected, styles)
-    local targets = (#selected > 0) and selected or {}
-    if #targets == 0 then
-        for i = 1, #subtitles do targets[#targets + 1] = i end
-    end
-
-    local generated = 0
-    local cx = play_res_x * 0.5
-    local base_y = play_res_y * 0.89
-    local hi = takari.color(255, 198, 72)
-    local base = takari.color(240, 244, 255)
-    local glow = takari.color(64, 156, 255)
-
-    for _, idx in ipairs(targets) do
-        local line = subtitles[idx]
-        if line and not line.comment and #line.syllables >= 2 then
-            line.comment = true
-            line.effect = "karaoke"
-
-            local total_w = 0
-            local widths = {}
-            for k, syl in ipairs(line.syllables) do
-                local w = math.max(18, #syl.text * 22)
-                widths[k] = w
-                total_w = total_w + w
-            end
-
-            local cur_x = cx - total_w * 0.5
-            for k, syl in ipairs(line.syllables) do
-                local sx = cur_x + widths[k] * 0.5
-                cur_x = cur_x + widths[k]
-                if syl.text:match("%S") then
-                    local t1 = syl.start_ms
-                    local t_mid = syl.start_ms + math.max(30, math.floor((syl.end_ms - syl.start_ms) * 0.45))
-                    local t2 = math.max(t_mid + 20, syl.end_ms)
-                    local wave_y = base_y - math.sin(k * 0.7) * 8.0
-                    local tags = string.format(
-                        "{\\an5\\pos(%.1f,%.1f)\\fad(160,160)\\1c%s\\3c%s\\blur0.8" ..
-                        "\\t(%d,%d,0.6,\\1c%s\\fscx118\\fscy118\\blur3.2)" ..
-                        "\\t(%d,%d,1.2,\\fscx100\\fscy100\\blur0.8)}%s",
-                        sx, wave_y, base, glow, t1, t_mid, hi, t_mid, t2, syl.text
-                    )
-                    subtitles[#subtitles + 1] = {
-                        comment = false,
-                        layer = line.layer + 2,
-                        start_time = line.start_time,
-                        end_time = line.end_time,
-                        style = line.style,
-                        actor = line.actor,
-                        effect = "takari-fx",
-                        text = tags
+                if (effStr == fxTag) {
+                    lua_pop(L, 1);
+                    if (lua_isuserdata(L, 1)) {
+                        lua_getfield(L, 1, "delete");
+                        lua_pushinteger(L, static_cast<lua_Integer>(i));
+                        lua_call(L, 1, 0);
+                    } else {
+                        lua_getglobal(L, "table");
+                        lua_getfield(L, -1, "remove");
+                        lua_pushvalue(L, 1);
+                        lua_pushinteger(L, static_cast<lua_Integer>(i));
+                        lua_call(L, 2, 0);
+                        lua_pop(L, 1);
                     }
-                    generated = generated + 1
-                end
-            end
-        end
-    end
-
-    aegisub.set_undo_point("Lua: Karaoke Syllable Wave FX")
-    aegisub.debug.out("Generated " .. tostring(generated) .. " karaoke syllable FX lines.")
-end
-)lua"
-        },
-        LuaScriptTemplate{
-            "glow_bloom_styler",
-            "Neon Bloom Dual-Layer Styler",
-            "Style / FX",
-            "Wraps selected subtitles with a blurred glowing underlay layer + sharp foreground.",
-            R"lua(script_name = "Neon Bloom Dual-Layer Styler"
-script_description = "Creates soft blurred glow layer behind selected subtitles"
-
-function apply(subtitles, selected, styles)
-    local glow_col = takari.color(72, 168, 255)
-    local fg_col = takari.color(255, 255, 255)
-    local count = 0
-
-    for _, idx in ipairs(selected) do
-        local line = subtitles[idx]
-        if line and not line.comment then
-            local glow_line = {
-                comment = false,
-                layer = math.max(0, line.layer),
-                start_time = line.start_time,
-                end_time = line.end_time,
-                style = line.style,
-                actor = line.actor,
-                effect = "takari-lua-glow",
-                text = string.format("{\\1c%s\\3c%s\\bord6\\shad0\\blur6\\1a&H60&\\3a&H50&}%s",
-                                     glow_col, glow_col, line.plain_text)
+                    ++removed;
+                    continue;
+                }
+                if (effStr == srcTag) {
+                    lua_pushboolean(L, 0);
+                    lua_setfield(L, -2, "comment");
+                    lua_pushstring(L, "");
+                    lua_setfield(L, -2, "effect");
+                    lua_pushinteger(L, static_cast<lua_Integer>(i));
+                    lua_pushvalue(L, -2);
+                    lua_settable(L, 1);
+                }
             }
-            line.layer = line.layer + 1
-            line.text = string.format("{\\1c%s\\3c%s\\bord2\\blur0.5}%s", fg_col, glow_col, line.plain_text)
-            subtitles[#subtitles + 1] = glow_line
-            count = count + 1
-        end
-    end
-
-    aegisub.set_undo_point("Lua: Neon Bloom Dual-Layer")
-    aegisub.debug.out("Applied Neon Bloom to " .. tostring(count) .. " selected line(s).")
-end
-)lua"
-        },
-        LuaScriptTemplate{
-            "smooth_pop_entrance",
-            "Aegisub Macro: Smooth Pop-In Entrance",
-            "Animation",
-            "Aegisub Automation 4 compatible register_macro script adding eased scale pop + fade.",
-            R"lua(script_name = "Smooth Pop-In Entrance"
-script_description = "Adds smooth 82% -> 106% -> 100% eased scale pop to selected lines"
-
-function pop_in_macro(subtitles, sel)
-    local count = 0
-    for _, i in ipairs(sel) do
-        local line = subtitles[i]
-        if line and not line.comment then
-            local dur = math.max(200, line.end_time - line.start_time)
-            local t1 = math.min(140, math.floor(dur * 0.25))
-            local t2 = math.min(280, math.floor(dur * 0.45))
-            line.text = string.format(
-                "{\\fad(120,160)\\fscx82\\fscy82\\t(0,%d,0.5,\\fscx106\\fscy106)\\t(%d,%d,1.2,\\fscx100\\fscy100)}%s",
-                t1, t1, t2, line.plain_text
-            )
-            count = count + 1
-        end
-    end
-    aegisub.set_undo_point("Lua Macro: Smooth Pop-In")
-    aegisub.debug.out("Animated " .. tostring(count) .. " line(s).")
-end
-
-aegisub.register_macro(script_name, script_description, pop_in_macro)
-)lua"
         }
-    };
+        lua_pop(L, 1);
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(removed));
+    return 1;
 }
 
-LuaExecutionResult runLuaScript(
-    core::AssDocument& doc,
-    const std::vector<size_t>& selectedRows,
-    int activeRow,
-    std::string_view scriptSource
+void setupLuaEnvironment(
+    lua_State* L,
+    RunContext& ctx,
+    const LuaRunOptions& options,
+    int playResX,
+    int playResY
 ) {
-    LuaExecutionResult result;
-    lua_State* L = luaL_newstate();
-    if (!L) {
-        result.errorMessage = "Failed to allocate LuaJIT VM state.";
-        return result;
-    }
-
-    RunContext ctx;
     lua_pushlightuserdata(L, &ctx);
     lua_setfield(L, LUA_REGISTRYINDEX, kCtxRegistryKey);
 
-    // Open safe Lua 5.1 / LuaJIT standard libraries (no io/os/package file access)
+    // Safe standard libraries (no io / os / debug arbitrary filesystem/shell access)
     lua_pushcfunction(L, luaopen_base);
     lua_call(L, 0, 0);
     openSafeLib(L, LUA_TABLIBNAME, luaopen_table);
@@ -580,71 +1045,126 @@ LuaExecutionResult runLuaScript(
     openSafeLib(L, LUA_MATHLIBNAME, luaopen_math);
     openSafeLib(L, LUA_BITLIBNAME, luaopen_bit);
 
-    // Strip file-loading globals from base
+    // Strip unsafe raw file loaders; replaced by sandboxed include()
     lua_pushnil(L); lua_setglobal(L, "dofile");
     lua_pushnil(L); lua_setglobal(L, "loadfile");
 
     // Redirect print() to output log
-    lua_pushcfunction(L, luaDebugOut);
+    lua_pushcfunction(L, &luaPrint);
     lua_setglobal(L, "print");
 
-    // Expose `aegisub` compatibility table
+    // Register Aegisub stdlib (`include`, `require`, `aegisub.util/unicode/re/clipboard`, `ipairs`)
+    registerAutomationStdLib(L, options.host, options.includePaths);
+
+    // Build full Aegisub Automation 4 `aegisub` global table
     lua_newtable(L);
-    lua_pushcfunction(L, luaRegisterMacro);
-    lua_setfield(L, -2, "register_macro");
-    lua_pushcfunction(L, luaSetUndoPoint);
-    lua_setfield(L, -2, "set_undo_point");
+    lua_pushinteger(L, 4); lua_setfield(L, -2, "lua_automation_version");
+    lua_pushcfunction(L, &luaRegisterMacro); lua_setfield(L, -2, "register_macro");
+    lua_pushcfunction(L, &luaRegisterFilter); lua_setfield(L, -2, "register_filter");
+    lua_pushcfunction(L, &luaSetUndoPoint); lua_setfield(L, -2, "set_undo_point");
+    lua_pushcfunction(L, &luaCancel); lua_setfield(L, -2, "cancel");
+    lua_pushcfunction(L, &luaTextExtents); lua_setfield(L, -2, "text_extents");
+    lua_pushcfunction(L, &AssSubsProxy::luaParseKaraokeData); lua_setfield(L, -2, "parse_karaoke_data");
+    lua_pushcfunction(L, &luaFrameFromMs); lua_setfield(L, -2, "frame_from_ms");
+    lua_pushcfunction(L, &luaMsFromFrame); lua_setfield(L, -2, "ms_from_frame");
+    lua_pushcfunction(L, &luaVideoSize); lua_setfield(L, -2, "video_size");
+    lua_pushcfunction(L, &luaKeyframes); lua_setfield(L, -2, "keyframes");
+    lua_pushcfunction(L, &luaProjectProperties); lua_setfield(L, -2, "project_properties");
+    lua_pushcfunction(L, &luaGetAudioSelection); lua_setfield(L, -2, "get_audio_selection");
+    lua_pushcfunction(L, &luaFileName); lua_setfield(L, -2, "file_name");
+    lua_pushcfunction(L, &luaDecodePath); lua_setfield(L, -2, "decode_path");
+    lua_pushcfunction(L, &luaGetText); lua_setfield(L, -2, "gettext");
+    lua_pushcfunction(L, &luaSetStatusText); lua_setfield(L, -2, "set_status_text");
+    lua_pushcfunction(L, &luaDebugOut); lua_setfield(L, -2, "log");
+
+    // aegisub.debug
     lua_newtable(L);
-    lua_pushcfunction(L, luaDebugOut);
+    lua_pushcfunction(L, &luaDebugOut);
     lua_setfield(L, -2, "out");
     lua_setfield(L, -2, "debug");
+
+    // aegisub.progress
+    lua_newtable(L);
+    lua_pushcfunction(L, &luaProgressSet); lua_setfield(L, -2, "set");
+    lua_pushcfunction(L, &luaProgressTask); lua_setfield(L, -2, "task");
+    lua_pushcfunction(L, &luaProgressTitle); lua_setfield(L, -2, "title");
+    lua_pushcfunction(L, &luaProgressIsCancelled); lua_setfield(L, -2, "is_cancelled");
+    lua_setfield(L, -2, "progress");
+
+    // aegisub.dialog
+    lua_newtable(L);
+    lua_pushcfunction(L, &luaDialogDisplay);
+    lua_setfield(L, -2, "display");
+    lua_setfield(L, -2, "dialog");
+
     lua_setglobal(L, "aegisub");
 
-    // Expose `takari` helper library
+    // Build `takari` native extension library
     lua_newtable(L);
-    lua_pushcfunction(L, luaTakariColor);
-    lua_setfield(L, -2, "color");
-    lua_pushcfunction(L, luaTakariStyleColor);
-    lua_setfield(L, -2, "style_color");
-    lua_pushcfunction(L, luaTakariEasing);
-    lua_setfield(L, -2, "easing");
-    lua_pushcfunction(L, luaTakariParseKaraoke);
-    lua_setfield(L, -2, "parse_karaoke");
+    lua_pushcfunction(L, &luaTakariParams); lua_setfield(L, -2, "params");
+    lua_pushcfunction(L, &luaTakariParam); lua_setfield(L, -2, "param");
+    lua_pushcfunction(L, &luaTakariColor); lua_setfield(L, -2, "color");
+    lua_pushcfunction(L, &luaTakariStyleColor); lua_setfield(L, -2, "style_color");
+    lua_pushcfunction(L, &luaTakariEasing); lua_setfield(L, -2, "easing");
+    lua_pushcfunction(L, &luaTakariParseKaraoke); lua_setfield(L, -2, "parse_karaoke");
+    lua_pushcfunction(L, &luaTakariVectorShape); lua_setfield(L, -2, "vector_shape");
+    lua_pushcfunction(L, &luaTakariEmitFx); lua_setfield(L, -2, "emit_fx");
+    lua_pushcfunction(L, &luaTakariArchiveSource); lua_setfield(L, -2, "archive_source");
+    lua_pushcfunction(L, &luaTakariCleanupFx); lua_setfield(L, -2, "cleanup_fx");
     lua_setglobal(L, "takari");
 
-    // Expose PlayRes globals
-    int playResX = 1920;
-    int playResY = 1080;
-    if (const auto sx = doc.scriptInfo("PlayResX")) {
-        const int v = std::atoi(sx->c_str());
-        if (v > 0) playResX = v;
-    }
-    if (const auto sy = doc.scriptInfo("PlayResY")) {
-        const int v = std::atoi(sy->c_str());
-        if (v > 0) playResY = v;
-    }
+    // Convenience resolution globals
     lua_pushinteger(L, static_cast<lua_Integer>(playResX));
     lua_setglobal(L, "play_res_x");
     lua_pushinteger(L, static_cast<lua_Integer>(playResY));
     lua_setglobal(L, "play_res_y");
+}
 
-    // Push `subtitles` table (1-based)
+std::pair<int, int> resolvePlayRes(const core::AssDocument& doc) {
+    int rx = 1920;
+    int ry = 1080;
+    if (const auto sx = doc.scriptInfo("PlayResX")) {
+        const int v = std::atoi(sx->c_str());
+        if (v > 0) rx = v;
+    }
+    if (const auto sy = doc.scriptInfo("PlayResY")) {
+        const int v = std::atoi(sy->c_str());
+        if (v > 0) ry = v;
+    }
+    return {rx, ry};
+}
+
+std::string getGlobalStr(lua_State* L, const char* name) {
+    lua_getglobal(L, name);
+    std::string out;
+    if (lua_isstring(L, -1)) {
+        size_t len = 0;
+        if (const char* s = lua_tolstring(L, -1, &len)) out.assign(s, len);
+    }
+    lua_pop(L, 1);
+    return out;
+}
+
+void pushLegacyTables(
+    lua_State* L,
+    const core::AssDocument& doc,
+    const std::vector<size_t>& selectedRows,
+    int activeRow
+) {
     lua_newtable(L);
     for (size_t i = 0; i < doc.eventCount(); ++i) {
-        pushEventTable(L, doc.eventAt(i));
+        AssSubsProxy::pushEventTable(L, doc.eventAt(i), true);
         lua_rawseti(L, -2, static_cast<int>(i + 1));
     }
     lua_setglobal(L, "subtitles");
 
-    // Push `styles` table (1-based)
     lua_newtable(L);
     for (size_t i = 0; i < doc.styles().size(); ++i) {
-        pushStyleTable(L, doc.styles()[i]);
+        AssSubsProxy::pushStyleTable(L, doc.styles()[i], false);
         lua_rawseti(L, -2, static_cast<int>(i + 1));
     }
     lua_setglobal(L, "styles");
 
-    // Push `selected_lines` (1-based) & `active_line`
     lua_newtable(L);
     for (size_t i = 0; i < selectedRows.size(); ++i) {
         lua_pushinteger(L, static_cast<lua_Integer>(selectedRows[i] + 1));
@@ -653,73 +1173,22 @@ LuaExecutionResult runLuaScript(
     lua_setglobal(L, "selected_lines");
     lua_pushinteger(L, static_cast<lua_Integer>(activeRow >= 0 ? activeRow + 1 : 0));
     lua_setglobal(L, "active_line");
+}
 
-    // Install instruction watchdog before running user script
-    lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
-
-    // 1. Load & execute top-level chunk
-    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), "takari_lua_script") != 0) {
-        const char* err = lua_tostring(L, -1);
-        result.errorMessage = err ? err : "Lua syntax error";
-        lua_close(L);
-        return result;
-    }
-    if (lua_pcall(L, 0, 0, 0) != 0) {
-        const char* err = lua_tostring(L, -1);
-        result.errorMessage = err ? err : "Lua runtime error";
-        result.outputLog = ctx.log.str();
-        lua_close(L);
-        return result;
-    }
-
-    // 2. If script registered an Aegisub macro, call macro(subtitles, selected_lines, active_line).
-    //    Otherwise if script defined global `apply(subtitles, selected_lines, styles)`, invoke it.
-    if (ctx.macroFuncRef != LUA_NOREF) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, ctx.macroFuncRef);
-        lua_getglobal(L, "subtitles");
-        lua_getglobal(L, "selected_lines");
-        lua_getglobal(L, "active_line");
-        if (lua_pcall(L, 3, 0, 0) != 0) {
-            const char* err = lua_tostring(L, -1);
-            result.errorMessage = err ? err : "Lua macro runtime error";
-            result.outputLog = ctx.log.str();
-            lua_close(L);
-            return result;
-        }
-    } else {
-        lua_getglobal(L, "apply");
-        if (lua_isfunction(L, -1)) {
-            lua_getglobal(L, "subtitles");
-            lua_getglobal(L, "selected_lines");
-            lua_getglobal(L, "styles");
-            if (lua_pcall(L, 3, 0, 0) != 0) {
-                const char* err = lua_tostring(L, -1);
-                result.errorMessage = err ? err : "Lua apply() runtime error";
-                result.outputLog = ctx.log.str();
-                lua_close(L);
-                return result;
-            }
-        } else {
-            lua_pop(L, 1);
-        }
-    }
-
-    // 3. Sync `styles` table back into AssDocument
-    const std::string beforeSerialized = doc.serialize();
-
+void syncLegacyTablesBack(lua_State* L, core::AssDocument& doc, LuaExecutionResult& result) {
     lua_getglobal(L, "styles");
     if (lua_istable(L, -1)) {
         const size_t newStyleCount = lua_objlen(L, -1);
+        const auto styleFmt = core::AssStyle::defaultV4PlusFormat();
         for (size_t i = 0; i < newStyleCount; ++i) {
             lua_rawgeti(L, -1, static_cast<int>(i + 1));
             if (lua_istable(L, -1)) {
-                core::AssStyle parsed = readStyleTable(L, lua_gettop(L));
+                core::AssStyle parsed = AssSubsProxy::readStyleTable(L, lua_gettop(L));
                 if (!parsed.name.empty()) {
                     const int existingIdx = doc.findStyleIndex(parsed.name);
                     if (existingIdx >= 0) {
                         const auto& cur = doc.styles()[static_cast<size_t>(existingIdx)];
-                        const auto styleFmt = core::AssStyle::defaultV4PlusFormat();
-                        if (cur.serialize(styleFmt, true) != parsed.serialize(styleFmt, true)) {
+                        if (cur.serialize(styleFmt, doc.isV4Plus()) != parsed.serialize(styleFmt, doc.isV4Plus())) {
                             doc.setStyle(static_cast<size_t>(existingIdx), std::move(parsed));
                             ++result.stylesModified;
                         }
@@ -734,7 +1203,6 @@ LuaExecutionResult runLuaScript(
     }
     lua_pop(L, 1);
 
-    // 4. Sync `subtitles` table back into AssDocument
     lua_getglobal(L, "subtitles");
     if (lua_istable(L, -1)) {
         const size_t newLineCount = lua_objlen(L, -1);
@@ -743,7 +1211,7 @@ LuaExecutionResult runLuaScript(
         for (size_t i = 0; i < newLineCount; ++i) {
             lua_rawgeti(L, -1, static_cast<int>(i + 1));
             if (lua_istable(L, -1)) {
-                nextEvents.push_back(readEventTable(L, lua_gettop(L)));
+                nextEvents.push_back(AssSubsProxy::readEventTable(L, lua_gettop(L)));
             }
             lua_pop(L, 1);
         }
@@ -776,22 +1244,843 @@ LuaExecutionResult runLuaScript(
         }
     }
     lua_pop(L, 1);
+}
 
-    if (ctx.macroFuncRef != LUA_NOREF) {
-        luaL_unref(L, LUA_REGISTRYINDEX, ctx.macroFuncRef);
+} // namespace
+
+std::string generateAssVectorShape(std::string_view shapeKind, double radiusPx) {
+    const double r = std::clamp(std::isfinite(radiusPx) ? radiusPx : 12.0, 1.0, 500.0);
+    auto fmt = [](double v) -> std::string {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.1f", v);
+        return std::string(buf);
+    };
+
+    if (shapeKind == "square") {
+        const std::string a = fmt(-r);
+        const std::string b = fmt(r);
+        return "m " + a + " " + a + " l " + b + " " + a + " " + b + " " + b + " " + a + " " + b;
     }
+    if (shapeKind == "diamond") {
+        const std::string nr = fmt(-r);
+        const std::string pr = fmt(r);
+        return "m 0 " + nr + " l " + pr + " 0 0 " + pr + " " + nr + " 0";
+    }
+    if (shapeKind == "sparkle") {
+        const double inner = r * 0.24;
+        std::ostringstream oss;
+        oss << "m 0 " << fmt(-r)
+            << " b " << fmt(inner) << " " << fmt(-inner) << " " << fmt(inner) << " " << fmt(-inner) << " " << fmt(r) << " 0"
+            << " " << fmt(inner) << " " << fmt(inner) << " " << fmt(inner) << " " << fmt(inner) << " 0 " << fmt(r)
+            << " " << fmt(-inner) << " " << fmt(inner) << " " << fmt(-inner) << " " << fmt(inner) << " " << fmt(-r) << " 0"
+            << " " << fmt(-inner) << " " << fmt(-inner) << " " << fmt(-inner) << " " << fmt(-inner) << " 0 " << fmt(-r);
+        return oss.str();
+    }
+    if (shapeKind == "star") {
+        std::ostringstream oss;
+        constexpr double kPi = 3.14159265358979323846;
+        const double inner = r * 0.42;
+        for (int i = 0; i < 10; ++i) {
+            const double ang = -kPi * 0.5 + static_cast<double>(i) * (kPi / 5.0);
+            const double rad = (i % 2 == 0) ? r : inner;
+            const double x = std::cos(ang) * rad;
+            const double y = std::sin(ang) * rad;
+            oss << (i == 0 ? "m " : (i == 1 ? " l " : " ")) << fmt(x) << " " << fmt(y);
+        }
+        return oss.str();
+    }
+    if (shapeKind == "petal") {
+        std::ostringstream oss;
+        oss << "m 0 " << fmt(-r)
+            << " b " << fmt(r * 0.9) << " " << fmt(-r * 0.35) << " " << fmt(r * 0.8) << " " << fmt(r * 0.65) << " 0 " << fmt(r)
+            << " " << fmt(-r * 0.8) << " " << fmt(r * 0.65) << " " << fmt(-r * 0.9) << " " << fmt(-r * 0.35) << " 0 " << fmt(-r);
+        return oss.str();
+    }
+    if (shapeKind == "heart") {
+        std::ostringstream oss;
+        oss << "m 0 " << fmt(r)
+            << " b " << fmt(-r * 1.15) << " " << fmt(r * 0.2) << " " << fmt(-r * 1.1) << " " << fmt(-r * 0.95) << " 0 " << fmt(-r * 0.25)
+            << " " << fmt(r * 1.1) << " " << fmt(-r * 0.95) << " " << fmt(r * 1.15) << " " << fmt(r * 0.2) << " 0 " << fmt(r);
+        return oss.str();
+    }
+    // Default: smooth Bezier circle
+    const double k = r * 0.5522847498;
+    std::ostringstream oss;
+    oss << "m 0 " << fmt(-r)
+        << " b " << fmt(k) << " " << fmt(-r) << " " << fmt(r) << " " << fmt(-k) << " " << fmt(r) << " 0"
+        << " " << fmt(r) << " " << fmt(k) << " " << fmt(k) << " " << fmt(r) << " 0 " << fmt(r)
+        << " " << fmt(-k) << " " << fmt(r) << " " << fmt(-r) << " " << fmt(k) << " " << fmt(-r) << " 0"
+        << " " << fmt(-r) << " " << fmt(-k) << " " << fmt(-k) << " " << fmt(-r) << " 0 " << fmt(-r);
+    return oss.str();
+}
+
+size_t revertLuaScriptFx(core::AssDocument& doc, std::string_view scriptId) {
+    const std::string exactFx = scriptId.empty() ? std::string{} : (std::string(kTakariLuaFxPrefix) + std::string(scriptId));
+    const std::string exactSrc = scriptId.empty() ? std::string{} : (std::string(kTakariLuaSrcPrefix) + std::string(scriptId));
+
+    size_t touched = 0;
+    for (size_t i = doc.eventCount(); i-- > 0;) {
+        const auto& ev = doc.eventAt(i);
+        const bool matchFx = scriptId.empty()
+            ? (ev.effect.rfind(kTakariLuaFxPrefix, 0) == 0)
+            : (ev.effect == exactFx);
+        if (matchFx) {
+            doc.removeEvent(i);
+            ++touched;
+            continue;
+        }
+        const bool matchSrc = scriptId.empty()
+            ? (ev.effect.rfind(kTakariLuaSrcPrefix, 0) == 0)
+            : (ev.effect == exactSrc);
+        if (matchSrc && ev.type == core::AssEventType::Comment) {
+            core::AssEvent restored = ev;
+            restored.type = core::AssEventType::Dialogue;
+            restored.effect.clear();
+            restored.dirty = true;
+            doc.setEvent(i, std::move(restored));
+            ++touched;
+        }
+    }
+    return touched;
+}
+
+std::vector<LuaScriptTemplate> builtinLuaScriptTemplates() {
+    return {
+        LuaScriptTemplate{
+            "anime_style_pack",
+            "Anime Dialogue & OP/ED Style Pack",
+            "Style",
+            "Creates/updates crisp Fansub Dialogue and OP_Romaji styles in [V4+ Styles] with reactive parameters.",
+            R"lua(script_name = "Anime Style Pack"
+script_description = "Creates clean Dialogue_Anime and OP_Romaji styles"
+script_author = "Takari"
+script_version = "2.0"
+
+local P = takari.params({
+    { id = "font",    type = "font",  label = "Dialogue Font", default = "Trebuchet MS" },
+    { id = "size",    type = "float", label = "Font Size",     min = 16, max = 140, step = 1, default = 54 },
+    { id = "accent",  type = "color", label = "OP Highlight",  default = "#FFC248" },
+    { id = "outline", type = "float", label = "Outline Width", min = 0, max = 12, step = 0.2, default = 2.6 },
+})
+
+function apply(subtitles, selected, styles)
+    local function upsert_style(def)
+        for i = 1, #styles do
+            if styles[i].name == def.name then
+                styles[i] = def
+                return
+            end
+        end
+        styles[#styles + 1] = def
+    end
+
+    upsert_style({
+        name = "Dialogue_Anime",
+        fontname = P.font,
+        fontsize = P.size,
+        color1 = takari.style_color(255, 255, 255, 0),
+        color2 = takari.style_color(P.accent, 0),
+        color3 = takari.style_color(20, 24, 34, 0),
+        color4 = takari.style_color(0, 0, 0, 128),
+        bold = true,
+        outline = P.outline,
+        shadow = 1.4,
+        align = 2,
+        margin_l = 40, margin_r = 40, margin_v = 36
+    })
+
+    upsert_style({
+        name = "OP_Romaji",
+        fontname = "Segoe UI",
+        fontsize = math.max(20, P.size - 10),
+        color1 = takari.style_color(P.accent, 0),
+        color2 = takari.style_color(235, 242, 255, 0),
+        color3 = takari.style_color(38, 86, 168, 0),
+        color4 = takari.style_color(0, 0, 0, 160),
+        bold = true,
+        outline = 2.2,
+        shadow = 0.0,
+        align = 8,
+        margin_l = 30, margin_r = 30, margin_v = 28
+    })
+
+    for _, idx in ipairs(selected) do
+        if subtitles[idx] then
+            subtitles[idx].style = "Dialogue_Anime"
+        end
+    end
+
+    aegisub.set_undo_point("Lua: Apply Anime Style Pack")
+    aegisub.debug.out("Upserted Dialogue_Anime & OP_Romaji styles and styled %d selected line(s).", #selected)
+end
+)lua"
+        },
+        LuaScriptTemplate{
+            "karaskel_wave_fx",
+            "Karaskel Syllable Wave & Sparkles (Automation 4)",
+            "Karaoke FX",
+            "Full Aegisub karaskel + text_extents syllable wave FX with vector sparkle particles and live parameters.",
+            R"lua(script_name = "Karaskel Syllable Wave & Sparkles"
+script_description = "Precision karaskel per-syllable wave highlight + optional vector sparkles"
+script_author = "Takari"
+script_version = "2.0"
+
+include("karaskel.lua")
+
+local P = takari.params({
+    { id = "accent",    type = "color", label = "Highlight Color", default = "#FFC648" },
+    { id = "glow",      type = "color", label = "Glow Color",      default = "#409CFF" },
+    { id = "pop_scale", type = "float", label = "Pop Scale (%)",   min = 100, max = 180, step = 1, default = 122 },
+    { id = "wave_amp",  type = "float", label = "Wave Amplitude",  min = 0, max = 40, step = 1, default = 10 },
+    { id = "sparkles",  type = "int",   label = "Sparkles / Syl",  min = 0, max = 12, step = 1, default = 3 },
+})
+
+local function run_wave_fx(subs, sel)
+    takari.cleanup_fx(subs, "karaskel_wave")
+    local meta, styles = karaskel.collect_head(subs, false)
+    local hi = takari.color(P.accent)
+    local glow = takari.color(P.glow)
+    local sparkle_path = takari.vector_shape("sparkle", 7)
+    local generated = 0
+
+    for _, i in ipairs(sel) do
+        local line = subs[i]
+        if line and line.class == "dialogue" and not line.comment then
+            karaskel.preproc_line(subs, meta, styles, line)
+            if line.kara and line.kara.n >= 1 then
+                local archived = table.copy(line)
+                takari.archive_source(archived, "karaskel_wave")
+                subs[i] = archived
+
+                for k = 1, line.kara.n do
+                    local syl = line.kara[k]
+                    if syl.text_stripped:match("%S") then
+                        local sx = line.left + syl.center
+                        local sy = line.middle - math.sin(k * 0.8) * P.wave_amp
+                        local t1 = syl.start_time
+                        local t_mid = t1 + math.max(30, math.floor(syl.duration * 0.45))
+                        local t2 = math.max(t_mid + 20, syl.end_time)
+
+                        local out = table.copy(line)
+                        out.layer = line.layer + 2
+                        out.text = string.format(
+                            "{\\an5\\pos(%.1f,%.1f)\\fad(160,160)\\3c%s\\blur0.8" ..
+                            "\\t(%d,%d,0.5,\\1c%s\\fscx%.0f\\fscy%.0f\\blur3.2)" ..
+                            "\\t(%d,%d,1.2,\\fscx100\\fscy100\\blur0.8)}%s",
+                            sx, sy, glow, t1, t_mid, hi, P.pop_scale, P.pop_scale, t_mid, t2, syl.text_stripped
+                        )
+                        takari.emit_fx(out, "karaskel_wave")
+                        subs.append(out)
+                        generated = generated + 1
+
+                        for p = 1, P.sparkles do
+                            local ang = (p / math.max(1, P.sparkles)) * math.pi * 2 + k * 0.9
+                            local dx = math.cos(ang) * (24 + (p % 3) * 10)
+                            local dy = math.sin(ang) * (18 + (p % 2) * 12) - 10
+                            local part = table.copy(line)
+                            part.layer = line.layer + 3
+                            part.start_time = line.start_time + t1
+                            part.end_time = line.start_time + math.max(t2 + 220, t1 + 380)
+                            part.text = string.format(
+                                "{\\an5\\p1\\bord0\\shad0\\blur1.6\\1c%s\\fad(40,200)\\move(%.1f,%.1f,%.1f,%.1f)}%s",
+                                hi, sx, sy, sx + dx, sy + dy, sparkle_path
+                            )
+                            takari.emit_fx(part, "karaskel_wave")
+                            subs.append(part)
+                            generated = generated + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    aegisub.set_undo_point("Lua: Karaskel Syllable Wave FX")
+    aegisub.debug.out("Generated %d precision karaskel FX lines.", generated)
+end
+
+aegisub.register_macro(script_name, script_description, run_wave_fx)
+)lua"
+        },
+        LuaScriptTemplate{
+            "neon_bloom_dual_layer",
+            "Neon Bloom Dual-Layer Styler (Reactive)",
+            "Style / FX",
+            "Idempotent dual-layer glowing underlay + crisp foreground with reactive color, blur, and border sliders.",
+            R"lua(script_name = "Neon Bloom Dual-Layer Styler"
+script_description = "Creates soft blurred glow underlay behind selected subtitles"
+script_author = "Takari"
+script_version = "2.0"
+
+local P = takari.params({
+    { id = "glow",   type = "color", label = "Neon Glow",    default = "#48A8FF" },
+    { id = "fg",     type = "color", label = "Core Color",   default = "#FFFFFF" },
+    { id = "blur",   type = "float", label = "Glow Blur",    min = 0.5, max = 24, step = 0.5, default = 6.5 },
+    { id = "border", type = "float", label = "Glow Spread",  min = 1, max = 20, step = 0.5, default = 6.0 },
+})
+
+local function apply_neon(subs, sel)
+    takari.cleanup_fx(subs, "neon_bloom")
+    local glow_col = takari.color(P.glow)
+    local fg_col = takari.color(P.fg)
+    local count = 0
+
+    for _, idx in ipairs(sel) do
+        local line = subs[idx]
+        if line and line.class == "dialogue" and not line.comment then
+            local src = table.copy(line)
+            takari.archive_source(src, "neon_bloom")
+            subs[idx] = src
+
+            local underlay = table.copy(line)
+            underlay.layer = math.max(0, line.layer)
+            underlay.text = string.format(
+                "{\\1c%s\\3c%s\\bord%.1f\\shad0\\blur%.1f\\1a&H60&\\3a&H50&}%s",
+                glow_col, glow_col, P.border, P.blur, line.plain_text
+            )
+            takari.emit_fx(underlay, "neon_bloom")
+            subs.append(underlay)
+
+            local fg = table.copy(line)
+            fg.layer = line.layer + 1
+            fg.text = string.format("{\\1c%s\\3c%s\\bord2\\blur0.5}%s", fg_col, glow_col, line.plain_text)
+            takari.emit_fx(fg, "neon_bloom")
+            subs.append(fg)
+            count = count + 1
+        end
+    end
+
+    aegisub.set_undo_point("Lua: Neon Bloom Dual-Layer")
+    aegisub.debug.out("Applied Neon Bloom to %d line(s).", count)
+end
+
+aegisub.register_macro(script_name, script_description, apply_neon)
+)lua"
+        },
+        LuaScriptTemplate{
+            "smooth_pop_entrance",
+            "Aegisub Macro: Smooth Pop-In Entrance",
+            "Animation",
+            "Aegisub Automation 4 macro with reactive overshoot scale pop + fade timing.",
+            R"lua(script_name = "Smooth Pop-In Entrance"
+script_description = "Adds smooth eased scale pop + fade to selected lines"
+script_author = "Takari"
+script_version = "2.0"
+
+local P = takari.params({
+    { id = "start_scale", type = "float", label = "Start Scale (%)", min = 10, max = 200, step = 1, default = 82 },
+    { id = "peak_scale",  type = "float", label = "Peak Scale (%)",  min = 50, max = 200, step = 1, default = 108 },
+    { id = "fade_in",     type = "int",   label = "Fade In (ms)",    min = 0, max = 2000, step = 10, default = 120 },
+    { id = "fade_out",    type = "int",   label = "Fade Out (ms)",   min = 0, max = 2000, step = 10, default = 160 },
+})
+
+function pop_in_macro(subs, sel)
+    local count = 0
+    for _, i in ipairs(sel) do
+        local line = subs[i]
+        if line and line.class == "dialogue" and not line.comment then
+            local dur = math.max(200, line.end_time - line.start_time)
+            local t1 = math.min(140, math.floor(dur * 0.25))
+            local t2 = math.min(280, math.floor(dur * 0.45))
+            line.text = string.format(
+                "{\\fad(%d,%d)\\fscx%.0f\\fscy%.0f\\t(0,%d,0.5,\\fscx%.0f\\fscy%.0f)\\t(%d,%d,1.2,\\fscx100\\fscy100)}%s",
+                P.fade_in, P.fade_out, P.start_scale, P.start_scale,
+                t1, P.peak_scale, P.peak_scale, t1, t2, line.plain_text
+            )
+            subs[i] = line
+            count = count + 1
+        end
+    end
+    aegisub.set_undo_point("Lua Macro: Smooth Pop-In")
+    aegisub.debug.out("Animated %d line(s).", count)
+    return sel
+end
+
+aegisub.register_macro(script_name, script_description, pop_in_macro)
+)lua"
+        },
+        LuaScriptTemplate{
+            "aegisub_dialog_batch_shift",
+            "Aegisub Dialog Demo: Regex & Tag Batch Tool",
+            "Automation 4",
+            "Demonstrates aegisub.dialog.display + aegisub.re Unicode regex replacement on selected lines.",
+            R"lua(script_name = "Regex Batch Replace (Aegisub Dialog)"
+script_description = "Shows an Automation 4 config dialog and runs aegisub.re.sub on selected lines"
+script_author = "Takari"
+script_version = "1.0"
+
+local re = require("aegisub.re")
+
+local function regex_replace_macro(subs, sel)
+    local dlg = {
+        { class = "label", label = "Pattern (regex):", x = 0, y = 0, width = 1, height = 1 },
+        { class = "edit",  name = "pat", text = "\\s+", x = 1, y = 0, width = 3, height = 1 },
+        { class = "label", label = "Replacement:", x = 0, y = 1, width = 1, height = 1 },
+        { class = "edit",  name = "rep", text = " ", x = 1, y = 1, width = 3, height = 1 },
+        { class = "checkbox", name = "icase", label = "Case-insensitive", value = true, x = 1, y = 2, width = 2, height = 1 },
+    }
+    local ok, res = aegisub.dialog.display(dlg, { "Apply", "Cancel" })
+    if ok ~= "Apply" or not res.pat or res.pat == "" then
+        aegisub.cancel()
+        return
+    end
+
+    local expr = res.icase and re.compile(res.pat, re.ICASE) or re.compile(res.pat)
+    local changed = 0
+    for _, i in ipairs(sel) do
+        local line = subs[i]
+        if line and line.class == "dialogue" then
+            local updated, n = expr:sub(line.text, res.rep or "")
+            if n > 0 and updated ~= line.text then
+                line.text = updated
+                subs[i] = line
+                changed = changed + 1
+            end
+        end
+    end
+    aegisub.set_undo_point("Lua: Regex Replace")
+    aegisub.debug.out("Regex replaced text in %d line(s).", changed)
+    return sel
+end
+
+aegisub.register_macro(script_name, script_description, regex_replace_macro)
+)lua"
+        },
+        LuaScriptTemplate{
+            "aegisub_kara_templater",
+            "Aegisub Karaoke Templater (Official Auto4)",
+            "Automation 4",
+            "Official Aegisub Automation 4 Karaoke Templater executing comment 'code'/'template' lines.",
+            builtinKaraTemplaterSource()
+        }
+    };
+}
+
+LuaScriptMetadata inspectLuaScript(std::string_view scriptSource, const LuaRunOptions& options) {
+    LuaScriptMetadata meta;
+    lua_State* L = luaL_newstate();
+    if (!L) {
+        meta.errorMessage = "Failed to allocate LuaJIT VM state.";
+        return meta;
+    }
+
+    RunContext ctx;
+    ctx.host = options.host;
+    ctx.cancelFlag = options.cancelFlag;
+    ctx.startTime = std::chrono::steady_clock::now();
+    ctx.timeoutMs = std::min(options.timeoutMs > 0 ? options.timeoutMs : 3000, 3000);
+    ctx.previewMode = true;
+    ctx.scriptId = options.scriptId;
+    ctx.paramValues = options.paramValues;
+
+    setupLuaEnvironment(L, ctx, options, 1920, 1080);
+    lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
+
+    const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_inspect") : options.chunkName);
+    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0) {
+        const char* err = lua_tostring(L, -1);
+        meta.errorMessage = err ? err : "Lua syntax error";
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return meta;
+    }
+
+    if (lua_pcall(L, 0, 0, 0) != 0) {
+        const char* err = lua_tostring(L, -1);
+        meta.errorMessage = err ? err : "Lua initialization error";
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return meta;
+    }
+
+    meta.scriptName = getGlobalStr(L, "script_name");
+    meta.scriptDescription = getGlobalStr(L, "script_description");
+    meta.scriptAuthor = getGlobalStr(L, "script_author");
+    meta.scriptVersion = getGlobalStr(L, "script_version");
+
+    for (const auto& m : ctx.macros) {
+        meta.macros.push_back(LuaMacroInfo{
+            m.name,
+            m.description,
+            m.validateRef != LUA_NOREF,
+            m.activeRef != LUA_NOREF
+        });
+    }
+    for (const auto& f : ctx.filters) {
+        meta.filters.push_back(LuaFilterInfo{
+            f.name,
+            f.description,
+            f.priority,
+            f.configRef != LUA_NOREF
+        });
+    }
+    meta.params = ctx.declaredParams;
+    meta.ok = true;
+
+    releaseRefs(L, ctx);
     lua_close(L);
+    return meta;
+}
+
+LuaValidationResult validateLuaMacro(
+    const core::AssDocument& doc,
+    const std::vector<size_t>& selectedRows,
+    int activeRow,
+    std::string_view scriptSource,
+    std::string_view macroName,
+    const LuaRunOptions& options
+) {
+    LuaValidationResult out;
+    lua_State* L = luaL_newstate();
+    if (!L) {
+        out.enabled = false;
+        out.errorMessage = "Failed to allocate LuaJIT VM state.";
+        return out;
+    }
+
+    RunContext ctx;
+    ctx.host = options.host;
+    ctx.cancelFlag = options.cancelFlag;
+    ctx.startTime = std::chrono::steady_clock::now();
+    ctx.timeoutMs = 1500;
+    ctx.previewMode = true;
+    ctx.scriptId = options.scriptId;
+    ctx.paramValues = options.paramValues;
+
+    const auto [rx, ry] = resolvePlayRes(doc);
+    setupLuaEnvironment(L, ctx, options, rx, ry);
+    lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
+
+    const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_validate") : options.chunkName);
+    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0 ||
+        lua_pcall(L, 0, 0, 0) != 0) {
+        const char* err = lua_tostring(L, -1);
+        out.enabled = false;
+        out.errorMessage = err ? err : "Lua validation load error";
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return out;
+    }
+
+    const RegisteredMacro* target = nullptr;
+    for (const auto& m : ctx.macros) {
+        if (macroName.empty() || m.name == macroName) {
+            target = &m;
+            break;
+        }
+    }
+    if (!target || target->validateRef == LUA_NOREF) {
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return out;
+    }
+
+    core::AssDocument readOnlyCopy = doc;
+    AssSubsProxy proxy(readOnlyCopy, false);
+    const auto aegiSel = proxy.eventRowsToSubsIndices(selectedRows);
+    const int aegiActive = activeRow >= 0 ? proxy.eventRowToSubsIndex(static_cast<size_t>(activeRow)) : 0;
+
+    lua_rawgeti(L, LUA_REGISTRYINDEX, target->validateRef);
+    proxy.pushToLua(L);
+    lua_newtable(L);
+    for (size_t i = 0; i < aegiSel.size(); ++i) {
+        lua_pushinteger(L, static_cast<lua_Integer>(aegiSel[i]));
+        lua_rawseti(L, -2, static_cast<int>(i + 1));
+    }
+    if (aegiActive > 0) lua_pushinteger(L, static_cast<lua_Integer>(aegiActive));
+    else lua_pushnil(L);
+
+    if (lua_pcall(L, 3, 2, 0) != 0) {
+        const char* err = lua_tostring(L, -1);
+        out.enabled = false;
+        out.errorMessage = err ? err : "Lua validation runtime error";
+    } else {
+        out.enabled = (lua_toboolean(L, -2) != 0);
+        if (lua_isstring(L, -1)) {
+            out.dynamicDescription = lua_tostring(L, -1);
+        }
+        lua_pop(L, 2);
+    }
+
+    releaseRefs(L, ctx);
+    lua_close(L);
+    return out;
+}
+
+LuaExecutionResult runLuaScript(
+    core::AssDocument& doc,
+    const std::vector<size_t>& selectedRows,
+    int activeRow,
+    std::string_view scriptSource,
+    const LuaRunOptions& options
+) {
+    const auto t0 = std::chrono::steady_clock::now();
+    LuaExecutionResult result;
+    lua_State* L = luaL_newstate();
+    if (!L) {
+        result.errorMessage = "Failed to allocate LuaJIT VM state.";
+        return result;
+    }
+
+    RunContext ctx;
+    ctx.host = options.host;
+    ctx.cancelFlag = options.cancelFlag;
+    ctx.startTime = t0;
+    ctx.timeoutMs = options.timeoutMs > 0 ? options.timeoutMs : 15000;
+    ctx.previewMode = options.previewMode;
+    ctx.scriptId = options.scriptId;
+    ctx.paramValues = options.paramValues;
+
+    const auto [rx, ry] = resolvePlayRes(doc);
+    setupLuaEnvironment(L, ctx, options, rx, ry);
+
+    // Expose both full Aegisub `subs` proxy AND legacy Takari tables (`subtitles`, `styles`, `selected_lines`)
+    AssSubsProxy subsProxy(doc, true);
+    subsProxy.pushToLua(L);
+    lua_setglobal(L, "subs");
+    pushLegacyTables(L, doc, selectedRows, activeRow);
+
+    lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
+
+    auto finishElapsed = [&]() {
+        const auto dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0);
+        result.elapsedMs = dt.count();
+        result.outputLog = ctx.log.str();
+        result.declaredParams = ctx.declaredParams;
+    };
+
+    auto handleLuaError = [&](const char* fallback) {
+        const char* err = lua_tostring(L, -1);
+        const std::string errStr = err ? err : fallback;
+        if (ctx.cancelled || errStr.find(kCancelSentinel) != std::string::npos) {
+            result.ok = true;
+            result.cancelled = true;
+            result.changed = false;
+        } else {
+            result.ok = false;
+            result.errorMessage = errStr;
+            result.errorLine = parseLuaErrorLine(errStr);
+        }
+        finishElapsed();
+        releaseRefs(L, ctx);
+        lua_close(L);
+    };
+
+    const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_lua_script") : options.chunkName);
+
+    // 1. Load & execute top-level chunk
+    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0) {
+        handleLuaError("Lua syntax error");
+        return result;
+    }
+    if (lua_pcall(L, 0, 0, 0) != 0) {
+        handleLuaError("Lua runtime error");
+        return result;
+    }
+
+    // 2. Dispatch:
+    //    (a) If script registered Aegisub macro(s), invoke matching (or first) macro with (subs, aegi_sel, aegi_active).
+    //    (b) Else if script defined Takari `apply(subtitles, selected_lines, styles)`, invoke it.
+    //    (c) Else treat top-level execution as the script body.
+    bool usedSubsProxy = false;
+    std::string activeMacroName;
+
+    if (!ctx.macros.empty()) {
+        const RegisteredMacro* chosen = &ctx.macros.front();
+        if (!options.macroName.empty()) {
+            for (const auto& m : ctx.macros) {
+                if (m.name == options.macroName) {
+                    chosen = &m;
+                    break;
+                }
+            }
+        }
+        activeMacroName = chosen->name;
+        usedSubsProxy = true;
+
+        const auto aegiSel = subsProxy.eventRowsToSubsIndices(selectedRows);
+        const int aegiActive = activeRow >= 0 ? subsProxy.eventRowToSubsIndex(static_cast<size_t>(activeRow)) : 0;
+
+        lua_rawgeti(L, LUA_REGISTRYINDEX, chosen->procRef);
+        subsProxy.pushToLua(L);
+
+        lua_newtable(L);
+        for (size_t i = 0; i < aegiSel.size(); ++i) {
+            lua_pushinteger(L, static_cast<lua_Integer>(aegiSel[i]));
+            lua_rawseti(L, -2, static_cast<int>(i + 1));
+        }
+        if (aegiActive > 0) lua_pushinteger(L, static_cast<lua_Integer>(aegiActive));
+        else lua_pushnil(L);
+
+        if (lua_pcall(L, 3, 2, 0) != 0) {
+            handleLuaError("Lua macro runtime error");
+            return result;
+        }
+
+        // Capture optional Automation 4 return values: (new_sel_table, new_active_index)
+        if (lua_istable(L, -2)) {
+            const size_t nSel = lua_objlen(L, -2);
+            std::vector<int> returnedSubsIndices;
+            returnedSubsIndices.reserve(nSel);
+            for (size_t i = 1; i <= nSel; ++i) {
+                lua_rawgeti(L, -2, static_cast<int>(i));
+                if (lua_isnumber(L, -1)) {
+                    returnedSubsIndices.push_back(static_cast<int>(lua_tointeger(L, -1)));
+                }
+                lua_pop(L, 1);
+            }
+            result.newSelectedRows = subsProxy.subsIndicesToEventRows(returnedSubsIndices);
+        }
+        if (lua_isnumber(L, -1)) {
+            const int mapped = subsProxy.subsIndexToEventRow(static_cast<int>(lua_tointeger(L, -1)));
+            if (mapped >= 0) {
+                result.newActiveRow = mapped;
+            }
+        }
+        lua_pop(L, 2);
+    } else {
+        lua_getglobal(L, "apply");
+        if (lua_isfunction(L, -1)) {
+            lua_getglobal(L, "subtitles");
+            lua_getglobal(L, "selected_lines");
+            lua_getglobal(L, "styles");
+            if (lua_pcall(L, 3, 0, 0) != 0) {
+                handleLuaError("Lua apply() runtime error");
+                return result;
+            }
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+
+    // 3. Commit mutations back to AssDocument
+    if (usedSubsProxy || subsProxy.isModified()) {
+        const auto stats = subsProxy.commitToDocument();
+        result.changed = stats.changed;
+        result.stylesModified = stats.stylesModified;
+        result.linesModified = stats.linesModified;
+    } else {
+        const std::string beforeSerialized = doc.serialize();
+        syncLegacyTablesBack(L, doc, result);
+        result.changed = (doc.serialize() != beforeSerialized);
+    }
 
     result.ok = true;
-    result.changed = (doc.serialize() != beforeSerialized);
-    result.outputLog = ctx.log.str();
     if (!ctx.undoDescription.empty()) {
         result.undoDescription = ctx.undoDescription;
-    } else if (!ctx.macroName.empty()) {
-        result.undoDescription = "Lua: " + ctx.macroName;
+    } else if (!activeMacroName.empty()) {
+        result.undoDescription = "Lua: " + activeMacroName;
     } else {
-        result.undoDescription = "Run Lua Style / FX Script";
+        const std::string sn = getGlobalStr(L, "script_name");
+        result.undoDescription = sn.empty() ? "Run Lua Script" : ("Lua: " + sn);
     }
+
+    finishElapsed();
+    releaseRefs(L, ctx);
+    lua_close(L);
+    return result;
+}
+
+LuaExecutionResult runLuaScript(
+    core::AssDocument& doc,
+    const std::vector<size_t>& selectedRows,
+    int activeRow,
+    std::string_view scriptSource
+) {
+    return runLuaScript(doc, selectedRows, activeRow, scriptSource, LuaRunOptions{});
+}
+
+LuaExecutionResult runLuaFilter(
+    core::AssDocument& doc,
+    std::string_view scriptSource,
+    std::string_view filterName,
+    const LuaRunOptions& options
+) {
+    const auto t0 = std::chrono::steady_clock::now();
+    LuaExecutionResult result;
+    lua_State* L = luaL_newstate();
+    if (!L) {
+        result.errorMessage = "Failed to allocate LuaJIT VM state.";
+        return result;
+    }
+
+    RunContext ctx;
+    ctx.host = options.host;
+    ctx.cancelFlag = options.cancelFlag;
+    ctx.startTime = t0;
+    ctx.timeoutMs = options.timeoutMs > 0 ? options.timeoutMs : 30000;
+    ctx.previewMode = options.previewMode;
+    ctx.scriptId = options.scriptId;
+    ctx.paramValues = options.paramValues;
+
+    const auto [rx, ry] = resolvePlayRes(doc);
+    setupLuaEnvironment(L, ctx, options, rx, ry);
+
+    AssSubsProxy subsProxy(doc, true);
+    lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
+
+    auto finishElapsed = [&]() {
+        const auto dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0);
+        result.elapsedMs = dt.count();
+        result.outputLog = ctx.log.str();
+        result.declaredParams = ctx.declaredParams;
+    };
+
+    const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_lua_filter") : options.chunkName);
+    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0 ||
+        lua_pcall(L, 0, 0, 0) != 0) {
+        const char* err = lua_tostring(L, -1);
+        result.errorMessage = err ? err : "Lua filter load error";
+        result.errorLine = parseLuaErrorLine(result.errorMessage);
+        finishElapsed();
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return result;
+    }
+
+    const RegisteredFilter* target = nullptr;
+    for (const auto& f : ctx.filters) {
+        if (filterName.empty() || f.name == filterName) {
+            target = &f;
+            break;
+        }
+    }
+    if (!target) {
+        result.errorMessage = "No matching export filter registered in script.";
+        finishElapsed();
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return result;
+    }
+
+    lua_rawgeti(L, LUA_REGISTRYINDEX, target->procRef);
+    subsProxy.pushToLua(L);
+    lua_newtable(L); // empty config table (or populated via config dialog if needed)
+    if (lua_pcall(L, 2, 0, 0) != 0) {
+        const char* err = lua_tostring(L, -1);
+        const std::string errStr = err ? err : "Lua filter runtime error";
+        if (ctx.cancelled || errStr.find(kCancelSentinel) != std::string::npos) {
+            result.ok = true;
+            result.cancelled = true;
+        } else {
+            result.errorMessage = errStr;
+            result.errorLine = parseLuaErrorLine(errStr);
+        }
+        finishElapsed();
+        releaseRefs(L, ctx);
+        lua_close(L);
+        return result;
+    }
+
+    const auto stats = subsProxy.commitToDocument();
+    result.ok = true;
+    result.changed = stats.changed;
+    result.stylesModified = stats.stylesModified;
+    result.linesModified = stats.linesModified;
+    result.undoDescription = "Lua Filter: " + target->name;
+    finishElapsed();
+    releaseRefs(L, ctx);
+    lua_close(L);
     return result;
 }
 
