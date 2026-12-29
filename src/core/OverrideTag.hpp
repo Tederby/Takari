@@ -67,8 +67,15 @@ public:
 
     // Generic override tag operations (operates on first override block, creating one if needed)
     [[nodiscard]] std::optional<std::string> findTagValue(std::string_view tagName) const;
+    [[nodiscard]] std::vector<std::string> findAllTagValues(std::string_view tagName) const;
     void setTag(std::string_view tagName, std::string_view value);
+    void appendTag(std::string_view tagName, std::string_view value);
     bool removeTag(std::string_view tagName);
+
+    // Inline ASS comment metadata inside leading {...} block (ignored by libass, preserved losslessly)
+    [[nodiscard]] std::optional<std::string> findCommentMetadata(std::string_view prefix) const;
+    void setCommentMetadata(std::string_view prefix, std::string_view payload);
+    bool removeCommentMetadata(std::string_view prefix);
 
     // Typed helpers for Effect Controls / Inspector synchronization
     [[nodiscard]] std::optional<std::pair<double, double>> pos() const;

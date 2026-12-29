@@ -129,19 +129,20 @@ KaraokeFxResult generateKaraokeFx(
     KaraokeFxResult res;
     const auto [resX, resY] = resolvePlayRes(doc);
 
-    // First clear any previous generated takari-fx lines so regeneration is always idempotent & clean
-    for (size_t i = doc.eventCount(); i-- > 0;) {
-        if (doc.eventAt(i).effect == kTakariFxEffectTag) {
-            doc.removeEvent(i);
-        }
-    }
-
-    // Determine target karaoke source rows
-    std::vector<size_t> targets;
+    // 1. Identify target karaoke source rows BEFORE deleting any existing FX lines
+    //    so caller-provided row indices stay 100% valid and unrelated lines keep their FX.
+    std::vector<AssEvent> sourceSnapshots;
+    std::vector<size_t> resolvedTargets;
     if (!sourceRows.empty()) {
-        for (const size_t r : sourceRows) {
-            if (r < doc.eventCount() && eventHasKaraokeTags(doc.eventAt(r).text)) {
-                targets.push_back(r);
+        std::vector<size_t> dedup = sourceRows;
+        std::sort(dedup.begin(), dedup.end());
+        dedup.erase(std::unique(dedup.begin(), dedup.end()), dedup.end());
+        for (const size_t r : dedup) {
+            if (r < doc.eventCount()) {
+                const auto& ev = doc.eventAt(r);
+                if (ev.effect != kTakariFxEffectTag && eventHasKaraokeTags(ev.text)) {
+                    resolvedTargets.push_back(r);
+                }
             }
         }
     } else {
@@ -149,14 +150,59 @@ KaraokeFxResult generateKaraokeFx(
             const auto& ev = doc.eventAt(i);
             if (ev.effect == kTakariFxEffectTag) continue;
             if (eventHasKaraokeTags(ev.text)) {
-                targets.push_back(i);
+                resolvedTargets.push_back(i);
             }
         }
     }
 
-    if (targets.empty()) {
+    if (resolvedTargets.empty()) {
         return res;
     }
+
+    // Archive targeted source rows as Comment (Effect="karaoke") and capture snapshots
+    // (along with time spans so we only strip old FX belonging to these lines when scoped).
+    std::vector<std::pair<int64_t, int64_t>> targetSpans;
+    targetSpans.reserve(resolvedTargets.size());
+    for (const size_t srcIdx : resolvedTargets) {
+        const AssEvent src = doc.eventAt(srcIdx);
+        sourceSnapshots.push_back(src);
+        targetSpans.emplace_back(src.start.milliseconds(), src.end.milliseconds());
+        AssEvent archived = src;
+        archived.type = AssEventType::Comment;
+        archived.effect = std::string(kTakariKaraSourceEffectTag);
+        doc.setEvent(srcIdx, std::move(archived));
+        ++res.sourceLinesProcessed;
+    }
+
+    // Remove previous generated takari-fx lines (all if global apply, or only overlapping target spans if scoped)
+    for (size_t i = doc.eventCount(); i-- > 0;) {
+        const auto& ev = doc.eventAt(i);
+        if (ev.effect != kTakariFxEffectTag) {
+            continue;
+        }
+        if (sourceRows.empty()) {
+            doc.removeEvent(i);
+            continue;
+        }
+        const int64_t s = ev.start.milliseconds();
+        const int64_t e = ev.end.milliseconds();
+        bool matchesTarget = false;
+        for (const auto& [ts, te] : targetSpans) {
+            if (e >= ts - 500 && s <= te + 500) {
+                matchesTarget = true;
+                break;
+            }
+        }
+        if (matchesTarget) {
+            doc.removeEvent(i);
+        }
+    }
+
+    // Sort snapshots chronologically to clamp lead-in/lead-out cleanly against adjacent karaoke lines
+    // so consecutive lines at the same position slot NEVER overlap visually on screen!
+    std::sort(sourceSnapshots.begin(), sourceSnapshots.end(), [](const AssEvent& a, const AssEvent& b) {
+        return a.start < b.start;
+    });
 
     const std::string cHighlight = config.highlightColor.toAssOverrideColor();
     const std::string cBase = config.baseColor.toAssOverrideColor();
@@ -167,25 +213,33 @@ KaraokeFxResult generateKaraokeFx(
 
     std::vector<AssEvent> generated;
 
-    for (const size_t srcIdx : targets) {
-        const AssEvent src = doc.eventAt(srcIdx);
+    // Helper: preserve user's custom typography overrides from source line (\fn, \fs, \b, \i, \u, \s, \fsp)
+    auto buildPreservedTypoTags = [](const AssRichText& rt) -> std::string {
+        std::string extra;
+        if (const auto fn = rt.fontName()) extra += "\\fn" + *fn;
+        if (const auto fs = rt.fontSize()) extra += "\\fs" + fmtNum(*fs);
+        if (const auto b = rt.bold()) extra += (*b ? "\\b1" : "\\b0");
+        if (const auto it = rt.italic()) extra += (*it ? "\\i1" : "\\i0");
+        if (const auto u = rt.underline()) extra += (*u ? "\\u1" : "\\u0");
+        if (const auto s = rt.strikeout()) extra += (*s ? "\\s1" : "\\s0");
+        if (const auto sp = rt.spacing()) extra += "\\fsp" + fmtNum(*sp);
+        if (const auto rz = rt.rotationZ()) extra += "\\frz" + fmtNum(*rz);
+        return extra;
+    };
+
+    for (size_t snapIdx = 0; snapIdx < sourceSnapshots.size(); ++snapIdx) {
+        const AssEvent& src = sourceSnapshots[snapIdx];
         const auto syls = parseKaraokeSyllables(src.text);
         if (syls.empty()) {
             continue;
         }
-
-        // Preserve original timed line cleanly as Comment (Effect="karaoke")
-        AssEvent archived = src;
-        archived.type = AssEventType::Comment;
-        archived.effect = std::string(kTakariKaraSourceEffectTag);
-        doc.setEvent(srcIdx, std::move(archived));
-        ++res.sourceLinesProcessed;
 
         const auto* st = doc.findStyle(src.style);
         const auto rt = src.richText();
         const double fontSize = rt.fontSize().value_or(st ? st->fontSize : 48.0);
         const double baseBord = rt.border().value_or(st ? st->outline : 2.0);
         const int baseLayer = std::max(0, src.layer);
+        const std::string preservedTypo = buildPreservedTypoTags(rt);
 
         // Build clean single-line \kf body for line-level presets
         std::string kfBody;
@@ -198,7 +252,7 @@ KaraokeFxResult generateKaraokeFx(
             fg.type = AssEventType::Dialogue;
             fg.layer = baseLayer + 1;
             fg.effect = std::string(kTakariFxEffectTag);
-            fg.text = "{\\an" + std::to_string(align) +
+            fg.text = "{\\an" + std::to_string(align) + preservedTypo +
                       "\\fad(" + std::to_string(config.fadeInMs) + "," + std::to_string(config.fadeOutMs) + ")" +
                       "\\1c" + cHighlight + "\\2c" + cBase + "\\3c" + cGlow +
                       "\\blur0.8}" + kfBody;
@@ -217,7 +271,7 @@ KaraokeFxResult generateKaraokeFx(
             glow.type = AssEventType::Dialogue;
             glow.layer = baseLayer + 1;
             glow.effect = std::string(kTakariFxEffectTag);
-            glow.text = "{\\an" + std::to_string(align) +
+            glow.text = "{\\an" + std::to_string(align) + preservedTypo +
                         "\\fad(" + std::to_string(config.fadeInMs) + "," + std::to_string(config.fadeOutMs) + ")" +
                         "\\1c" + cGlow + "\\2c" + cBase + "\\3c" + cGlow +
                         "\\bord" + fmtNum(glowBord) + "\\shad0\\blur" + fmtNum(blurAmt) +
@@ -229,7 +283,7 @@ KaraokeFxResult generateKaraokeFx(
             fg.type = AssEventType::Dialogue;
             fg.layer = baseLayer + 2;
             fg.effect = std::string(kTakariFxEffectTag);
-            fg.text = "{\\an" + std::to_string(align) +
+            fg.text = "{\\an" + std::to_string(align) + preservedTypo +
                       "\\fad(" + std::to_string(config.fadeInMs) + "," + std::to_string(config.fadeOutMs) + ")" +
                       "\\1c" + cHighlight + "\\2c" + cBase + "\\3c" + cGlow +
                       "\\bord" + fmtNum(baseBord) + "\\blur0.6}" + kfBody;
@@ -252,27 +306,43 @@ KaraokeFxResult generateKaraokeFx(
         const int64_t lineStartMs = src.start.milliseconds();
         const int64_t lineEndMs = src.end.milliseconds();
 
+        // Clamp lead-in and lead-out against neighbor karaoke lines so consecutive lyrics NEVER overlap!
+        int64_t safeLeadIn = config.leadInMs;
+        int64_t safeLeadOut = config.leadOutMs;
+        if (snapIdx > 0) {
+            const int64_t prevEnd = sourceSnapshots[snapIdx - 1].end.milliseconds();
+            const int64_t gapBefore = std::max<int64_t>(0, lineStartMs - prevEnd);
+            safeLeadIn = std::min(safeLeadIn, gapBefore / 2);
+        }
+        if (snapIdx + 1 < sourceSnapshots.size()) {
+            const int64_t nextStart = sourceSnapshots[snapIdx + 1].start.milliseconds();
+            const int64_t gapAfter = std::max<int64_t>(0, nextStart - lineEndMs);
+            safeLeadOut = std::min(safeLeadOut, gapAfter / 2);
+        }
+
         for (size_t k = 0; k < syls.size(); ++k) {
             const double sylW = widths[k];
             const double sylCenterX = curX + sylW * 0.5;
             curX += sylW;
 
-            const int64_t sylDurMs = std::max<int64_t>(80, static_cast<int64_t>(std::max(1, syls[k].durationCs)) * 10);
+            // Exact centisecond-to-ms duration without accumulating artificial >= 80ms drift
+            const int64_t exactSylDurMs = static_cast<int64_t>(std::max(1, syls[k].durationCs)) * 10;
+            const int64_t animSylDurMs = std::max<int64_t>(40, exactSylDurMs);
             const int64_t sylAbsStart = lineStartMs + sylOffsetMs;
-            const int64_t sylAbsEnd = sylAbsStart + sylDurMs;
-            sylOffsetMs += sylDurMs;
+            const int64_t sylAbsEnd = sylAbsStart + exactSylDurMs;
+            sylOffsetMs += exactSylDurMs;
 
             // Skip whitespace-only syllables from generating empty lines
             if (syls[k].text.find_first_not_of(" \t") == std::string::npos) {
                 continue;
             }
 
-            const int64_t stagger = static_cast<int64_t>(k) * 28;
-            const int64_t evStart = std::max<int64_t>(0, lineStartMs - config.leadInMs + stagger);
-            const int64_t evEnd = std::max(sylAbsEnd + config.leadOutMs, lineEndMs + config.leadOutMs);
+            const int64_t stagger = std::min<int64_t>(safeLeadIn, static_cast<int64_t>(k) * 24);
+            const int64_t evStart = std::max<int64_t>(0, lineStartMs - safeLeadIn + stagger);
+            const int64_t evEnd = std::max(sylAbsEnd, lineEndMs + safeLeadOut);
             const int64_t relActiveStart = std::max<int64_t>(0, sylAbsStart - evStart);
-            const int64_t relActivePeak = relActiveStart + std::min<int64_t>(90, sylDurMs / 2);
-            const int64_t relActiveEnd = relActiveStart + sylDurMs;
+            const int64_t relActivePeak = relActiveStart + std::min<int64_t>(90, animSylDurMs / 2);
+            const int64_t relActiveEnd = relActiveStart + animSylDurMs;
 
             AssEvent sylEv = src;
             sylEv.type = AssEventType::Dialogue;
@@ -283,7 +353,7 @@ KaraokeFxResult generateKaraokeFx(
 
             if (config.preset == KaraokeFxPreset::FansubPopBounce) {
                 const std::string popStr = fmtNum(config.popScalePct);
-                sylEv.text = "{\\an5\\pos(" + fmtNum(sylCenterX) + "," + fmtNum(baseY) + ")" +
+                sylEv.text = "{\\an5" + preservedTypo + "\\pos(" + fmtNum(sylCenterX) + "," + fmtNum(baseY) + ")" +
                              "\\fad(" + std::to_string(config.fadeInMs) + "," + std::to_string(config.fadeOutMs) + ")" +
                              "\\1c" + cBase + "\\3c" + cGlow + "\\bord" + fmtNum(baseBord) + "\\blur0.6" +
                              "\\t(" + std::to_string(relActiveStart) + "," + std::to_string(relActivePeak) +
@@ -295,7 +365,7 @@ KaraokeFxResult generateKaraokeFx(
             } else if (config.preset == KaraokeFxPreset::FloatDriftOpEd) {
                 const double startY = baseY + 18.0;
                 const int64_t enterEnd = std::min<int64_t>(260, std::max<int64_t>(120, relActiveStart));
-                sylEv.text = "{\\an5\\move(" + fmtNum(sylCenterX) + "," + fmtNum(startY) + "," +
+                sylEv.text = "{\\an5" + preservedTypo + "\\move(" + fmtNum(sylCenterX) + "," + fmtNum(startY) + "," +
                              fmtNum(sylCenterX) + "," + fmtNum(baseY) + ",0," + std::to_string(enterEnd) + ")" +
                              "\\fad(" + std::to_string(config.fadeInMs) + "," + std::to_string(config.fadeOutMs) + ")" +
                              "\\1c" + cBase + "\\3c" + cGlow + "\\blur3.5" +
@@ -308,7 +378,7 @@ KaraokeFxResult generateKaraokeFx(
             } else { // SlideCascade
                 const double startX = sylCenterX - 36.0;
                 const int64_t enterEnd = std::min<int64_t>(240, std::max<int64_t>(100, relActiveStart));
-                sylEv.text = "{\\an5\\move(" + fmtNum(startX) + "," + fmtNum(baseY) + "," +
+                sylEv.text = "{\\an5" + preservedTypo + "\\move(" + fmtNum(startX) + "," + fmtNum(baseY) + "," +
                              fmtNum(sylCenterX) + "," + fmtNum(baseY) + ",0," + std::to_string(enterEnd) + ")" +
                              "\\fad(" + std::to_string(config.fadeInMs) + "," + std::to_string(config.fadeOutMs) + ")" +
                              "\\1c" + cBase + "\\3c" + cGlow + "\\blur4" +
@@ -347,9 +417,10 @@ bool applySignAnimationPreset(
     const double px = existingPos ? existingPos->first : (static_cast<double>(playResX) * 0.5);
     const double py = existingPos ? existingPos->second : (static_cast<double>(playResY) * 0.85);
 
-    // Strip stale \move or \t transforms before applying fresh preset cleanly
+    // Strip stale \move, \t transforms, and keyframe metadata before applying fresh preset cleanly
     rt.removeTag("move");
-    while (rt.removeTag("t")) {}
+    rt.removeTag("t");
+    rt.removeCommentMetadata("takari:kf:");
 
     switch (preset) {
         case SignAnimationPreset::SmoothFade:
@@ -362,15 +433,9 @@ bool applySignAnimationPreset(
             rt.setFade(120, 180);
             rt.setScaleX(72.0);
             rt.setScaleY(72.0);
-            rt.setTag("t", "(0," + std::to_string(t1) + ",0.5,\\fscx108\\fscy108)");
-            // Append second transform segment directly to leading block
-            std::string serialized = rt.serialize();
-            const size_t closeBrace = serialized.find('}');
-            if (closeBrace != std::string::npos) {
-                serialized.insert(closeBrace, "\\t(" + std::to_string(t1) + "," + std::to_string(t2) + ",1.2,\\fscx100\\fscy100)");
-            }
-            event.text = std::move(serialized);
-            return true;
+            rt.appendTag("t", "(0," + std::to_string(t1) + ",0.5,\\fscx108\\fscy108)");
+            rt.appendTag("t", "(" + std::to_string(t1) + "," + std::to_string(t2) + ",1.2,\\fscx100\\fscy100)");
+            break;
         }
         case SignAnimationPreset::SlideUpFade: {
             const int64_t enterMs = std::min<int64_t>(260, durMs / 2);
@@ -384,27 +449,22 @@ bool applySignAnimationPreset(
             const int64_t enterMs = std::min<int64_t>(300, durMs / 2);
             rt.setFade(200, 200);
             rt.setBlur(7.5);
-            rt.setTag("t", "(0," + std::to_string(enterMs) + ",0.6,\\blur0.6)");
+            rt.appendTag("t", "(0," + std::to_string(enterMs) + ",0.6,\\blur0.6)");
             break;
         }
         case SignAnimationPreset::GlowPulse: {
             const int64_t half = std::max<int64_t>(150, durMs / 2);
             rt.setFade(160, 180);
             rt.setBlur(1.2);
-            rt.setTag("t", "(0," + std::to_string(half) + ",\\blur4.0\\bord3.5)");
-            std::string serialized = rt.serialize();
-            const size_t closeBrace = serialized.find('}');
-            if (closeBrace != std::string::npos) {
-                serialized.insert(closeBrace, "\\t(" + std::to_string(half) + "," + std::to_string(durMs) + ",\\blur1.2\\bord2)");
-            }
-            event.text = std::move(serialized);
-            return true;
+            rt.appendTag("t", "(0," + std::to_string(half) + ",\\blur4.0\\bord3.5)");
+            rt.appendTag("t", "(" + std::to_string(half) + "," + std::to_string(durMs) + ",\\blur1.2\\bord2)");
+            break;
         }
         case SignAnimationPreset::ZoomBreath: {
             rt.setFade(240, 240);
             rt.setScaleX(95.0);
             rt.setScaleY(95.0);
-            rt.setTag("t", "(0," + std::to_string(durMs) + ",\\fscx105\\fscy105)");
+            rt.appendTag("t", "(0," + std::to_string(durMs) + ",\\fscx105\\fscy105)");
             break;
         }
         case SignAnimationPreset::None:

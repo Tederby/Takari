@@ -192,7 +192,9 @@ TimelineOpResult splitAllEventsAtTime(
         return res;
     }
 
-    // Iterate backward so insertions do not shift yet-to-visit indices
+    // Iterate backward so insertions do not shift yet-to-visit indices;
+    // maintain shifted post-split row indices accurately.
+    std::vector<size_t> splitIndices;
     for (size_t i = doc.eventCount(); i-- > 0;) {
         const AssEvent orig = doc.eventAt(i);
         if (splitTime.milliseconds() <= orig.start.milliseconds() + kMinClipDurationMs ||
@@ -203,13 +205,17 @@ TimelineOpResult splitAllEventsAtTime(
         if (single.changed) {
             res.changed = true;
             res.activeRow = single.activeRow;
-            res.affectedRows.push_back(i);
-            res.affectedRows.push_back(i + 1);
+            for (size_t& prev : splitIndices) {
+                ++prev;
+            }
+            splitIndices.push_back(i);
+            splitIndices.push_back(i + 1);
         }
     }
 
     if (res.changed) {
-        std::sort(res.affectedRows.begin(), res.affectedRows.end());
+        std::sort(splitIndices.begin(), splitIndices.end());
+        res.affectedRows = std::move(splitIndices);
     }
     return res;
 }
@@ -306,6 +312,181 @@ TimelineOpResult rollingEditBoundary(
     return res;
 }
 
+TimelineOpResult rippleEditEdge(
+    AssDocument& doc,
+    size_t row,
+    bool editStart,
+    AssTime newEdgeTime,
+    const std::set<int>& lockedLayers,
+    bool rippleAllUnlockedLayers
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount()) {
+        return res;
+    }
+
+    const AssEvent orig = doc.eventAt(row);
+    if (lockedLayers.contains(orig.layer)) {
+        return res;
+    }
+
+    const int64_t origStart = orig.start.milliseconds();
+    const int64_t origEnd = orig.end.milliseconds();
+    int64_t deltaMs = 0;
+
+    AssEvent updated = orig;
+    if (editStart) {
+        const int64_t clampedStart = std::clamp<int64_t>(
+            newEdgeTime.milliseconds(),
+            0,
+            std::max<int64_t>(0, origEnd - kMinClipDurationMs)
+        );
+        deltaMs = origStart - clampedStart; // shortening start -> negative ripple (shifts clip & downstream earlier)
+        if (deltaMs == 0) {
+            return res;
+        }
+        // Premiere Ripple Trim In: trims duration while keeping anchor at origStart (shifting end & downstream by -delta)
+        const int64_t newDur = std::max<int64_t>(kMinClipDurationMs, origEnd - clampedStart);
+        updated.start = AssTime(origStart);
+        updated.end = AssTime(origStart + newDur);
+        deltaMs = updated.end.milliseconds() - origEnd;
+    } else {
+        const int64_t clampedEnd = std::max<int64_t>(origStart + kMinClipDurationMs, newEdgeTime.milliseconds());
+        deltaMs = clampedEnd - origEnd;
+        if (deltaMs == 0) {
+            return res;
+        }
+        updated.end = AssTime(clampedEnd);
+    }
+
+    if (deltaMs == 0) {
+        return res;
+    }
+
+    // Clamp negative ripple delta so no downstream clip gets pushed below 0ms
+    if (deltaMs < 0) {
+        for (size_t i = 0; i < doc.eventCount(); ++i) {
+            if (i == row) continue;
+            const auto& ev = doc.eventAt(i);
+            if (lockedLayers.contains(ev.layer)) continue;
+            if (!rippleAllUnlockedLayers && ev.layer != orig.layer) continue;
+            if (ev.start.milliseconds() >= origEnd) {
+                deltaMs = std::max(deltaMs, -ev.start.milliseconds());
+            }
+        }
+    }
+
+    doc.setEvent(row, updated);
+    res.affectedRows.push_back(row);
+
+    for (size_t i = 0; i < doc.eventCount(); ++i) {
+        if (i == row) continue;
+        const auto& ev = doc.eventAt(i);
+        if (lockedLayers.contains(ev.layer)) continue;
+        if (!rippleAllUnlockedLayers && ev.layer != orig.layer) continue;
+        if (ev.start.milliseconds() >= origEnd) {
+            const int64_t dur = std::max<int64_t>(0, ev.durationMs());
+            const int64_t nextStart = std::max<int64_t>(0, ev.start.milliseconds() + deltaMs);
+            AssEvent shifted = ev;
+            shifted.start = AssTime(nextStart);
+            shifted.end = AssTime(nextStart + dur);
+            doc.setEvent(i, std::move(shifted));
+            res.affectedRows.push_back(i);
+        }
+    }
+
+    res.changed = true;
+    res.activeRow = row;
+    return res;
+}
+
+TimelineOpResult slideEvent(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs,
+    const std::set<int>& lockedLayers
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount() || deltaMs == 0) {
+        return res;
+    }
+
+    const AssEvent orig = doc.eventAt(row);
+    if (lockedLayers.contains(orig.layer)) {
+        return res;
+    }
+
+    // Locate immediately adjacent predecessor (end == orig.start within 40ms) and successor (start == orig.end within 40ms)
+    size_t prevRow = std::string::npos;
+    int64_t prevDist = 41;
+    size_t nextRow = std::string::npos;
+    int64_t nextDist = 41;
+    for (size_t i = 0; i < doc.eventCount(); ++i) {
+        if (i == row) continue;
+        const auto& ev = doc.eventAt(i);
+        if (ev.layer != orig.layer) continue;
+        const int64_t dPrev = std::abs(ev.end.milliseconds() - orig.start.milliseconds());
+        if (dPrev < prevDist && ev.start.milliseconds() < orig.start.milliseconds()) {
+            prevDist = dPrev;
+            prevRow = i;
+        }
+        const int64_t dNext = std::abs(ev.start.milliseconds() - orig.end.milliseconds());
+        if (dNext < nextDist && ev.end.milliseconds() > orig.end.milliseconds()) {
+            nextDist = dNext;
+            nextRow = i;
+        }
+    }
+
+    int64_t minDelta = -orig.start.milliseconds();
+    int64_t maxDelta = deltaMs > 0 ? deltaMs : 0;
+    if (prevRow != std::string::npos) {
+        const auto& pev = doc.eventAt(prevRow);
+        minDelta = std::max(minDelta, (pev.start.milliseconds() + kMinClipDurationMs) - orig.start.milliseconds());
+    }
+    if (nextRow != std::string::npos) {
+        const auto& nev = doc.eventAt(nextRow);
+        maxDelta = (nev.end.milliseconds() - kMinClipDurationMs) - orig.end.milliseconds();
+    } else if (deltaMs > 0) {
+        maxDelta = deltaMs;
+    }
+
+    const int64_t clampedDelta = (nextRow != std::string::npos)
+                                     ? std::clamp(deltaMs, minDelta, std::max(minDelta, maxDelta))
+                                     : std::max(minDelta, deltaMs);
+    if (clampedDelta == 0) {
+        return res;
+    }
+
+    const int64_t dur = std::max<int64_t>(kMinClipDurationMs, orig.durationMs());
+    const int64_t newStart = std::max<int64_t>(0, orig.start.milliseconds() + clampedDelta);
+    const int64_t newEnd = newStart + dur;
+
+    AssEvent moved = orig;
+    moved.start = AssTime(newStart);
+    moved.end = AssTime(newEnd);
+    doc.setEvent(row, std::move(moved));
+    res.affectedRows.push_back(row);
+
+    if (prevRow != std::string::npos) {
+        AssEvent pev = doc.eventAt(prevRow);
+        pev.end = AssTime(newStart);
+        doc.setEvent(prevRow, std::move(pev));
+        res.affectedRows.push_back(prevRow);
+    }
+    if (nextRow != std::string::npos) {
+        AssEvent nev = doc.eventAt(nextRow);
+        nev.start = AssTime(newEnd);
+        doc.setEvent(nextRow, std::move(nev));
+        res.affectedRows.push_back(nextRow);
+    }
+
+    res.changed = true;
+    res.activeRow = row;
+    return res;
+}
+
 TimelineOpResult rippleDeleteEvents(
     AssDocument& doc,
     const std::vector<size_t>& rows
@@ -325,21 +506,30 @@ TimelineOpResult rippleDeleteEvents(
         return res;
     }
 
-    // Per-layer total removed duration & earliest removed start timestamp
-    struct LayerRipple {
-        int64_t earliestStartMs{0};
-        int64_t totalRemovedMs{0};
-        bool init{false};
-    };
-    std::map<int, LayerRipple> layerRipples;
+    // Collect and merge deleted time intervals per layer so overlapping deletions are never double-counted
+    // and intermediate clips between non-contiguous deletions only shift by the deleted span preceding them.
+    std::map<int, std::vector<std::pair<int64_t, int64_t>>> layerIntervals;
     for (const size_t r : toRemove) {
         const auto& ev = doc.eventAt(r);
-        auto& lr = layerRipples[ev.layer];
-        if (!lr.init || ev.start.milliseconds() < lr.earliestStartMs) {
-            lr.earliestStartMs = ev.start.milliseconds();
-            lr.init = true;
+        const int64_t s = ev.start.milliseconds();
+        const int64_t e = std::max(s, ev.end.milliseconds());
+        if (e > s) {
+            layerIntervals[ev.layer].emplace_back(s, e);
         }
-        lr.totalRemovedMs += std::max<int64_t>(0, ev.durationMs());
+    }
+
+    for (auto& [layer, intervals] : layerIntervals) {
+        (void)layer;
+        std::sort(intervals.begin(), intervals.end());
+        std::vector<std::pair<int64_t, int64_t>> merged;
+        for (const auto& iv : intervals) {
+            if (merged.empty() || iv.first > merged.back().second) {
+                merged.push_back(iv);
+            } else {
+                merged.back().second = std::max(merged.back().second, iv.second);
+            }
+        }
+        intervals = std::move(merged);
     }
 
     // Remove rows from back to front so indices stay valid
@@ -347,16 +537,25 @@ TimelineOpResult rippleDeleteEvents(
         doc.removeEvent(*it);
     }
 
-    // Shift downstream clips on affected layers earlier by the removed duration
+    // Shift each surviving clip on affected layers earlier by the merged deleted span strictly preceding its start
     for (size_t i = 0; i < doc.eventCount(); ++i) {
         const auto& ev = doc.eventAt(i);
-        const auto lrIt = layerRipples.find(ev.layer);
-        if (lrIt == layerRipples.end() || lrIt->second.totalRemovedMs <= 0) {
+        const auto it = layerIntervals.find(ev.layer);
+        if (it == layerIntervals.end() || it->second.empty()) {
             continue;
         }
-        if (ev.start.milliseconds() >= lrIt->second.earliestStartMs) {
+        const int64_t evStart = ev.start.milliseconds();
+        int64_t shiftMs = 0;
+        for (const auto& [ds, de] : it->second) {
+            if (de <= evStart) {
+                shiftMs += (de - ds);
+            } else if (ds < evStart) {
+                shiftMs += (evStart - ds);
+            }
+        }
+        if (shiftMs > 0) {
             const int64_t dur = std::max<int64_t>(0, ev.durationMs());
-            const int64_t newStart = std::max<int64_t>(0, ev.start.milliseconds() - lrIt->second.totalRemovedMs);
+            const int64_t newStart = std::max<int64_t>(0, evStart - shiftMs);
             AssEvent shifted = ev;
             shifted.start = AssTime(newStart);
             shifted.end = AssTime(newStart + dur);

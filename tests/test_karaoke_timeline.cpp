@@ -400,3 +400,51 @@ TEST(TimelineOpsTest, JoinEventsAndSortEventsByStart) {
     EXPECT_EQ(doc.eventAt(0).text, "First line\\NSecond line");
     EXPECT_EQ(doc.eventAt(1).text, "Third line");
 }
+
+TEST(TimelineOpsTest, RippleEditEdgeSlideEventAndNonContiguousRippleDelete) {
+    auto doc = AssDocument::createDefault();
+    auto e0 = doc.eventAt(0);
+    e0.layer = 0;
+    e0.start = AssTime(0);
+    e0.end = AssTime(2000);
+    e0.text = "A";
+    doc.setEvent(0, e0);
+
+    AssEvent e1 = e0;
+    e1.start = AssTime(2000);
+    e1.end = AssTime(4000);
+    e1.text = "B";
+    doc.insertEvent(1, e1);
+
+    AssEvent e2 = e0;
+    e2.start = AssTime(4000);
+    e2.end = AssTime(6000);
+    e2.text = "C";
+    doc.insertEvent(2, e2);
+
+    // Ripple Edit (B): extend A end from 2000 -> 2500 shifts B and C by +500ms
+    const auto ripEdge = rippleEditEdge(doc, 0, false, AssTime(2500));
+    ASSERT_TRUE(ripEdge.changed);
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2500));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(2500));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(4500));
+    EXPECT_EQ(doc.eventAt(2).start, AssTime(4500));
+    EXPECT_EQ(doc.eventAt(2).end, AssTime(6500));
+
+    // Slide Tool (U): slide B by +300ms -> A extends end to 2800, C shrinks start to 4800
+    const auto slid = slideEvent(doc, 1, 300);
+    ASSERT_TRUE(slid.changed);
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2800));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(2800));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(4800));
+    EXPECT_EQ(doc.eventAt(2).start, AssTime(4800));
+    EXPECT_EQ(doc.eventAt(2).end, AssTime(6500));
+
+    // Non-contiguous Ripple Delete: delete A [0..2800] and C [4800..6500] -> B [2800..4800] shifts ONLY by 2800ms!
+    const auto ripDel = rippleDeleteEvents(doc, {0, 2});
+    ASSERT_TRUE(ripDel.changed);
+    ASSERT_EQ(doc.eventCount(), 1u);
+    EXPECT_EQ(doc.eventAt(0).text, "B");
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2000));
+}

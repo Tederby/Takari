@@ -4,6 +4,7 @@
 #include "core/AssTime.hpp"
 
 #include <cstddef>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -83,6 +84,29 @@ struct TimelineOpResult {
     size_t leftRow,
     size_t rightRow,
     AssTime newBoundary
+);
+
+// Premiere Pro Ripple Edit (B):
+// Trims either the start or end edge of `row` to `newEdgeTime` and shifts all downstream
+// clips on the same layer (or all unlocked layers if `rippleAllUnlockedLayers` is true)
+// by the exact edge delta so no gaps or overlaps are introduced.
+[[nodiscard]] TimelineOpResult rippleEditEdge(
+    AssDocument& doc,
+    size_t row,
+    bool editStart,
+    AssTime newEdgeTime,
+    const std::set<int>& lockedLayers = {},
+    bool rippleAllUnlockedLayers = false
+);
+
+// Premiere Pro Slide Tool (U):
+// Slides `row` by `deltaMs` while trimming the immediately preceding clip's end and
+// immediately following clip's start on the same layer to compensate (clamped to >= 10ms).
+[[nodiscard]] TimelineOpResult slideEvent(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs,
+    const std::set<int>& lockedLayers = {}
 );
 
 // Premiere Pro Shift+Delete (Explicit Opt-In Ripple Delete):

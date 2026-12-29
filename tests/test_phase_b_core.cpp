@@ -1,5 +1,6 @@
 #include "core/AssDocument.hpp"
 #include "core/KaraokeFxEngine.hpp"
+#include "core/KeyframeEngine.hpp"
 #include "core/QcAnalyzer.hpp"
 #include "core/ResampleEngine.hpp"
 #include "core/SubtitleFormats.hpp"
@@ -235,4 +236,75 @@ TEST(OverrideTagVisualTest, MoveOriginRectClipAndDefaultAnchor) {
     const auto anchorTopCenter = defaultAnchorPosition(8, 1920, 1080, 20, 20, 30);
     EXPECT_DOUBLE_EQ(anchorTopCenter.first, 960.0);
     EXPECT_DOUBLE_EQ(anchorTopCenter.second, 30.0);
+}
+
+TEST(OverrideTagDedupeTest, DuplicateTagsAliasPrecedenceAndUnknownPrefixGuard) {
+    // Unknown alphabetic tag \unknown42 must NOT be clobbered by setUnderline (\u)
+    auto rtUnknown = AssRichText::parse("{\\unknown42\\bord2\\bord5}Hello");
+    EXPECT_DOUBLE_EQ(rtUnknown.border().value_or(0.0), 5.0);
+    rtUnknown.setBorder(3.0);
+    EXPECT_DOUBLE_EQ(rtUnknown.border().value_or(0.0), 3.0);
+    rtUnknown.setUnderline(true);
+    const std::string ser = rtUnknown.serialize();
+    EXPECT_NE(ser.find("\\unknown42"), std::string::npos);
+    EXPECT_NE(ser.find("\\bord3"), std::string::npos);
+    EXPECT_EQ(ser.find("\\bord2"), std::string::npos);
+    EXPECT_EQ(ser.find("\\bord5"), std::string::npos);
+
+    // Alias precedence: last tag wins (\1c followed by \c), and setPrimaryColor removes stale \c
+    auto rtColor = AssRichText::parse("{\\1c&H0000FF&\\c&H00FF00&}Alias");
+    const auto col = rtColor.primaryColor();
+    ASSERT_TRUE(col.has_value());
+    EXPECT_EQ(col->g, 255);
+    EXPECT_EQ(col->r, 0);
+    rtColor.setPrimaryColor(AssColor{0, 0, 255, 0});
+    EXPECT_EQ(rtColor.serialize().find("\\c&"), std::string::npos);
+    EXPECT_NE(rtColor.serialize().find("\\1c&HFF0000&"), std::string::npos);
+}
+
+TEST(KeyframeEngineTest, EasingCompilationRoundTripAndRawTransformImport) {
+    AssEvent ev;
+    ev.start = AssTime(1000);
+    ev.end = AssTime(3000);
+    ev.text = "{\\an5\\pos(960,540)}Animated Sign";
+
+    KeyframeTrack scaleTrack;
+    scaleTrack.property = KeyframeProperty::ScaleUniform;
+    scaleTrack.points = {
+        KeyframePoint{0, 80.0, KeyframeEasing::EaseInOut, 1.0},
+        KeyframePoint{1000, 120.0, KeyframeEasing::Overshoot, 1.0},
+        KeyframePoint{2000, 100.0, KeyframeEasing::Linear, 1.0}
+    };
+
+    ASSERT_TRUE(applyKeyframeTracksToEvent(ev, {scaleTrack}, 1920, 1080));
+    EXPECT_NE(ev.text.find("\\fscx80"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,2,\\fscx100\\fscy100)"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(500,1000,0.5,\\fscx120\\fscy120)"), std::string::npos);
+    EXPECT_NE(ev.text.find("takari:kf:"), std::string::npos);
+
+    // Round-trip extraction preserves exact easing modes & keyframe values
+    const auto extracted = extractKeyframeTracksFromEvent(ev);
+    ASSERT_EQ(extracted.size(), 1u);
+    EXPECT_EQ(extracted[0].property, KeyframeProperty::ScaleUniform);
+    ASSERT_EQ(extracted[0].points.size(), 3u);
+    EXPECT_EQ(extracted[0].points[0].easing, KeyframeEasing::EaseInOut);
+    EXPECT_EQ(extracted[0].points[1].easing, KeyframeEasing::Overshoot);
+    EXPECT_NEAR(evaluateKeyframeTrack(extracted[0], 500), 100.0, 0.5);
+
+    // Raw \t(...) import without metadata
+    AssEvent handEv;
+    handEv.start = AssTime(0);
+    handEv.end = AssTime(2000);
+    handEv.text = "{\\blur8\\t(0,600,0.5,\\blur0.5)}Hand Written";
+    const auto imported = extractKeyframeTracksFromEvent(handEv);
+    ASSERT_EQ(imported.size(), 1u);
+    EXPECT_EQ(imported[0].property, KeyframeProperty::Blur);
+    ASSERT_EQ(imported[0].points.size(), 2u);
+    EXPECT_DOUBLE_EQ(imported[0].points[0].value, 8.0);
+    EXPECT_DOUBLE_EQ(imported[0].points[1].value, 0.5);
+    EXPECT_NEAR(imported[0].points[0].accel, 0.5, 0.01);
+
+    EXPECT_TRUE(clearKeyframesFromEvent(ev));
+    EXPECT_EQ(ev.text.find("\\t("), std::string::npos);
+    EXPECT_EQ(ev.text.find("takari:kf:"), std::string::npos);
 }

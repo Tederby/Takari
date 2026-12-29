@@ -658,6 +658,30 @@ std::vector<KaraokeSyllable> KaraokeTapSession::buildSyllables() const {
         out.push_back(KaraokeSyllable{m_syllables[i], durCs, m_tagType});
     }
 
+    // Enforce Aegisub centisecond rounding invariant when finalized:
+    // sum(durationCs) == round((effectiveEnd - effectiveStart) / 10.0) so syllable sweep never drifts.
+    if (isComplete() && !out.empty()) {
+        const int targetTotalCs = static_cast<int>(std::max<int64_t>(
+            static_cast<int64_t>(out.size()),
+            (totalDurMs + 5) / 10
+        ));
+        int currentSumCs = 0;
+        size_t longestIdx = out.size() - 1;
+        for (size_t i = 0; i < out.size(); ++i) {
+            currentSumCs += out[i].durationCs;
+            if (out[i].durationCs >= out[longestIdx].durationCs) {
+                longestIdx = i;
+            }
+        }
+        const int diffCs = targetTotalCs - currentSumCs;
+        if (diffCs != 0) {
+            const int adjusted = out[longestIdx].durationCs + diffCs;
+            if (adjusted >= 1) {
+                out[longestIdx].durationCs = adjusted;
+            }
+        }
+    }
+
     return out;
 }
 
