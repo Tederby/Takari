@@ -111,24 +111,24 @@ target_link_libraries(aegicut_media
 
 # UI library (Qt 6 Widgets + QSS resources)
 add_library(aegicut_ui STATIC
-    src/ui/KeymapRegistry.cpp
-    src/ui/NleWidgets.cpp
-    src/ui/SubtitleTableModel.cpp
-    src/ui/SubtitleGridPanel.cpp
-    src/ui/UndoCommands.cpp
-    src/ui/ProgramMonitorPanel.cpp
-    src/ui/VideoOverlayWidget.cpp
-    src/ui/KaraokeWorkbenchPanel.cpp
-    src/ui/TimelinePanel.cpp
-    src/ui/EffectControlsPanel.cpp
-    src/ui/RawAssEditorPanel.cpp
-    src/ui/StyleManagerDialog.cpp
-    src/ui/TimingToolsDialog.cpp
-    src/ui/FindReplaceDialog.cpp
-    src/ui/ScriptPropertiesDialog.cpp
-    src/ui/VideoExportDialog.cpp
-    src/ui/ReviewExportPanels.cpp
-    src/ui/MainWindow.cpp
+    src/ui/app/KeymapRegistry.cpp
+    src/ui/app/MainWindow.cpp
+    src/ui/models/SubtitleTableModel.cpp
+    src/ui/models/UndoCommands.cpp
+    src/ui/widgets/NleWidgets.cpp
+    src/ui/widgets/VideoOverlayWidget.cpp
+    src/ui/panels/ProgramMonitorPanel.cpp
+    src/ui/panels/TimelinePanel.cpp
+    src/ui/panels/SubtitleGridPanel.cpp
+    src/ui/panels/EffectControlsPanel.cpp
+    src/ui/panels/KaraokeWorkbenchPanel.cpp
+    src/ui/panels/RawAssEditorPanel.cpp
+    src/ui/panels/ReviewExportPanels.cpp
+    src/ui/dialogs/StyleManagerDialog.cpp
+    src/ui/dialogs/TimingToolsDialog.cpp
+    src/ui/dialogs/FindReplaceDialog.cpp
+    src/ui/dialogs/ScriptPropertiesDialog.cpp
+    src/ui/dialogs/VideoExportDialog.cpp
     resources/resources.qrc
 )
 target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

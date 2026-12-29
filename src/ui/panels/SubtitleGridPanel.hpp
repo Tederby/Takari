@@ -1,0 +1,101 @@
+#pragma once
+
+#include "ui/models/SubtitleTableModel.hpp"
+
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QSortFilterProxyModel>
+#include <QTableView>
+#include <QWidget>
+
+#include <set>
+#include <vector>
+
+namespace aegicut::ui {
+
+enum class GridFilterKind {
+    All = 0,
+    DialogueOnly,
+    CommentsOnly,
+    HighCps
+};
+
+class SubtitleFilterProxyModel : public QSortFilterProxyModel {
+    Q_OBJECT
+
+public:
+    explicit SubtitleFilterProxyModel(SubtitleTableModel* source, QObject* parent = nullptr);
+
+    void setSearchText(const QString& text);
+    void setStyleFilter(const QString& styleName);
+    void setFilterKind(GridFilterKind kind);
+    void refreshFilter() { invalidateFilter(); }
+
+    [[nodiscard]] bool isFilterActive() const noexcept;
+    [[nodiscard]] int mapProxyToSourceRow(int proxyRow) const;
+    [[nodiscard]] int mapSourceToProxyRow(int sourceRow) const;
+
+protected:
+    [[nodiscard]] bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
+
+private:
+    SubtitleTableModel* m_source{nullptr};
+    QString m_searchText;
+    QString m_styleFilter;
+    GridFilterKind m_kind{GridFilterKind::All};
+};
+
+class SubtitleGridPanel : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent = nullptr);
+
+    [[nodiscard]] QTableView* tableView() const noexcept { return m_tableView; }
+    [[nodiscard]] SubtitleFilterProxyModel* proxyModel() const noexcept { return m_proxy; }
+    [[nodiscard]] QLineEdit* searchEdit() const noexcept { return m_searchEdit; }
+    [[nodiscard]] QComboBox* styleFilterCombo() const noexcept { return m_styleFilter; }
+    [[nodiscard]] QComboBox* kindFilterCombo() const noexcept { return m_kindFilter; }
+
+    [[nodiscard]] int currentSourceRow() const;
+    [[nodiscard]] std::vector<int> selectedSourceRows() const;
+    void selectSourceRows(const std::set<int>& sourceRows, int primarySourceRow);
+    void clearSelection();
+
+    void focusSearchBox();
+    void clearFilters();
+    void refreshStyleOptions();
+
+signals:
+    void activeSourceRowChanged(int sourceRow);
+    void sourceSelectionChanged();
+
+    // Context menu actions routed to MainWindow
+    void insertAtPlayheadRequested();
+    void insertAfterSelectedRequested();
+    void duplicateRequested();
+    void splitAtPlayheadRequested();
+    void joinSelectedRequested(const QString& separator);
+    void toggleCommentRequested();
+    void assignStyleRequested(const QString& styleName);
+    void sortByStartRequested();
+    void copyPlainTextRequested();
+    void deleteRequested();
+    void rippleDeleteRequested();
+
+private:
+    void updateCountLabel();
+    void showContextMenu(const QPoint& pos);
+
+    SubtitleTableModel* m_model{nullptr};
+    SubtitleFilterProxyModel* m_proxy{nullptr};
+    QLineEdit* m_searchEdit{nullptr};
+    QComboBox* m_styleFilter{nullptr};
+    QComboBox* m_kindFilter{nullptr};
+    QLabel* m_countLabel{nullptr};
+    QTableView* m_tableView{nullptr};
+    bool m_syncing{false};
+};
+
+} // namespace aegicut::ui

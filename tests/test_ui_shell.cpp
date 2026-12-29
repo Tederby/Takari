@@ -1,7 +1,7 @@
 #include "core/AssDocument.hpp"
 #include "core/FrameTimeIndex.hpp"
-#include "ui/MainWindow.hpp"
-#include "ui/VideoExportDialog.hpp"
+#include "ui/app/MainWindow.hpp"
+#include "ui/dialogs/VideoExportDialog.hpp"
 
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
