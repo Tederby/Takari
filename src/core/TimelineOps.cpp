@@ -758,4 +758,187 @@ OverlapLaneLayout computeOverlapSubLanes(const AssDocument& doc) {
     return layout;
 }
 
+TimelineOpResult resolveClipCollisions(
+    AssDocument& doc,
+    const std::vector<size_t>& movedRows,
+    ClipCollisionMode mode,
+    const std::set<int>& lockedLayers
+) {
+    TimelineOpResult res;
+    if (movedRows.empty() || doc.eventCount() <= 1) {
+        return res;
+    }
+
+    std::set<size_t> movedSet;
+    for (const size_t r : movedRows) {
+        if (r < doc.eventCount()) {
+            movedSet.insert(r);
+        }
+    }
+    if (movedSet.empty()) {
+        return res;
+    }
+    res.activeRow = *movedSet.begin();
+
+    auto overlaps = [](int64_t aStart, int64_t aEnd, int64_t bStart, int64_t bEnd) noexcept {
+        return aStart < bEnd && bStart < aEnd;
+    };
+
+    if (mode == ClipCollisionMode::MoveToOtherTrack) {
+        for (const size_t mr : movedSet) {
+            const AssEvent cur = doc.eventAt(mr);
+            const int64_t mStart = cur.start.milliseconds();
+            const int64_t mEnd = std::max(mStart + kMinClipDurationMs, cur.end.milliseconds());
+
+            auto hasCollisionOnLayer = [&](int layer) -> bool {
+                for (size_t i = 0; i < doc.eventCount(); ++i) {
+                    if (i == mr || movedSet.contains(i)) {
+                        continue;
+                    }
+                    const auto& other = doc.eventAt(i);
+                    if (other.layer != layer) {
+                        continue;
+                    }
+                    if (overlaps(mStart, mEnd, other.start.milliseconds(), other.end.milliseconds())) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            if (!hasCollisionOnLayer(cur.layer)) {
+                continue;
+            }
+            int candidate = cur.layer + 1;
+            while (lockedLayers.contains(candidate) || hasCollisionOnLayer(candidate)) {
+                ++candidate;
+                if (candidate > 128) {
+                    break;
+                }
+            }
+            if (candidate != cur.layer) {
+                AssEvent shifted = cur;
+                shifted.layer = candidate;
+                doc.setEvent(mr, std::move(shifted));
+                res.changed = true;
+                res.affectedRows.push_back(mr);
+            }
+        }
+        return res;
+    }
+
+    // ClipCollisionMode::OverwriteTrim — Premiere Pro overwrite semantics on colliding clips
+    // Collect moved intervals per layer before mutating indices
+    struct Span {
+        int layer{0};
+        int64_t startMs{0};
+        int64_t endMs{0};
+    };
+    std::vector<Span> movedSpans;
+    movedSpans.reserve(movedSet.size());
+    for (const size_t mr : movedSet) {
+        const auto& ev = doc.eventAt(mr);
+        if (lockedLayers.contains(ev.layer)) {
+            continue;
+        }
+        movedSpans.push_back(Span{
+            ev.layer,
+            ev.start.milliseconds(),
+            std::max(ev.start.milliseconds() + kMinClipDurationMs, ev.end.milliseconds())
+        });
+    }
+    if (movedSpans.empty()) {
+        return res;
+    }
+
+    // Track moved rows across removals/insertions using stable boolean tags
+    std::vector<bool> isMoved(doc.eventCount(), false);
+    for (const size_t mr : movedSet) {
+        isMoved[mr] = true;
+    }
+
+    for (const auto& sp : movedSpans) {
+        for (size_t i = doc.eventCount(); i-- > 0;) {
+            if (isMoved[i]) {
+                continue;
+            }
+            const AssEvent other = doc.eventAt(i);
+            if (other.layer != sp.layer || lockedLayers.contains(other.layer)) {
+                continue;
+            }
+            const int64_t oStart = other.start.milliseconds();
+            const int64_t oEnd = other.end.milliseconds();
+            if (!overlaps(sp.startMs, sp.endMs, oStart, oEnd)) {
+                continue;
+            }
+
+            if (sp.startMs <= oStart && sp.endMs >= oEnd) {
+                // Completely eaten by moved clip
+                doc.removeEvent(i);
+                isMoved.erase(isMoved.begin() + static_cast<std::ptrdiff_t>(i));
+                res.changed = true;
+            } else if (sp.startMs > oStart && sp.endMs < oEnd) {
+                // Moved clip sits strictly inside `other`: trim left half and insert right remainder
+                const int64_t leftDur = sp.startMs - oStart;
+                const int64_t rightDur = oEnd - sp.endMs;
+                if (leftDur >= kMinClipDurationMs && rightDur >= kMinClipDurationMs) {
+                    AssEvent leftPart = other;
+                    leftPart.end = AssTime(sp.startMs);
+                    doc.setEvent(i, std::move(leftPart));
+
+                    AssEvent rightPart = other;
+                    rightPart.start = AssTime(sp.endMs);
+                    doc.insertEvent(i + 1, std::move(rightPart));
+                    isMoved.insert(isMoved.begin() + static_cast<std::ptrdiff_t>(i + 1), false);
+                } else if (leftDur >= kMinClipDurationMs) {
+                    AssEvent leftPart = other;
+                    leftPart.end = AssTime(sp.startMs);
+                    doc.setEvent(i, std::move(leftPart));
+                } else if (rightDur >= kMinClipDurationMs) {
+                    AssEvent rightPart = other;
+                    rightPart.start = AssTime(sp.endMs);
+                    doc.setEvent(i, std::move(rightPart));
+                } else {
+                    doc.removeEvent(i);
+                    isMoved.erase(isMoved.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+                res.changed = true;
+            } else if (oStart < sp.startMs && oEnd > sp.startMs) {
+                // Left neighbor overlaps moved clip's left edge -> trim right tail of neighbor
+                if (sp.startMs - oStart < kMinClipDurationMs) {
+                    doc.removeEvent(i);
+                    isMoved.erase(isMoved.begin() + static_cast<std::ptrdiff_t>(i));
+                } else {
+                    AssEvent trimmed = other;
+                    trimmed.end = AssTime(sp.startMs);
+                    doc.setEvent(i, std::move(trimmed));
+                }
+                res.changed = true;
+            } else if (oStart < sp.endMs && oEnd > sp.endMs) {
+                // Right neighbor overlaps moved clip's right edge -> trim left head of neighbor
+                if (oEnd - sp.endMs < kMinClipDurationMs) {
+                    doc.removeEvent(i);
+                    isMoved.erase(isMoved.begin() + static_cast<std::ptrdiff_t>(i));
+                } else {
+                    AssEvent trimmed = other;
+                    trimmed.start = AssTime(sp.endMs);
+                    doc.setEvent(i, std::move(trimmed));
+                }
+                res.changed = true;
+            }
+        }
+    }
+
+    res.affectedRows.clear();
+    for (size_t i = 0; i < isMoved.size(); ++i) {
+        if (isMoved[i]) {
+            res.affectedRows.push_back(i);
+        }
+    }
+    if (!res.affectedRows.empty()) {
+        res.activeRow = res.affectedRows.front();
+    }
+    return res;
+}
+
 } // namespace aegicut::core

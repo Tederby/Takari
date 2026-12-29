@@ -148,6 +148,17 @@ MainWindow::MainWindow(QWidget* parent)
         }
     });
 
+    m_scrubSeekTimer = new QTimer(this);
+    m_scrubSeekTimer->setSingleShot(true);
+    m_scrubSeekTimer->setInterval(25);
+    connect(m_scrubSeekTimer, &QTimer::timeout, this, [this]() {
+        if (m_pendingScrubSeekMs >= 0 && m_programMonitor) {
+            const int64_t targetMs = m_pendingScrubSeekMs;
+            m_pendingScrubSeekMs = -1;
+            m_programMonitor->seekMs(targetMs);
+        }
+    });
+
     m_keymap.loadFromSettings();
 
     setupDockWorkspace();
@@ -275,6 +286,10 @@ MainWindow::~MainWindow() {
     if (m_reverseShuttleTimer) {
         m_reverseShuttleTimer->stop();
         m_reverseShuttleTimer->disconnect(this);
+    }
+    if (m_scrubSeekTimer) {
+        m_scrubSeekTimer->stop();
+        m_scrubSeekTimer->disconnect(this);
     }
     if (m_programMonitor) {
         m_programMonitor->disconnect(this);
@@ -478,12 +493,28 @@ void MainWindow::setupDockWorkspace() {
     connect(m_programMonitor, &ProgramMonitorPanel::openMediaRequested, this, &MainWindow::openMediaFileDialog);
     connect(m_programMonitor, &ProgramMonitorPanel::openSubtitleRequested, this, &MainWindow::openSubtitleFileDialog);
     connect(m_programMonitor, &ProgramMonitorPanel::seekRequested, this, [this](int64_t ms) {
-        setPlayheadMs(ms);
+        m_manualScrubClock.restart();
+        m_playheadMs = std::max<int64_t>(0, ms);
+        m_timeline->setPlayheadMs(m_playheadMs);
+        if (m_karaokeWorkbench) m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+        if (m_effectControls) m_effectControls->setPlayheadMs(m_playheadMs);
+        m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
+        syncSelectionToPlayhead();
+        m_pendingScrubSeekMs = m_playheadMs;
+        if (m_scrubSeekTimer && !m_scrubSeekTimer->isActive()) {
+            m_scrubSeekTimer->start();
+        }
         if (m_audioScrubbingEnabled && m_programMonitor && m_programMonitor->isPaused()) {
-            m_programMonitor->scrubAudioAtMs(ms, 70);
+            m_programMonitor->scrubAudioAtMs(m_playheadMs, 65);
         }
     });
     connect(m_programMonitor, &ProgramMonitorPanel::positionChanged, this, [this](int64_t ms) {
+        // Ignore stale async mpv time-pos reports while user is actively scrubbing playhead
+        if ((m_timeline && m_timeline->isScrubbingPlayhead()) ||
+            (m_programMonitor && m_programMonitor->isScrubbing()) ||
+            (m_manualScrubClock.isValid() && m_manualScrubClock.elapsed() < 140)) {
+            return;
+        }
         m_playheadMs = ms;
         m_timeline->setPlayheadMs(ms);
         if (m_karaokeWorkbench) {
@@ -518,10 +549,43 @@ void MainWindow::setupDockWorkspace() {
     });
 
     connect(m_timeline, &TimelinePanel::playheadScrubbed, this, [this](int64_t ms) {
-        setPlayheadMs(ms);
-        if (m_audioScrubbingEnabled && m_programMonitor && m_programMonitor->isPaused()) {
-            m_programMonitor->scrubAudioAtMs(ms, 70);
+        m_manualScrubClock.restart();
+        m_playheadMs = std::max<int64_t>(0, ms);
+        if (m_karaokeWorkbench) m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+        if (m_effectControls) m_effectControls->setPlayheadMs(m_playheadMs);
+        m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
+        syncSelectionToPlayhead();
+        m_pendingScrubSeekMs = m_playheadMs;
+        if (m_scrubSeekTimer && !m_scrubSeekTimer->isActive()) {
+            m_scrubSeekTimer->start();
         }
+        if (m_audioScrubbingEnabled && m_programMonitor && m_programMonitor->isPaused()) {
+            m_programMonitor->scrubAudioAtMs(m_playheadMs, 65);
+        }
+    });
+    connect(m_timeline, &TimelinePanel::playheadScrubFinished, this, [this](int64_t ms) {
+        m_manualScrubClock.restart();
+        if (m_scrubSeekTimer && m_scrubSeekTimer->isActive()) {
+            m_scrubSeekTimer->stop();
+        }
+        m_pendingScrubSeekMs = -1;
+        m_playheadMs = std::max<int64_t>(0, ms);
+        if (m_programMonitor) {
+            m_programMonitor->seekMs(m_playheadMs);
+            m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
+        }
+    });
+    connect(m_timeline, &TimelinePanel::followTargetLayerChanged, this, [this](int assLayer) {
+        m_lastFollowMatchedRow = -2;
+        if (m_selectionFollowsPlayhead) {
+            syncSelectionToPlayhead();
+        }
+        statusBar()->showMessage(
+            assLayer >= 0
+                ? QStringLiteral("Follow pinned to Track Layer L%1 (click track header again for default)").arg(assLayer)
+                : QStringLiteral("Follow reset to default (lowest active non-hidden track)"),
+            2500
+        );
     });
     connect(m_timeline, &TimelinePanel::audioScrubbingToggled, this, &MainWindow::setAudioScrubbingEnabled);
     connect(m_timeline, &TimelinePanel::rowSelected, this, &MainWindow::selectRow);

@@ -246,6 +246,12 @@ void MainWindow::loadSessionSettings() {
     setWorkspacePreset(savedWs, true);
     const bool savedScrub = settings.value(QStringLiteral("playback/audioScrubbing"), false).toBool();
     setAudioScrubbingEnabled(savedScrub);
+    const QString savedCol = settings.value(QStringLiteral("timeline/collisionMode"), QStringLiteral("move_track")).toString();
+    setClipCollisionMode(
+        savedCol == QLatin1String("overwrite")
+            ? core::ClipCollisionMode::OverwriteTrim
+            : core::ClipCollisionMode::MoveToOtherTrack
+    );
 }
 
 void MainWindow::saveSessionSettings() const {

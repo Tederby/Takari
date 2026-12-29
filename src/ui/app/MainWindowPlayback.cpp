@@ -219,6 +219,34 @@ void MainWindow::setAudioScrubbingEnabled(bool enabled) {
     );
 }
 
+void MainWindow::setClipCollisionMode(core::ClipCollisionMode mode) {
+    m_collisionMode = mode;
+    if (m_timeline) {
+        m_timeline->setClipCollisionMode(mode);
+    }
+    if (m_collisionMoveTrackAct) {
+        const QSignalBlocker b(m_collisionMoveTrackAct);
+        m_collisionMoveTrackAct->setChecked(mode == core::ClipCollisionMode::MoveToOtherTrack);
+    }
+    if (m_collisionOverwriteAct) {
+        const QSignalBlocker b(m_collisionOverwriteAct);
+        m_collisionOverwriteAct->setChecked(mode == core::ClipCollisionMode::OverwriteTrim);
+    }
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(
+            QStringLiteral("timeline/collisionMode"),
+            mode == core::ClipCollisionMode::OverwriteTrim ? QStringLiteral("overwrite") : QStringLiteral("move_track")
+        );
+    }
+    statusBar()->showMessage(
+        mode == core::ClipCollisionMode::OverwriteTrim
+            ? QStringLiteral("Clip Collision: Overwrite & Trim colliding subtitles")
+            : QStringLiteral("Clip Collision: Move colliding clip to another track"),
+        2500
+    );
+}
+
 void MainWindow::setPlayheadMs(int64_t ms) {
     m_playheadMs = std::max<int64_t>(0, ms);
     m_timeline->setPlayheadMs(m_playheadMs);

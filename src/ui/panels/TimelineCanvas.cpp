@@ -67,7 +67,10 @@ TimelineZoomScrollBar::TimelineZoomScrollBar(QWidget* parent)
 void TimelineZoomScrollBar::setViewRange(double totalSec, double viewStartSec, double visibleSec) {
     m_totalSec = std::max(1.0, totalSec);
     m_visibleSec = std::clamp(visibleSec, 0.5, m_totalSec);
-    m_viewStartSec = std::clamp(viewStartSec, 0.0, std::max(0.0, m_totalSec - m_visibleSec * 0.25));
+    const double maxStart = (m_visibleSec >= m_totalSec - 1e-3)
+                                ? 0.0
+                                : std::max(0.0, m_totalSec - m_visibleSec * 0.25);
+    m_viewStartSec = std::clamp(viewStartSec, 0.0, maxStart);
     update();
 }
 
@@ -198,11 +201,12 @@ void TimelineZoomScrollBar::mouseMoveEvent(QMouseEvent* event) {
         } else if (m_dragPart == DragPart::LeftHandle) {
             const double anchoredEnd = m_dragOriginStartSec + m_dragOriginVisibleSec;
             const double newStart = std::clamp(m_dragOriginStartSec + deltaSec, 0.0, std::max(0.0, anchoredEnd - kMinVisibleSec));
-            const double newVisible = std::max(kMinVisibleSec, anchoredEnd - newStart);
+            const double newVisible = std::clamp(anchoredEnd - newStart, kMinVisibleSec, m_totalSec);
             emit viewRangeRequested(newStart, newVisible);
         } else if (m_dragPart == DragPart::RightHandle) {
-            const double newVisible = std::clamp(m_dragOriginVisibleSec + deltaSec, kMinVisibleSec, std::max(m_totalSec, m_dragOriginVisibleSec));
-            emit viewRangeRequested(m_dragOriginStartSec, newVisible);
+            const double newVisible = std::clamp(m_dragOriginVisibleSec + deltaSec, kMinVisibleSec, m_totalSec);
+            const double newStart = std::clamp(m_dragOriginStartSec, 0.0, std::max(0.0, m_totalSec - newVisible));
+            emit viewRangeRequested(newStart, newVisible);
         }
         event->accept();
         return;
@@ -402,7 +406,19 @@ void TimelineCanvasWidget::setSelectedRows(const std::set<int>& rows, int primar
 
 void TimelineCanvasWidget::setPlayheadMs(int64_t ms) {
     m_playheadMs = std::max<int64_t>(0, ms);
-    ensureTimeVisible(m_playheadMs);
+    if (m_dragMode != DragMode::ScrubPlayhead && m_dragMode != DragMode::DragMarker) {
+        ensureTimeVisible(m_playheadMs);
+    }
+    update();
+}
+
+void TimelineCanvasWidget::setFollowTargetLayer(int assLayer) {
+    const int normalized = (assLayer >= 0) ? assLayer : -1;
+    if (m_followTargetLayer == normalized) {
+        return;
+    }
+    m_followTargetLayer = normalized;
+    emit followTargetLayerChanged(m_followTargetLayer);
     update();
 }
 
@@ -482,11 +498,17 @@ void TimelineCanvasWidget::setLoopRange(int64_t inMs, int64_t outMs) {
     update();
 }
 
+double TimelineCanvasWidget::minPixelsPerSecond() const {
+    const int availW = std::max(40, width() - kHeaderWidth);
+    const double total = std::max(5.0, totalTimelineSeconds());
+    return std::clamp(static_cast<double>(availW) / total, 0.05, 8.0);
+}
+
 void TimelineCanvasWidget::zoomIn() {
     const double anchorSec = static_cast<double>(m_playheadMs) / 1000.0;
     const int anchorX = timeToX(m_playheadMs);
     const bool keepPlayheadInPlace = (anchorX > kHeaderWidth && anchorX < width());
-    m_pxPerSec = std::clamp(m_pxPerSec * 1.25, 8.0, 600.0);
+    m_pxPerSec = std::clamp(m_pxPerSec * 1.25, minPixelsPerSecond(), 600.0);
     if (keepPlayheadInPlace) {
         m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(anchorX - kHeaderWidth) / m_pxPerSec);
     }
@@ -498,8 +520,11 @@ void TimelineCanvasWidget::zoomOut() {
     const double anchorSec = static_cast<double>(m_playheadMs) / 1000.0;
     const int anchorX = timeToX(m_playheadMs);
     const bool keepPlayheadInPlace = (anchorX > kHeaderWidth && anchorX < width());
-    m_pxPerSec = std::clamp(m_pxPerSec / 1.25, 8.0, 600.0);
-    if (keepPlayheadInPlace) {
+    const double minPx = minPixelsPerSecond();
+    m_pxPerSec = std::clamp(m_pxPerSec / 1.25, minPx, 600.0);
+    if (m_pxPerSec <= minPx + 1e-6) {
+        m_viewStartSec = 0.0;
+    } else if (keepPlayheadInPlace) {
         m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(anchorX - kHeaderWidth) / m_pxPerSec);
     }
     emit viewRangeChanged();
@@ -508,13 +533,17 @@ void TimelineCanvasWidget::zoomOut() {
 
 void TimelineCanvasWidget::zoomToFit() {
     const double total = std::max(5.0, totalTimelineSeconds());
-    const int availW = std::max(200, width() - kHeaderWidth - 20);
+    const int availW = std::max(40, width() - kHeaderWidth);
     m_viewStartSec = 0.0;
     setPixelsPerSecond(static_cast<double>(availW) / total);
 }
 
 void TimelineCanvasWidget::setPixelsPerSecond(double pxPerSec) {
-    m_pxPerSec = std::clamp(pxPerSec, 8.0, 600.0);
+    const double minPx = minPixelsPerSecond();
+    m_pxPerSec = std::clamp(pxPerSec, minPx, 600.0);
+    if (m_pxPerSec <= minPx + 1e-6) {
+        m_viewStartSec = 0.0;
+    }
     emit viewRangeChanged();
     update();
 }
@@ -530,9 +559,12 @@ void TimelineCanvasWidget::setViewStartSeconds(double sec) {
 
 void TimelineCanvasWidget::setViewRange(double viewStartSec, double visibleSec) {
     const int availW = std::max(40, width() - kHeaderWidth);
-    const double clampedVis = std::max(0.5, visibleSec);
-    m_pxPerSec = std::clamp(static_cast<double>(availW) / clampedVis, 8.0, 600.0);
-    m_viewStartSec = std::max(0.0, viewStartSec);
+    const double total = std::max(5.0, totalTimelineSeconds());
+    const double clampedVis = std::clamp(visibleSec, 0.5, total);
+    const double minPx = minPixelsPerSecond();
+    m_pxPerSec = std::clamp(static_cast<double>(availW) / clampedVis, minPx, 600.0);
+    const double maxStart = std::max(0.0, total - visibleTimelineSeconds());
+    m_viewStartSec = std::clamp(viewStartSec, 0.0, maxStart);
     emit viewRangeChanged();
     update();
 }
@@ -748,7 +780,7 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
-    // Adaptive ruler ticks (major + subtle minor ticks)
+    // Adaptive ruler ticks (major + subtle minor ticks across full zoom span up to multi-hour media)
     const double rawStep = 84.0 / m_pxPerSec;
     double stepSec = 1.0;
     if (rawStep <= 0.25) stepSec = 0.25;
@@ -756,7 +788,13 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     else if (rawStep <= 1.0) stepSec = 1.0;
     else if (rawStep <= 2.0) stepSec = 2.0;
     else if (rawStep <= 5.0) stepSec = 5.0;
-    else stepSec = 10.0;
+    else if (rawStep <= 10.0) stepSec = 10.0;
+    else if (rawStep <= 15.0) stepSec = 15.0;
+    else if (rawStep <= 30.0) stepSec = 30.0;
+    else if (rawStep <= 60.0) stepSec = 60.0;
+    else if (rawStep <= 120.0) stepSec = 120.0;
+    else if (rawStep <= 300.0) stepSec = 300.0;
+    else stepSec = 600.0;
 
     const int64_t firstTickIdx = std::max<int64_t>(0, static_cast<int64_t>(std::floor(m_viewStartSec / stepSec)));
     const double endSec = m_viewStartSec + static_cast<double>(w - kHeaderWidth) / m_pxPerSec;
@@ -794,13 +832,19 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         const bool locked = isLayerLocked(lane.assLayer);
         const bool hidden = isLayerHidden(lane.assLayer);
         const bool targeted = isLayerTargeted(lane.assLayer);
+        const bool followPinned = (m_followTargetLayer == lane.assLayer);
 
         QColor laneBg = (i % 2 == 0) ? QColor(23, 25, 33) : QColor(20, 22, 29);
         if (locked) {
             laneBg = QColor(26, 23, 27);
+        } else if (followPinned) {
+            laneBg = QColor(24, 32, 46);
         }
         p.fillRect(kHeaderWidth + 1, y, w - kHeaderWidth - 1, m_laneHeight, laneBg);
-        p.fillRect(0, y, kHeaderWidth, m_laneHeight, QColor(25, 27, 35));
+        p.fillRect(0, y, kHeaderWidth, m_laneHeight, followPinned ? QColor(32, 44, 64) : QColor(25, 27, 35));
+        if (followPinned) {
+            p.fillRect(0, y, 3, m_laneHeight, QColor(255, 178, 36));
+        }
         p.setPen(QColor(38, 41, 56));
         p.drawLine(0, y + m_laneHeight, w, y + m_laneHeight);
 

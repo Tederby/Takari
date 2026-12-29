@@ -259,6 +259,24 @@ void MainWindow::setupMenusAndToolbar() {
     connect(m_followPlayheadAction, &QAction::toggled, this, &MainWindow::setSelectionFollowsPlayhead);
 
     sequenceMenu->addAction(QStringLiteral("Toggle S&napping\tS"), this, [this]() { m_timeline->toggleSnapping(); });
+
+    auto* collisionMenu = sequenceMenu->addMenu(QStringLiteral("Clip &Collision Behavior"));
+    auto* collisionGroup = new QActionGroup(this);
+    collisionGroup->setExclusive(true);
+    m_collisionMoveTrackAct = collisionMenu->addAction(QStringLiteral("Move Colliding Clip to Another &Track (Non-Destructive)"));
+    m_collisionMoveTrackAct->setCheckable(true);
+    m_collisionMoveTrackAct->setChecked(m_collisionMode == core::ClipCollisionMode::MoveToOtherTrack);
+    collisionGroup->addAction(m_collisionMoveTrackAct);
+    connect(m_collisionMoveTrackAct, &QAction::triggered, this, [this]() {
+        setClipCollisionMode(core::ClipCollisionMode::MoveToOtherTrack);
+    });
+    m_collisionOverwriteAct = collisionMenu->addAction(QStringLiteral("&Overwrite && Trim Colliding Subtitles (Premiere Style)"));
+    m_collisionOverwriteAct->setCheckable(true);
+    m_collisionOverwriteAct->setChecked(m_collisionMode == core::ClipCollisionMode::OverwriteTrim);
+    collisionGroup->addAction(m_collisionOverwriteAct);
+    connect(m_collisionOverwriteAct, &QAction::triggered, this, [this]() {
+        setClipCollisionMode(core::ClipCollisionMode::OverwriteTrim);
+    });
     sequenceMenu->addSeparator();
     sequenceMenu->addAction(QStringLiteral("Selection Tool\tV"), this, [this]() { m_timeline->setTool(TimelineTool::Select); });
     sequenceMenu->addAction(QStringLiteral("Track Select &Forward Tool\tA"), this, [this]() { m_timeline->setTool(TimelineTool::TrackSelectForward); });

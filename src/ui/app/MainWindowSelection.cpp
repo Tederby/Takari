@@ -6,6 +6,7 @@
 #include <QStatusBar>
 
 #include <algorithm>
+#include <limits>
 #include <set>
 
 namespace aegicut::ui {
@@ -166,26 +167,46 @@ int MainWindow::findSubtitleAtTimeMs(int64_t ms) const {
         return -1;
     }
     const int n = m_model->rowCount();
-    // Prefer active Dialogue over Comment; use half-open [start, end) so cut boundaries select the incoming clip
-    int commentFallback = -1;
+    const int pinnedLayer = m_timeline ? m_timeline->followTargetLayer() : -1;
+    const auto* canvas = m_timeline ? m_timeline->canvas() : nullptr;
+
+    // When a specific track header is pinned for Follow, strictly match clips on that layer.
+    // Otherwise (consistent default): pick the lowest non-hidden ASS layer with an active Dialogue
+    // clip under playhead (falling back to Comment on lowest layer if no Dialogue exists).
+    int bestDialogue = -1;
+    int bestDialogueLayer = std::numeric_limits<int>::max();
+    int bestComment = -1;
+    int bestCommentLayer = std::numeric_limits<int>::max();
+
     for (int i = 0; i < n; ++i) {
         const auto* ev = m_model->eventAt(i);
         if (!ev) {
             continue;
         }
+        if (pinnedLayer >= 0) {
+            if (ev->layer != pinnedLayer) {
+                continue;
+            }
+        } else if (canvas && canvas->isLayerHidden(ev->layer)) {
+            continue;
+        }
         const int64_t s = ev->start.milliseconds();
         const int64_t e = ev->end.milliseconds();
         const bool inClip = (s == e) ? (ms == s) : (s <= ms && ms < e);
-        if (inClip) {
-            if (ev->type == core::AssEventType::Dialogue) {
-                return i;
+        if (!inClip) {
+            continue;
+        }
+        if (ev->type == core::AssEventType::Dialogue) {
+            if (ev->layer < bestDialogueLayer) {
+                bestDialogueLayer = ev->layer;
+                bestDialogue = i;
             }
-            if (commentFallback < 0) {
-                commentFallback = i;
-            }
+        } else if (ev->layer < bestCommentLayer) {
+            bestCommentLayer = ev->layer;
+            bestComment = i;
         }
     }
-    return commentFallback;
+    return (bestDialogue >= 0) ? bestDialogue : bestComment;
 }
 
 void MainWindow::syncSelectionToPlayhead() {

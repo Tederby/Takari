@@ -147,6 +147,7 @@ public:
     void zoomToFit();
     void setPixelsPerSecond(double pxPerSec);
     [[nodiscard]] double pixelsPerSecond() const noexcept { return m_pxPerSec; }
+    [[nodiscard]] double minPixelsPerSecond() const;
 
     void setViewStartSeconds(double sec);
     void setViewRange(double viewStartSec, double visibleSec);
@@ -182,6 +183,10 @@ public:
     [[nodiscard]] bool isLayerHidden(int layer) const noexcept { return m_hiddenLayers.contains(layer); }
     [[nodiscard]] bool isLayerLocked(int layer) const noexcept { return m_lockedLayers.contains(layer); }
     [[nodiscard]] bool isLayerTargeted(int layer) const noexcept { return !m_untargetedLayers.contains(layer); }
+    [[nodiscard]] int followTargetLayer() const noexcept { return m_followTargetLayer; }
+    void setFollowTargetLayer(int assLayer);
+    void setClipCollisionMode(core::ClipCollisionMode mode) noexcept { m_collisionMode = mode; }
+    [[nodiscard]] core::ClipCollisionMode clipCollisionMode() const noexcept { return m_collisionMode; }
     [[nodiscard]] const std::set<int>& hiddenLayers() const noexcept { return m_hiddenLayers; }
     [[nodiscard]] const std::set<int>& lockedLayers() const noexcept { return m_lockedLayers; }
     [[nodiscard]] const core::OverlapLaneLayout& laneLayout() const noexcept { return m_laneLayout; }
@@ -190,6 +195,7 @@ public:
 
 signals:
     void playheadScrubbed(int64_t ms);
+    void playheadScrubFinished(int64_t ms);
     void rowSelected(int row);
     void clipDoubleClicked(int row);
     void selectionChanged(const QVector<int>& rows, int primaryRow);
@@ -197,6 +203,7 @@ signals:
     void razorSplitAllRequested(int64_t ms);
     void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void layerVisibilityChanged();
+    void followTargetLayerChanged(int assLayer);
     void deleteTrackRequested(int assLayer);
     void markerAddedAt(int64_t ms);
     void markerMoved(int index, int64_t newMs);
@@ -311,6 +318,8 @@ private:
     std::set<int> m_hiddenLayers;
     std::set<int> m_lockedLayers;
     std::set<int> m_untargetedLayers;
+    int m_followTargetLayer{-1};
+    core::ClipCollisionMode m_collisionMode{core::ClipCollisionMode::MoveToOtherTrack};
 
     std::shared_ptr<media::AudioAnalysisData> m_audioData;
     std::vector<TimelineMarker> m_markers;

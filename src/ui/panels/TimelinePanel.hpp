@@ -37,6 +37,10 @@ public:
     void toggleSnapping();
     void setSelectionFollowsPlayhead(bool enabled);
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept;
+    void setFollowTargetLayer(int assLayer);
+    [[nodiscard]] int followTargetLayer() const noexcept;
+    void setClipCollisionMode(core::ClipCollisionMode mode);
+    [[nodiscard]] core::ClipCollisionMode clipCollisionMode() const noexcept;
     void setAudioScrubbingEnabled(bool enabled);
     [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept;
     void setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data);
@@ -84,6 +88,8 @@ public:
 
 signals:
     void playheadScrubbed(int64_t ms);
+    void playheadScrubFinished(int64_t ms);
+    void followTargetLayerChanged(int assLayer);
     void rowSelected(int row);
     void clipDoubleClicked(int row);
     void selectionChanged(const QVector<int>& rows, int primaryRow);

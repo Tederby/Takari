@@ -290,6 +290,11 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     connect(zoomFitBtn, &QPushButton::clicked, this, &TimelinePanel::zoomToFit);
 
     connect(m_canvas, &TimelineCanvasWidget::playheadScrubbed, this, &TimelinePanel::playheadScrubbed);
+    connect(m_canvas, &TimelineCanvasWidget::playheadScrubFinished, this, &TimelinePanel::playheadScrubFinished);
+    connect(m_canvas, &TimelineCanvasWidget::followTargetLayerChanged, this, [this](int assLayer) {
+        updateFollowButtonForKaraokeMode();
+        emit followTargetLayerChanged(assLayer);
+    });
     connect(m_canvas, &TimelineCanvasWidget::rowSelected, this, &TimelinePanel::rowSelected);
     connect(m_canvas, &TimelineCanvasWidget::clipDoubleClicked, this, &TimelinePanel::clipDoubleClicked);
     connect(m_canvas, &TimelineCanvasWidget::selectionChanged, this, &TimelinePanel::selectionChanged);
@@ -413,6 +418,26 @@ void TimelinePanel::setSelectionFollowsPlayhead(bool enabled) {
 
 bool TimelinePanel::isSelectionFollowsPlayhead() const noexcept {
     return m_followPlayheadBtn && m_followPlayheadBtn->isChecked();
+}
+
+void TimelinePanel::setFollowTargetLayer(int assLayer) {
+    if (m_canvas) {
+        m_canvas->setFollowTargetLayer(assLayer);
+    }
+}
+
+int TimelinePanel::followTargetLayer() const noexcept {
+    return m_canvas ? m_canvas->followTargetLayer() : -1;
+}
+
+void TimelinePanel::setClipCollisionMode(core::ClipCollisionMode mode) {
+    if (m_canvas) {
+        m_canvas->setClipCollisionMode(mode);
+    }
+}
+
+core::ClipCollisionMode TimelinePanel::clipCollisionMode() const noexcept {
+    return m_canvas ? m_canvas->clipCollisionMode() : core::ClipCollisionMode::MoveToOtherTrack;
 }
 
 void TimelinePanel::setAudioScrubbingEnabled(bool enabled) {
@@ -548,13 +573,15 @@ void TimelinePanel::updateFollowButtonForKaraokeMode() {
             "Row tracking is managed by Karaoke Mode while active. Exit Karaoke Mode (Esc) to use manual Follow."
         ));
     } else {
-        m_followPlayheadBtn->setText(QStringLiteral("Follow"));
+        const int pinned = m_canvas ? m_canvas->followTargetLayer() : -1;
+        m_followPlayheadBtn->setText(pinned >= 0 ? QStringLiteral("Follow L%1").arg(pinned) : QStringLiteral("Follow"));
         m_followPlayheadBtn->setEnabled(true);
         const QSignalBlocker b(m_followPlayheadBtn);
         m_followPlayheadBtn->setChecked(m_savedFollowBeforeKaraoke);
         m_followPlayheadBtn->setToolTip(QStringLiteral(
             "<b>Selection Follows Playhead</b><br>"
-            "Automatically select the subtitle clip under the playhead during scrub or playback."
+            "Automatically select the subtitle clip under the playhead during scrub or playback.<br>"
+            "Click any subtitle track header to follow only that track (click again for default)."
         ));
     }
 }

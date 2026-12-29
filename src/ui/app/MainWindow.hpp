@@ -23,6 +23,7 @@
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QMenu>
 #include <QStringList>
@@ -96,6 +97,8 @@ public:
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept { return m_selectionFollowsPlayhead; }
     void setAudioScrubbingEnabled(bool enabled);
     [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept { return m_audioScrubbingEnabled; }
+    void setClipCollisionMode(core::ClipCollisionMode mode);
+    [[nodiscard]] core::ClipCollisionMode clipCollisionMode() const noexcept { return m_collisionMode; }
 
     // Line & multi-clip editing
     void insertLineAtPlayhead();
@@ -244,6 +247,10 @@ private:
     QTimer* m_assSyncTimer{nullptr};
     QTimer* m_autosaveTimer{nullptr};
     QTimer* m_reverseShuttleTimer{nullptr};
+    QTimer* m_scrubSeekTimer{nullptr};
+    QElapsedTimer m_manualScrubClock;
+    int64_t m_pendingScrubSeekMs{-1};
+    core::ClipCollisionMode m_collisionMode{core::ClipCollisionMode::MoveToOtherTrack};
     KeymapRegistry m_keymap;
     QString m_currentFilePath;
     QString m_currentMediaPath;
@@ -298,6 +305,8 @@ private:
     QMenu* m_recentFilesMenu{nullptr};
     QAction* m_followPlayheadAction{nullptr};
     QAction* m_audioScrubAction{nullptr};
+    QAction* m_collisionMoveTrackAct{nullptr};
+    QAction* m_collisionOverwriteAct{nullptr};
     QAction* m_premiereProfileAction{nullptr};
     QAction* m_aegisubProfileAction{nullptr};
 

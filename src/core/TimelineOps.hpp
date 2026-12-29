@@ -143,4 +143,19 @@ struct OverlapLaneLayout {
 
 [[nodiscard]] OverlapLaneLayout computeOverlapSubLanes(const AssDocument& doc);
 
+// Behavior when dragging/moving a subtitle clip so it collides/overlaps another clip on the same layer:
+// - MoveToOtherTrack: moves the colliding moved clip onto the lowest free unlocked layer (non-destructive).
+// - OverwriteTrim: trims/splits/eats any non-moved clips on the same unlocked layer that overlap the moved clip (Premiere Pro overwrite).
+enum class ClipCollisionMode {
+    MoveToOtherTrack,
+    OverwriteTrim
+};
+
+[[nodiscard]] TimelineOpResult resolveClipCollisions(
+    AssDocument& doc,
+    const std::vector<size_t>& movedRows,
+    ClipCollisionMode mode,
+    const std::set<int>& lockedLayers = {}
+);
+
 } // namespace aegicut::core

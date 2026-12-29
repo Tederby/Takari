@@ -92,6 +92,37 @@ void MainWindow::handleRazorSplit(int row, int64_t ms) {
 }
 
 void MainWindow::liveSplitAtPlayhead() {
+    // Premiere Pro track-targeting Ctrl+K:
+    // When Follow is OFF, slice all clips strictly spanning playhead on Targeted ([T]) & Unlocked tracks.
+    if (!m_selectionFollowsPlayhead && m_timeline && m_timeline->canvas() && m_model) {
+        const auto* canvas = m_timeline->canvas();
+        core::AssDocument before = m_model->document();
+        core::AssDocument after = before;
+        bool changed = false;
+        size_t lastActive = 0;
+        for (size_t i = after.eventCount(); i-- > 0;) {
+            const auto& ev = after.eventAt(i);
+            if (!canvas->isLayerTargeted(ev.layer) || canvas->isLayerLocked(ev.layer)) {
+                continue;
+            }
+            const auto res = core::splitEventAtTime(after, i, core::AssTime(m_playheadMs), true);
+            if (res.changed) {
+                changed = true;
+                lastActive = res.activeRow;
+            }
+        }
+        if (changed) {
+            m_undoStack->push(new DocumentSnapshotCommand(
+                m_model,
+                std::move(before),
+                std::move(after),
+                QStringLiteral("Split at Playhead (Targeted Tracks)")
+            ));
+            selectRow(static_cast<int>(lastActive));
+            return;
+        }
+    }
+
     const int row = resolveTargetRowForPlayhead(true);
     if (row < 0) {
         return;

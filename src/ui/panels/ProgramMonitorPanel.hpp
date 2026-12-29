@@ -32,6 +32,7 @@ public:
     void setLoopRange(int64_t inMs, int64_t outMs);
     [[nodiscard]] int64_t durationMs() const noexcept { return m_durationMs; }
     [[nodiscard]] int64_t positionMs() const noexcept { return m_positionMs; }
+    [[nodiscard]] bool isDragging() const noexcept { return m_dragging; }
 
 signals:
     void seekRequested(int64_t ms);
@@ -109,6 +110,7 @@ public:
     [[nodiscard]] MonitorScrubBar* scrubBar() const noexcept { return m_scrubBar; }
     [[nodiscard]] bool isMediaLoaded() const noexcept;
     [[nodiscard]] bool isPaused() const noexcept;
+    [[nodiscard]] bool isScrubbing() const noexcept { return m_scrubBar && m_scrubBar->isDragging(); }
     [[nodiscard]] int64_t positionMs() const noexcept;
     [[nodiscard]] int64_t precisePositionMs() const;
 
