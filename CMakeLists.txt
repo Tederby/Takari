@@ -97,6 +97,7 @@ add_library(aegicut_media STATIC
     src/media/MediaEnginePlaceholder.cpp
     src/media/AudioScrubEngine.cpp
     src/media/AudioWaveformExtractor.cpp
+    src/media/LibassTextMetrics.cpp
     src/media/MkvSubtitleExtractor.cpp
     src/media/MpvVideoWidget.cpp
 )

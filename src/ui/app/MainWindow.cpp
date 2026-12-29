@@ -233,6 +233,19 @@ MainWindow::MainWindow(QWidget* parent)
                     m_programMonitor->setAudioScrubData(data->sampleRate, data->scrubPcm16);
                     m_audioAnalysis = data;
 
+                    if (m_libassMetrics) {
+                        m_libassMetrics->clearEmbeddedFonts();
+                        for (const auto& ef : data->embeddedFonts) {
+                            if (!ef.fontData.empty()) {
+                                m_libassMetrics->addEmbeddedFont(
+                                    ef.filename.toStdString(),
+                                    ef.fontData.data(),
+                                    ef.fontData.size()
+                                );
+                            }
+                        }
+                    }
+
                     // Precompute lightweight VAD speech regions, vocal onsets & Lua AudioFeaturesSnapshot
                     core::AudioFeatureView featView;
                     featView.durationMs = data->durationMs;
@@ -278,6 +291,9 @@ MainWindow::MainWindow(QWidget* parent)
                     m_speechRegions.clear();
                     m_vocalOnsetsMs.clear();
                     m_audioFeaturesSnapshot.reset();
+                    if (m_libassMetrics) {
+                        m_libassMetrics->clearEmbeddedFonts();
+                    }
                     m_programMonitor->setAudioScrubData(16000, nullptr);
                     if (m_audioSyncWorkbench) {
                         m_audioSyncWorkbench->setAudioAnalysis(nullptr);

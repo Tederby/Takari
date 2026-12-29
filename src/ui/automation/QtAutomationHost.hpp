@@ -2,6 +2,7 @@
 
 #include "automation/AutomationHost.hpp"
 #include "core/FrameTimeIndex.hpp"
+#include "media/LibassTextMetrics.hpp"
 
 #include <QObject>
 #include <QPointer>
@@ -10,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -30,6 +32,7 @@ struct QtAutomationSnapshot {
     automation::ProjectProperties projectProps;
     std::optional<automation::AudioSelection> audioSelection;
     std::shared_ptr<const automation::AudioFeaturesSnapshot> audioFeatures;
+    std::shared_ptr<media::LibassTextMetrics> libassMetrics;
     std::string fileName;
     std::string scriptDirPath;
     std::string userDataDirPath;

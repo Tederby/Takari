@@ -243,6 +243,12 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
                 font.filename = filename;
                 font.mimeType = mimeType;
                 font.sizeBytes = static_cast<int64_t>(st->codecpar->extradata_size);
+                constexpr int kMaxEmbeddedFontBytes = 16 * 1024 * 1024;
+                if (st->codecpar->extradata && st->codecpar->extradata_size > 0 &&
+                    st->codecpar->extradata_size <= kMaxEmbeddedFontBytes) {
+                    const char* raw = reinterpret_cast<const char*>(st->codecpar->extradata);
+                    font.fontData.assign(raw, raw + st->codecpar->extradata_size);
+                }
                 result->embeddedFonts.push_back(std::move(font));
             }
         }

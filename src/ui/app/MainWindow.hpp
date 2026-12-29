@@ -6,6 +6,7 @@
 #include "core/KaraokeEngine.hpp"
 #include "core/KaraokeFxEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
+#include "media/LibassTextMetrics.hpp"
 #include "ui/automation/LuaWorkerRunner.hpp"
 #include "ui/automation/QtAutomationHost.hpp"
 #include "ui/panels/AudioSyncWorkbenchPanel.hpp"
@@ -344,6 +345,7 @@ private:
     std::vector<core::SpeechRegion> m_speechRegions;
     std::vector<int64_t> m_vocalOnsetsMs;
     std::shared_ptr<const automation::AudioFeaturesSnapshot> m_audioFeaturesSnapshot;
+    std::shared_ptr<media::LibassTextMetrics> m_libassMetrics;
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};

@@ -27,6 +27,7 @@ struct EmbeddedFontInfo {
     QString filename;
     QString mimeType;
     int64_t sizeBytes{0};
+    std::vector<char> fontData; // Raw attachment bytes (capped at 16MB per font) for libass ass_add_font
 };
 
 struct AudioAnalysisData {

@@ -152,7 +152,15 @@ automation::TextExtents QtAutomationHost::measureTextExtents(
     const core::AssStyle& style,
     std::string_view text
 ) {
-    // Fast mutex-guarded cache for repeated karaskel character/syllable width queries
+    // 1. Prefer thread-safe, pixel-accurate libass glyph shaping when not running in offscreen headless CI
+    if (m_snapshot.libassMetrics && m_snapshot.libassMetrics->isAvailable() &&
+        QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        if (const auto measured = m_snapshot.libassMetrics->measure(style, text)) {
+            return automation::TextExtents{measured->width, measured->height, measured->descent, measured->extLead};
+        }
+    }
+
+    // 2. Fallback: fast mutex-guarded QFontMetricsF cache (also used in headless offscreen CTest)
     std::string cacheKey;
     cacheKey.reserve(style.fontName.size() + text.size() + 48);
     cacheKey.append(style.fontName);

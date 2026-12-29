@@ -54,8 +54,9 @@ Takari (src/main.cpp)
 
 ### `src/media/` (Playback & Extraction)
 - `MpvVideoWidget.{hpp,cpp}` — `QOpenGLWidget` hosting `libmpv` render API (`mpv_render_context`), live memory-loaded ASS subtitle reloading, hardware decode mode switching (`AutoCopy`, `AutoSafe`, `Software`), deterministic CFR/VFR frame stepping, audio track enumeration, and non-Windows fallback audio scrub.
-- `AudioScrubEngine.{hpp,cpp}` — Low-latency PCM grain audio scrubber (zero Qt dependency; native Win32 `waveOut`/`winmm` ring buffer on Windows) playing Hann-windowed mono PCM grains without conflicting with `libmpv` seeks.
-- `AudioWaveformExtractor.{hpp,cpp}` — Threaded FFmpeg decoder producing clamped PCM peaks, compact 16kHz mono `int16_t` scrub PCM buffer, 64-bin FFT spectrogram data, audio stream metadata, and video keyframe timestamps.
+- `AudioScrubEngine.{hpp,cpp}` — Low-latency PCM grain & bounded slice audio engine (zero Qt dependency; native Win32 `waveOut`/`winmm` ring buffer on Windows) playing click-free Hann-windowed mono PCM grains and bounded slices (`playSliceMs`) without conflicting with `libmpv` seeks.
+- `AudioWaveformExtractor.{hpp,cpp}` — Threaded FFmpeg decoder producing clamped PCM peaks, compact 16kHz mono `int16_t` scrub PCM buffer, 64-bin FFT spectrogram data, audio stream metadata, MKV embedded font attachments, and video keyframe timestamps.
+- `LibassTextMetrics.{hpp,cpp}` — Thread-safe, mutex-guarded `libass` pixel-accurate glyph metrics provider (`aegisub.text_extents` backend with `ass_add_font` MKV embedded font registration, sentinel trailing-space measurement, and automatic `QFontMetricsF` offscreen/CI fallback).
 - `MkvSubtitleExtractor.{hpp,cpp}` — FFmpeg stream prober and extractor converting embedded MKV/MP4 ASS/SSA/SRT/WebVTT subtitle tracks directly into `core::AssDocument`.
 
 ### `src/ui/` (Scoped Qt 6 NLE Shell)

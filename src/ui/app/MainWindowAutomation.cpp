@@ -29,6 +29,9 @@ QString MainWindow::userLuaScriptsDir() const {
 }
 
 void MainWindow::initAutomationSubsystem() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        m_libassMetrics = std::make_shared<media::LibassTextMetrics>();
+    }
     m_luaWorker = new LuaWorkerRunner(this, this);
     m_luaPreviewTimer = new QTimer(this);
     m_luaPreviewTimer->setSingleShot(true);
@@ -327,6 +330,7 @@ QtAutomationSnapshot MainWindow::captureAutomationSnapshot() const {
         snap.audioSelection = automation::AudioSelection{m_loopInMs, m_loopOutMs};
     }
     snap.audioFeatures = m_audioFeaturesSnapshot;
+    snap.libassMetrics = m_libassMetrics;
     return snap;
 }
 
