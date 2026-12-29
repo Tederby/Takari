@@ -61,6 +61,7 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** depending on y
 | `Home` / `End` | Go to Start / End of sequence |
 | `I` / `O` / `Alt+X` | Set Loop In / Set Loop Out / Clear Loop range |
 | `Shift+I` / `Shift+O` | Jump to Loop In / Loop Out |
+| `Shift+S` | Toggle Audio Scrubbing (hear audio grains while dragging playhead or stepping frames) |
 
 ### Live-Cut, Editing & Markers
 | Shortcut | Action |
@@ -82,18 +83,20 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** depending on y
 | `Ctrl+A` / `Ctrl+Shift+A` | Select All / Deselect All lines |
 | `Ctrl+F` / `Ctrl+H` | Focus Subtitle Grid Filter / Open Find & Replace |
 | `Ctrl+Shift+T` | Open Shift Times dialog |
-| `M` | Add Timeline Marker *(or tap next syllable when Karaoke Tap Mode is active)* |
+| `Ctrl+Shift+L` | Open LuaJIT Style & FX Scripts Studio |
+| `M` | Add Timeline Marker *(always dedicated to markers — never collides with Karaoke Tap)* |
+| `T` / `Shift+T` | Tap Next Karaoke Syllable / Finalize Karaoke Line |
 | `Shift+M` / `Ctrl+Shift+M` | Jump to Next / Previous Marker |
 | `Ctrl+Alt+M` / `Ctrl+Alt+Shift+M` | Delete Marker at Playhead / Clear All Markers |
 
 ### Timeline Tools & Zoom
 | Shortcut | Action |
 | :--- | :--- |
-| `V` / `A` / `N` / `C` / `H` / `Z` | Select / Track Select Forward / Rolling Edit / Razor / Hand / Zoom tool |
+| `V` / `A` / `Shift+A` / `B` / `N` / `C` / `U` / `H` / `Z` | Select / Track Select Forward / Track Select Backward / Ripple Edit / Rolling Edit / Razor / Slide / Hand / Zoom |
 | `=` (`+`) / `-` / `\` | Zoom In / Zoom Out / Zoom to Fit |
-| `Alt+Wheel` | Horizontal zoom anchored under mouse cursor |
-| `Wheel` / `Shift+Wheel` | Horizontal scroll / 3x fast horizontal scroll |
-| `Ctrl+Wheel` | Vertical track scroll (or resize track height when all tracks fit) |
+| `Alt+Wheel` | Horizontal zoom anchored under mouse cursor *(over Track Header: resize track height)* |
+| `Wheel` / `Shift+Wheel` | Horizontal pan / 3x fast pan *(over A1 or Track Header: resize audio lane height)* |
+| `Ctrl+Wheel` | Vertical track scroll |
 
 ### Visual Typesetting Keyboard Nudge
 When any Visual Typesetting tool is active in the Program Monitor (and not typing):
@@ -107,12 +110,15 @@ When any Visual Typesetting tool is active in the Program Monitor (and not typin
 - **Multi-Layer & Overlap Sub-Lanes**: Subtitles are organized by ASS `Layer`. Overlapping clips on the same ASS layer automatically expand into clean non-overlapping visual sub-lanes without altering their ASS layer numbers.
 - **Track Headers**: Toggle track visibility, lock tracks against edits, target tracks, add empty tracks, or right-click to select all clips on a layer or delete empty tracks.
 - **Premiere Tool Palette**:
-  - **Select (`V`)**: Move clips, trim left/right edges, `Alt+Drag` to duplicate, or drag empty canvas for marquee multi-selection.
-  - **Track Select Forward (`A`)**: Click a clip to select it and all downstream clips (`Shift` for single layer, `Alt` for backward).
+  - **Select (`V`)**: Move clips across time and ASS layers, trim single or multi-selected clip edges, `Alt+Drag` to duplicate, or drag empty subtitle space for marquee multi-selection.
+  - **Track Select Forward (`A`) & Track Select Backward (`Shift+A`)**: Click a clip to select it and all downstream (`A`) or upstream (`Shift+A`) clips across unlocked tracks (`Shift+Click` restricts to a single layer; `Alt+Click` temporarily flips direction).
+  - **Ripple Edit (`B`)**: Drag a clip edge to trim it while automatically shifting downstream unlocked clips without gaps or overlaps (yellow preview + live delta HUD).
   - **Rolling Edit (`N`)**: Drag the shared boundary between two adjacent subtitles simultaneously without introducing gaps.
   - **Razor (`C`)**: Click any clip to split it (`Shift+Click` slices all unlocked tracks at the clicked time).
-  - **Hand (`H`)** & **Zoom (`Z`)**: Pan (`Middle-Click` also pans anytime) or cursor-anchored click-zoom (`Alt+Click` zooms out).
-- **Audio Track (`A1`)**: Click **Spectrum** in the Timeline header to toggle between PCM Waveform and a 64-bin FFT Spectrogram. Drag the top edge of the audio lane to resize its height.
+  - **Slide (`U`)**: Move a clip left/right while automatically trimming the preceding clip's end and following clip's start to compensate.
+  - **Hand (`H`)** & **Zoom (`Z`)**: Pan (`Middle-Click` also pans anytime) or cursor-anchored click-zoom (`Alt+Click` zooms out, click-and-drag zooms marquee region to fit).
+- **Audio Track (`A1`) & Audio Scrubbing**: Click **Spectrum** to toggle PCM Waveform vs. 64-bin FFT Spectrogram. Click **Audio Scrub** (or press `Shift+S` / **Playback → Audio Scrubbing While Dragging**) to hear short audio grains while dragging the playhead or stepping frames. Clicking/dragging empty `V1` or `A1` space scrubs the playhead directly.
+- **Context Menus**: Right-click subtitle clips (Split, Duplicate, Comment, Assign Style, Delete, Ripple Delete), empty subtitle lanes (Insert Subtitle Here, Add Track), track headers, ruler/markers, or `A1`/`V1` lanes.
 - **Zoom Scroll Bar**: Drag the bottom center bar to pan, drag the left/right circular handles to zoom anchored to the opposite edge, or double-click to Zoom to Fit.
 - **Follow Mode**: Enable **Follow** in the Timeline header (or **Sequence → Selection Follows Playhead**) to auto-select clips under the playhead during playback or scrubbing.
 - **Markers**: Drop markers with `M`, drag markers on the ruler, right-click to rename/delete, or use **Markers → Split Selected Clip at Markers** to slice a long dialogue block in one shot.
@@ -130,23 +136,29 @@ Click **Visual** in the Program Monitor header (or switch to the **Typesetting**
 - **Pick Color (Eyedropper)**: Select target channel (`→ Fill (\1c)`, `→ Outline (\3c)`, or `→ Shadow (\4c)`) and click anywhere on the video frame to sample RGB pixels directly into the active subtitle.
 - **Safe**: Toggles broadcast **Action Safe (90%)** and **Title Safe (80%)** guide frames.
 
-All visual gizmo drags preview live in `libmpv`/`libass` and commit cleanly as a single undoable step on mouse release. For numeric fine-tuning, use **Effect Controls** (Typography, Appearance/Colors/Opacity/Edge/Blur, Transform & Anchor 3x3 numpad grid, and Animation/Fade/3D Tilt with drag-to-scrub spinboxes).
+All visual gizmo drags preview live in `libmpv`/`libass`, support **persistent multi-clip selection** (relative `\pos`, `\fscx`/`\fscy`, `\frz`, and Eyedropper color sampling across all selected lines), reject off-handle clicks, cancel cleanly on `Esc`, and commit as a single undoable step on release.
+
+### Effect Controls, Enter-to-Apply & Keyframe Interpolation
+- **Persistent Multi-Clip Typesetting**: Selecting multiple subtitles stays persistent across style, typography, color, position, scale, rotation, animation, and keyframe edits. Mixed values display `"—"` or an amber mixed indicator without clobbering untouched axes.
+- **Enter-to-Apply Direct Typing**: Drag any numeric field horizontally to scrub live, or click to type an exact value — typed edits apply **only when you press `Enter`** (`Esc` or clicking away cancels without mutating the script).
+- **Keyframes & Interpolation**: Expand **Keyframes & Interpolation** in Effect Controls to animate Scale, Rotation, 3D Tilt, Opacity, Font Size, Border, Shadow, Blur, or Position across a clip's duration. Drag diamond keyframes on the track strip, choose an interpolation curve (`Linear`, `Ease In`, `Ease Out`, `Ease In-Out`, `Hold`, `Overshoot`, or `Custom Accel`) with a live curve preview, and Takari compiles directly to standard ASS `\t(...)` / `\move(...)` tags with lossless round-trip metadata.
 
 ---
 
-## 5. Karaoke Workbench & Non-Destructive FX Engine
+## 5. Integrated Sequence Timeline Karaoke & LuaJIT FX
 
-Switch to the **Karaoke** workspace to open the **Karaoke Workbench** dock:
+Click **Karaoke** directly in the Timeline header (or switch to the **Karaoke** workspace) to time syllables right on your active Sequence Timeline:
 
-### Tab 1: Timing (1-Button Tap-to-Syllable)
-1. Select a lyric line and click **Auto-Syllabify** (or edit custom `|` delimiters in the split box and apply).
-2. Choose your tag type (`\kf` smooth sweep, `\k` instant fill, or `\ko` outline fill), optional latency offset (ms), and Start Anchor mode.
-3. Start playback (`Space`) and tap **`M`** on each syllable beat. The **Syllable Strip** highlights progress and the **Zoomed Audio Waveform** frames only the active line so you can drag individual syllable dividers accurately.
-4. Press **`Backspace`** (or `Ctrl+Z`) to undo the last tap, click any syllable chip to seek to it, and **Finalize** when done to commit and advance to the next lyric line.
+### Tab 1: Timing (Integrated Sequence Timeline + Studio)
+1. Select a lyric line and click **Auto** (or edit custom `|` delimiters in the split box and press `Enter`). Click **Frame Lyric** to zoom the main Sequence Timeline cleanly around the active lyric line.
+2. Choose your tag type (`\kf` smooth sweep, `\k` instant fill, or `\ko` outline fill), optional latency offset (ms), and Anchor mode.
+3. Start playback (`Space`) and tap **`T`** on each syllable beat (`M` remains dedicated to Timeline Markers with zero collision!). Draggable amber syllable dividers appear directly on the main Sequence Timeline's `A1` waveform AND in the Karaoke Studio's zoomed view.
+4. Press **`Backspace`** or **`Ctrl+Z`** to undo the last tap, click any syllable chip to seek/rewind to it, and press **`Shift+T`** (or click **Finish [Shift+T]**) to finalize and auto-advance to the next lyric line.
 
-### Tab 2: Fansub FX (Non-Destructive)
-Generate multi-layer anime OP/ED effects from timed karaoke lines without losing your original timing:
-- **Presets**: `Smooth Glow Sweep`, `Fansub Pop Bounce`, `Float Drift OP/ED`, `Neon Bloom Dual-Layer`, `Slide Cascade`, and `Clean Light Sweep` (YouTube/mobile friendly).
+### Tab 2: Fansub FX (Non-Destructive) & LuaJIT Style/FX Scripts
+Generate multi-layer anime OP/ED effects from timed karaoke lines without losing your original timing or typography overrides:
+- **Presets**: `Smooth Glow Sweep`, `Fansub Pop Bounce`, `Float Drift OP/ED`, `Neon Bloom Dual-Layer`, `Slide Cascade`, and `Clean Light Sweep` (with automatic neighbor lead-in/out clamping to prevent consecutive lyric overlap).
+- **LuaJIT Style & FX Scripts (`Ctrl+Shift+L` / **Subtitle → Lua Style & FX Scripts...**)**: Write, load, save, and run sandboxed LuaJIT 5.1 scripts (supporting both Aegisub Automation 4 `aegisub.register_macro` and Takari `apply(subtitles, selected, styles)` scripts) to define `[V4+ Styles]` programmatically or generate custom karaoke/title FX, complete with 4 built-in templates and 1-click Undo.
 - **Customization**: Position slot (`Bottom Default`, `Top OP`, `Center Hero`), Base/Highlight/Glow colors, glow blur, pop scale %, fade in/out, and lead-in/out.
 - **Safe Revert**: Generated lines are tagged with `Effect="takari-fx"` while your original timed lines are preserved as `Comment` lines with `Effect="karaoke"`. Click **Revert FX** at any time to strip generated FX and restore your original Dialogue lines verbatim.
 

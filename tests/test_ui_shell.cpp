@@ -1,3 +1,4 @@
+#include "automation/LuaScriptEngine.hpp"
 #include "core/AssDocument.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "ui/app/MainWindow.hpp"
@@ -915,6 +916,90 @@ private slots:
         const QStringList args = dlg.buildFfmpegArguments(QStringLiteral("C:/tmp/test.ass"));
         QVERIFY(args.contains(QStringLiteral("-vf")));
         QVERIFY(args.contains(QStringLiteral("ass=filename=C\\:/tmp/test.ass")));
+    }
+
+    void testOverhaulPersistentMultiSelectToolsKeyframesAudioScrubAndLua() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. TakariDockTitleBar must advertise non-zero 26px sizeHint so Qt 6 QDockWidgetLayout never overlaps content
+        const auto titleBars = win.findChildren<TakariDockTitleBar*>();
+        QVERIFY(!titleBars.isEmpty());
+        for (const auto* bar : titleBars) {
+            QCOMPARE(bar->sizeHint().height(), 26);
+            QCOMPARE(bar->minimumSizeHint().height(), 26);
+        }
+
+        // 2. ScrubDoubleSpinBox enforces Enter-to-apply (keyboardTracking == false)
+        QVERIFY(!win.effectControls()->fontSizeSpin()->keyboardTracking());
+        QVERIFY(!win.effectControls()->posXSpin()->keyboardTracking());
+
+        // 3. Persistent multi-select & mixed-position safety (must NOT drop selection or write -4096)
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\pos(100,200)}Line 1"));
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\pos(400,200)}Line 2"));
+        win.insertLineAfterSelected();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\pos(700,200)}Line 3"));
+
+        win.selectRows({0, 1, 2}, 0);
+        QCOMPARE(win.selectedRows().size(), size_t{3});
+
+        // Edit font size across all 3 selected lines -> selection must stay persistent at 3 rows
+        win.effectControls()->fontSizeSpin()->setValue(60.0);
+        QCOMPARE(win.selectedRows().size(), size_t{3});
+        QVERIFY(win.model()->eventAt(0)->text.find("\\fs60") != std::string::npos);
+        QVERIFY(win.model()->eventAt(2)->text.find("\\fs60") != std::string::npos);
+
+        // Edit Y when X is mixed -> each clip keeps its own X (never -4096!) and updates Y to 350
+        win.effectControls()->posYSpin()->setValue(350.0);
+        QCOMPARE(win.selectedRows().size(), size_t{3});
+        QVERIFY(win.model()->eventAt(0)->text.find("\\pos(100,350)") != std::string::npos);
+        QVERIFY(win.model()->eventAt(1)->text.find("\\pos(400,350)") != std::string::npos);
+        QVERIFY(win.model()->eventAt(2)->text.find("\\pos(700,350)") != std::string::npos);
+
+        // 4. Raw ASS editing on karaoke lines must commit (never silently dropped)
+        win.selectRow(0);
+        win.rawAssEditor()->setEditorMode(SubtitleEditorMode::RawAss);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\kf30}Fu{\\kf30}ke"));
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\kf30}Fu{\\kf30}ke"));
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\kf40}Fu{\\kf30}ke"));
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\kf40}Fu{\\kf30}ke"));
+
+        // 5. KeymapRegistry: Shift+A (TrackSelectBackward), B (Ripple), U (Slide), M (Marker) vs T (KaraokeTap), Shift+S (AudioScrub)
+        KeymapRegistry km;
+        QKeyEvent shiftA(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier);
+        QCOMPARE(km.resolve(&shiftA, false, false, false), std::optional<ShortcutAction>(ShortcutAction::ToolTrackSelectBackward));
+        QKeyEvent keyB(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier);
+        QCOMPARE(km.resolve(&keyB, false, false, false), std::optional<ShortcutAction>(ShortcutAction::ToolRippleEdit));
+        QKeyEvent keyU(QEvent::KeyPress, Qt::Key_U, Qt::NoModifier);
+        QCOMPARE(km.resolve(&keyU, false, false, false), std::optional<ShortcutAction>(ShortcutAction::ToolSlide));
+        QKeyEvent keyM(QEvent::KeyPress, Qt::Key_M, Qt::NoModifier);
+        QCOMPARE(km.resolve(&keyM, false, false, false), std::optional<ShortcutAction>(ShortcutAction::AddMarker));
+        QKeyEvent keyT(QEvent::KeyPress, Qt::Key_T, Qt::NoModifier);
+        QCOMPARE(km.resolve(&keyT, false, false, false), std::optional<ShortcutAction>(ShortcutAction::KaraokeTap));
+        QKeyEvent shiftT(QEvent::KeyPress, Qt::Key_T, Qt::ShiftModifier);
+        QCOMPARE(km.resolve(&shiftT, false, false, false), std::optional<ShortcutAction>(ShortcutAction::KaraokeFinalize));
+        QKeyEvent shiftS(QEvent::KeyPress, Qt::Key_S, Qt::ShiftModifier);
+        QCOMPARE(km.resolve(&shiftS, false, false, false), std::optional<ShortcutAction>(ShortcutAction::ToggleAudioScrubbing));
+
+        // 6. Audio Scrubbing toggle stays synchronized across MainWindow, TimelinePanel & ProgramMonitor
+        QVERIFY(!win.isAudioScrubbingEnabled());
+        win.setAudioScrubbingEnabled(true);
+        QVERIFY(win.isAudioScrubbingEnabled());
+        QVERIFY(win.timeline()->isAudioScrubbingEnabled());
+        QVERIFY(win.programMonitor()->isAudioScrubbingEnabled());
+
+        // 7. LuaJIT Style/FX script execution (built-in Anime Style Pack template)
+        const auto templates = aegicut::automation::builtinLuaScriptTemplates();
+        QVERIFY(!templates.empty());
+        AssDocument luaDoc = win.model()->document();
+        const auto luaRes = aegicut::automation::runLuaScript(luaDoc, {0}, 0, templates.front().sourceCode);
+        QVERIFY2(luaRes.ok, luaRes.errorMessage.c_str());
+        QVERIFY(luaRes.changed);
+        QVERIFY(luaDoc.findStyle("Dialogue_Anime") != nullptr);
+        QCOMPARE(QString::fromStdString(luaDoc.eventAt(0).style), QStringLiteral("Dialogue_Anime"));
     }
 };
 

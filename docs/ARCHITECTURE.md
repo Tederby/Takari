@@ -9,18 +9,18 @@ Takari is structured into four static libraries plus the thin `Takari` executabl
 ```text
 Takari (src/main.cpp)
  ├── aegicut_ui          (Qt 6 Widgets, OpenGLWidgets, Svg)
- │    ├── aegicut_core   (Pure C++20 — ZERO Qt / media / GUI dependencies)
- │    └── aegicut_media  (Qt 6 Widgets/OpenGLWidgets, libmpv, libass, FFmpeg)
- └── aegicut_automation  (LuaJIT — placeholder runtime hook)
+ │    ├── aegicut_core       (Pure C++20 — ZERO Qt / media / GUI dependencies)
+ │    ├── aegicut_media      (aegicut_core, Qt 6 Widgets/OpenGLWidgets, libmpv, libass, FFmpeg)
+ │    └── aegicut_automation (aegicut_core, LuaJIT — zero Qt dependency)
 ```
 
 ### Strict Layer Boundaries
 | Target | Directory | Allowed Dependencies | Invariants |
 | :--- | :--- | :--- | :--- |
 | `aegicut_core` | `src/core/` | C++20 standard library only | **Zero Qt, zero FFmpeg/libmpv, zero GUI includes.** Must compile and unit-test standalone on any C++20 toolchain. Lossless `.ass`/`.ssa` round-trip preservation (BOM, CRLF/LF, unknown sections, untouched override tags). |
-| `aegicut_media` | `src/media/` | `aegicut_core`, Qt 6 (`Widgets`, `OpenGLWidgets`), `libass`, `libmpv`, FFmpeg (`libavformat`, `libavcodec`, `libavutil`, `libswscale`, `libswresample`) | Video playback (`MpvVideoWidget`), background PCM waveform + 64-bin FFT spectrogram + keyframe extraction (`AudioWaveformExtractor`), and embedded subtitle stream probing/extraction (`MkvSubtitleExtractor`). |
-| `aegicut_automation` | `src/automation/` | `LuaJIT` | Currently houses `AutomationPlaceholder.cpp` (`luajitVersion()`). |
-| `aegicut_ui` | `src/ui/` | `aegicut_core`, `aegicut_media`, Qt 6 (`Widgets`, `OpenGLWidgets`, `Svg`) | Scoped into `app/`, `models/`, `widgets/`, `panels/`, and `dialogs/`. All document mutations go through `QUndoStack` commands. |
+| `aegicut_media` | `src/media/` | `aegicut_core`, Qt 6 (`Widgets`, `OpenGLWidgets`), `libass`, `libmpv`, FFmpeg (`libavformat`, `libavcodec`, `libavutil`, `libswscale`, `libswresample`) | Video playback & short-burst audio scrubbing (`MpvVideoWidget`), background PCM waveform + 64-bin FFT spectrogram + keyframe extraction (`AudioWaveformExtractor`), and embedded subtitle stream probing/extraction (`MkvSubtitleExtractor`). |
+| `aegicut_automation` | `src/automation/` | `aegicut_core`, `LuaJIT` | Sandboxed LuaJIT 5.1 Automation 4 & Takari Style/FX runtime (`LuaScriptEngine`) with instruction-count watchdog, bundled templates, and zero Qt dependencies. |
+| `aegicut_ui` | `src/ui/` | `aegicut_core`, `aegicut_media`, `aegicut_automation`, Qt 6 (`Widgets`, `OpenGLWidgets`, `Svg`) | Scoped into `app/`, `models/`, `widgets/`, `panels/`, and `dialogs/`. All document mutations go through `QUndoStack` (`EditEventCommand`, `BatchEditEventsCommand`, `DocumentSnapshotCommand`). |
 
 ---
 
@@ -32,17 +32,22 @@ Takari (src/main.cpp)
 - `OverrideTag.{hpp,cpp}` — AST parser/serializer for `{...}` override blocks (`\pos`, `\move`, `\org`, `\clip`/`\iclip`, `\fscx`/`\fscy`, `\frz`/`\frx`/`\fry`, `\bord`, `\shad`, `\blur`, `\fad`, `\t(...)`, colors, alignment, default anchor calculation).
 - `AssStyle.{hpp,cpp}` & `AssEvent.{hpp,cpp}` — `[V4+ Styles]` and `[Events]` record models.
 - `AssDocument.{hpp,cpp}` — Lossless `.ass`/`.ssa` document DOM preserving script info, project garbage, embedded fonts/graphics, extradata, and line endings.
-- `TimelineOps.{hpp,cpp}` — Pure timeline editing primitives (split, trim start/end, rolling edit boundary, nudge, layer shift, ripple delete, join, sort, overlap sub-lane layout calculation).
-- `KaraokeEngine.{hpp,cpp}` — Auto-syllabifier (English/Romaji/CJK/pipe-delimited), live `KaraokeTapSession` state machine, `\k`/`\kf`/`\ko` generation and stripping.
-- `KaraokeFxEngine.{hpp,cpp}` — Non-destructive multi-layer Fansub Karaoke FX generator (`Effect="takari-fx"` / preserved Comment `Effect="karaoke"` sources) and Sign/Title animation presets.
+- `TimelineOps.{hpp,cpp}` — Pure timeline editing primitives (split, trim start/end, ripple edit edge, rolling edit boundary, slide clip, nudge, layer shift, merged-interval ripple delete, join, sort, overlap sub-lane layout calculation).
+- `KaraokeEngine.{hpp,cpp}` — Auto-syllabifier (English/Romaji/CJK/pipe-delimited), live `KaraokeTapSession` state machine with centisecond sum rounding invariant, `\k`/`\kf`/`\ko` generation and stripping.
+- `KaraokeFxEngine.{hpp,cpp}` — Non-destructive multi-layer Fansub Karaoke FX generator (`Effect="takari-fx"` / preserved Comment `Effect="karaoke"` sources, preserving source typography overrides & clamping neighbor overlaps) and Sign/Title animation presets.
+- `KeyframeEngine.{hpp,cpp}` — Pure C++20 keyframe & interpolation compiler (`Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `Hold`, `Overshoot`, `CustomAccel`) compiling to standard ASS `\t(...)` / `\move(...)` tags with lossless `{takari:kf:...}` comment metadata round-trip and raw `\t(...)` import.
 - `TimingProcessor.{hpp,cpp}` — Shift Times (ms/frames) and 3-stage Timing Post-Processor (lead-in/out, close short gaps, keyframe snapping).
 - `ResampleEngine.{hpp,cpp}` — Resolution resampling for PlayResX/PlayResY changes.
 - `QcAnalyzer.{hpp,cpp}` — Automated script QC auditor (CPS, overlaps, invalid durations, missing styles, whitespace) and safe auto-cleanups.
 - `SubtitleFormats.{hpp,cpp}` — Import/export converters for `.srt`, `.vtt`, YouTube `.ytt`/`.srv3`, and plain `.txt`.
 - `FrameTimeIndex.{hpp,cpp}` — CFR/VFR frame index and keyframe time lookup.
 
+### `src/automation/` (LuaJIT Scripting Engine)
+- `LuaScriptEngine.{hpp,cpp}` — Sandboxed LuaJIT 5.1 runtime exposing `subtitles[]` (with pre-parsed karaoke `syllables[]`), `styles[]`, `selected_lines[]`, `aegisub.register_macro` / `aegisub.debug.out` / `aegisub.set_undo_point`, `takari.{color,style_color,easing,parse_karaoke}`, instruction-count timeout watchdog, and 4 built-in style/karaoke FX templates.
+- `AutomationPlaceholder.cpp` — `luajitVersion()` version helper.
+
 ### `src/media/` (Playback & Extraction)
-- `MpvVideoWidget.{hpp,cpp}` — `QOpenGLWidget` hosting `libmpv` render API (`mpv_render_context`), live memory-loaded ASS subtitle reloading, hardware decode mode switching (`AutoCopy`, `AutoSafe`, `Software`), and audio track enumeration.
+- `MpvVideoWidget.{hpp,cpp}` — `QOpenGLWidget` hosting `libmpv` render API (`mpv_render_context`), live memory-loaded ASS subtitle reloading, hardware decode mode switching (`AutoCopy`, `AutoSafe`, `Software`), audio track enumeration, and burst-audio scrubbing (`previewAudioScrubMs`).
 - `AudioWaveformExtractor.{hpp,cpp}` — Threaded FFmpeg decoder producing PCM peaks, 64-bin FFT spectrogram data, audio stream metadata, and video keyframe timestamps.
 - `MkvSubtitleExtractor.{hpp,cpp}` — FFmpeg stream prober and extractor converting embedded MKV/MP4 ASS/SSA/SRT/WebVTT subtitle tracks directly into `core::AssDocument`.
 
@@ -58,27 +63,27 @@ Takari (src/main.cpp)
     - `MainWindowSelection.cpp` — Single/multi-row selection synchronization across Grid, Timeline, Effect Controls, Raw Editor, and Overlay; Selection Follows Playhead.
     - `MainWindowEditing.cpp` — Live-cut split/trim, razor splits, frame nudging, layer moves, insert/delete/ripple-delete/duplicate/join/sort/style assignment.
     - `MainWindowKaraoke.cpp` — Karaoke Tap Mode session lifecycle, custom pipe splits, syllable chip seeking, live boundary drag, undo/finalize tap, and non-destructive Karaoke FX apply/revert.
-    - `MainWindowDialogs.cpp` — Style Manager, Timing Tools, Find/Replace, Script Properties/Resample, and QC safe cleanups.
+    - `MainWindowDialogs.cpp` — Style Manager, Timing Tools, Find/Replace, Script Properties/Resample, Lua Style/FX Studio (`LuaScriptsDialog`), and QC safe cleanups.
   - `KeymapRegistry.{hpp,cpp}` — Data-driven shortcut resolution supporting **Premiere Pro (Default)** and **Aegisub Classic** profiles with typing-safe global bindings.
 - `models/`:
   - `SubtitleTableModel.{hpp,cpp}` — `QAbstractTableModel` wrapping `core::AssDocument` with row-level `eventModified` and `documentReset` notifications.
-  - `UndoCommands.{hpp,cpp}` — `QUndoCommand` implementations (`EditEventCommand` with `EditMergeGroup` coalescing, `InsertEventCommand`, `RemoveEventCommand`, `DocumentSnapshotCommand`).
+  - `UndoCommands.{hpp,cpp}` — `QUndoCommand` implementations (`EditEventCommand`, selection-preserving `BatchEditEventsCommand`, `InsertEventCommand`, `RemoveEventCommand`, `DocumentSnapshotCommand`).
 - `widgets/`:
-  - `NleWidgets.{hpp,cpp}` — `WorkspaceSwitcherBar`, `CollapsibleSection`, `ScrubDoubleSpinBox`, `ScrubSpinBox`, and `installWheelScrollGuard`.
-  - `VideoOverlayWidget.{hpp,cpp}` — Transparent on-video Visual Typesetting gizmo layer (`\pos`/`\move`, `\fscx`/`\fscy`, `\frz`/`\org`, `\clip`/`\iclip`, RGB Eyedropper, Action/Title safe margins).
+  - `NleWidgets.{hpp,cpp}` — `WorkspaceSwitcherBar`, `CollapsibleSection`, Enter-to-apply `ScrubDoubleSpinBox` / `ScrubSpinBox`, and `installWheelScrollGuard`.
+  - `VideoOverlayWidget.{hpp,cpp}` — Transparent on-video multi-clip Visual Typesetting gizmo layer (`\pos`/`\move`, `\fscx`/`\fscy`, `\frz`/`\org`, `\clip`/`\iclip`, cached-frame RGB Eyedropper, Action/Title safe margins, handle hit-miss rejection, and Escape rollback).
 - `panels/`:
-  - `ProgramMonitorPanel.{hpp,cpp}` — Central video viewport (`QStackedWidget` + `MpvVideoWidget` + `VideoOverlayWidget`), independent `MonitorScrubBar`, transport controls, and visual typesetting toolbar.
-  - `TimelineCanvas.{hpp,cpp}` — `TimelineZoomScrollBar` and `TimelineCanvasWidget` (ruler, overlap sub-lanes, clip boxes, playhead, markers, PCM waveform / FFT spectrogram rendering).
-  - `TimelineInteraction.cpp` — `TimelineCanvasWidget` hit-testing, magnetic snapping, drag/trim/rolling-edit/razor/marquee/pan/wheel-zoom, context menus, and `cancelActiveDrag()`.
-  - `TimelinePanel.{hpp,cpp}` — Timeline header controls, vertical Premiere tool palette (`V/A/N/C/H/Z`), zoom scrollbar sync, and Karaoke Workbench coordination.
+  - `ProgramMonitorPanel.{hpp,cpp}` — Central video viewport (`QStackedWidget` + `MpvVideoWidget` + `VideoOverlayWidget`), independent `MonitorScrubBar`, transport controls, audio scrub forwarding, and visual typesetting toolbar.
+  - `TimelineCanvas.{hpp,cpp}` — `TimelineZoomScrollBar` and `TimelineCanvasWidget` (ruler, overlap sub-lanes, clip boxes, integrated karaoke A1 syllable dividers, floating drag HUD, playhead, markers, PCM waveform / FFT spectrogram rendering).
+  - `TimelineInteraction.cpp` — 2D `HoverZone` wheel/mouse routing, magnetic snapping, drag/multi-trim/ripple-edit/rolling-edit/slide/razor/zoom-marquee/pan, clip/empty-lane/A1 context menus, and `cancelActiveDrag()`.
+  - `TimelinePanel.{hpp,cpp}` — Timeline header controls (Snap, Follow, Cut, Marker, Spectrum, Audio Scrub, Karaoke, Zoom), vertical 9-tool Premiere palette (`V/A/Shift+A/B/N/C/U/H/Z`), zoom scrollbar sync, and Karaoke Workbench coordination.
   - `SubtitleGridPanel.{hpp,cpp}` — Filterable/sortable subtitle table panel with quick-filter bar and context actions.
-  - `EffectControlsPanel.{hpp,cpp}` + `EffectControlsSections.cpp` — Collapsible multi-clip inspector (`Typography`, `Appearance`, `Transform & Anchor`, `Animation, Fade & 3D`) with mixed-value handling and undo coalescing.
-  - `KaraokeWorkbenchPanel.{hpp,cpp}` — Dockable Karaoke Studio (`Timing` tab with `KaraokeSyllableStripWidget` + `KaraokeZoomedAudioWidget`, and `Fansub FX` tab).
-  - `RawAssEditorPanel.{hpp,cpp}` — Dual-view Clean Text / Raw ASS editor with live override syntax validation and quick tag insertion.
-  - `QcReviewPanel.{hpp,cpp}` — Live `QcAuditorPanel` with severity filter, jump-to-issue list, and finishing tool shortcuts.
-  - `ExportHubPanel.{hpp,cpp}` — Script health summary and 1-click multi-format import/export deliverable hub.
+  - `EffectControlsPanel.{hpp,cpp}` + `EffectControlsSections.cpp` — Collapsible multi-clip inspector (`Typography`, `Appearance`, `Transform & Anchor`, `Animation, Fade & 3D`, `Keyframes & Interpolation` with `KeyframeTrackStrip` & `KeyframeCurvePreview`) with full mixed-value handling and persistent multi-selection.
+  - `KaraokeWorkbenchPanel.{hpp,cpp}` — Dockable Karaoke Studio (`Timing` tab with `KaraokeSyllableStripWidget`, `KaraokeZoomedAudioWidget`, and `Frame Lyric` timeline sync; `Fansub FX` tab with `Lua FX...` launcher).
+  - `RawAssEditorPanel.{hpp,cpp}` — Dual-view Clean Text / Raw ASS editor with mid-line override preservation, full karaoke Raw ASS/metadata editing, live override syntax validation, and quick tag insertion.
+  - `QcReviewPanel.{hpp,cpp}` — Live `QcAuditorPanel` with dynamic `ok`/`warn`/`error` badge, severity filter, jump-to-issue list, and finishing tool shortcuts.
+  - `ExportHubPanel.{hpp,cpp}` — Dynamic script health summary and 1-click multi-format import/export deliverable hub.
 - `dialogs/`:
-  - `StyleManagerDialog.{hpp,cpp}`, `TimingToolsDialog.{hpp,cpp}`, `FindReplaceDialog.{hpp,cpp}`, `ScriptPropertiesDialog.{hpp,cpp}`, `VideoExportDialog.{hpp,cpp}`.
+  - `StyleManagerDialog.{hpp,cpp}`, `TimingToolsDialog.{hpp,cpp}`, `FindReplaceDialog.{hpp,cpp}`, `ScriptPropertiesDialog.{hpp,cpp}`, `VideoExportDialog.{hpp,cpp}`, `LuaScriptsDialog.{hpp,cpp}`.
 
 ---
 
