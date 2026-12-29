@@ -77,13 +77,7 @@ void VideoOverlayWidget::setToolMode(VisualToolMode mode) {
     m_dragHandle = DragHandle::None;
     m_dragModified = false;
     updateMouseTransparency();
-    if (m_mode == VisualToolMode::Eyedropper) {
-        setCursor(Qt::CrossCursor);
-    } else if (m_mode == VisualToolMode::Off) {
-        setCursor(Qt::ArrowCursor);
-    } else {
-        setCursor(Qt::CrossCursor);
-    }
+    setCursor(m_mode == VisualToolMode::Off ? Qt::ArrowCursor : Qt::CrossCursor);
     update();
 }
 
@@ -223,12 +217,12 @@ void VideoOverlayWidget::togglePosMoveOnActiveLine() {
         emit statusMessage(QStringLiteral("Converted \\move to static \\pos"));
     } else {
         const QPointF anchor = resolveAnchorScript(*cur);
-        core::AssMove mv;
-        mv.x1 = anchor.x();
-        mv.y1 = anchor.y();
-        mv.x2 = std::min(static_cast<double>(m_playResX - 20), anchor.x() + 140.0);
-        mv.y2 = anchor.y();
-        rt.setMove(mv);
+        core::AssMove newMove;
+        newMove.x1 = anchor.x();
+        newMove.y1 = anchor.y();
+        newMove.x2 = std::min(static_cast<double>(m_playResX - 20), anchor.x() + 140.0);
+        newMove.y2 = anchor.y();
+        rt.setMove(newMove);
         updated.text = rt.serialize();
         m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, QStringLiteral("Convert \\pos to \\move")));
         emit statusMessage(QStringLiteral("Converted \\pos to animated \\move path — drag blue Start & amber End handles"));
@@ -537,10 +531,8 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
         const double armY = std::clamp((m_origScaleY / 100.0) * kScaleArmPx, 24.0, 260.0);
         const QPointF hx(anchorW.x() + armX, anchorW.y());
         const QPointF hy(anchorW.x(), anchorW.y() - armY);
-        const QPointF hc(anchorW.x() + armX, anchorW.y() - armY);
         if (distSq(pos, hx) <= hitSq) m_dragHandle = DragHandle::ScaleX;
         else if (distSq(pos, hy) <= hitSq) m_dragHandle = DragHandle::ScaleY;
-        else if (distSq(pos, hc) <= hitSq) m_dragHandle = DragHandle::ScaleUniform;
         else m_dragHandle = DragHandle::ScaleUniform;
     } else if (m_mode == VisualToolMode::RotateOrigin) {
         m_origRotZ = rt.rotationZ().value_or(st ? st->angle : 0.0);

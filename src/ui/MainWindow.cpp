@@ -3995,7 +3995,7 @@ bool MainWindow::extractSubtitleFromMedia(const QString& mediaPath) {
         if (!ok) {
             return false;
         }
-        const int idx = labels.indexOf(picked);
+        const qsizetype idx = labels.indexOf(picked);
         if (idx >= 0 && idx < textTracks.size()) {
             chosen = textTracks[idx];
         }

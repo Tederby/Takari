@@ -462,7 +462,7 @@ void VideoExportDialog::cancelExport() {
 
 void VideoExportDialog::handleProcessStdout() {
     m_stdoutBuffer += QString::fromUtf8(m_process->readAllStandardOutput());
-    int nlIdx = m_stdoutBuffer.indexOf(QLatin1Char('\n'));
+    qsizetype nlIdx = m_stdoutBuffer.indexOf(QLatin1Char('\n'));
     while (nlIdx >= 0) {
         const QString line = m_stdoutBuffer.left(nlIdx).trimmed();
         m_stdoutBuffer.remove(0, nlIdx + 1);

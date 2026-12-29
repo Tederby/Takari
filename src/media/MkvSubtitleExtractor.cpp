@@ -182,7 +182,10 @@ std::string buildAssHeaderBase(const AVCodecContext* decCtx) {
         header += "\n[Events]\n"
                   "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
     } else {
-        const size_t evPos = header.find("[Events]");
+        size_t evPos = header.find("[Events]");
+        if (evPos == std::string::npos) {
+            evPos = header.find("[events]");
+        }
         const size_t searchFrom = (evPos != std::string::npos) ? evPos : 0;
         if (header.find("Format:", searchFrom) == std::string::npos) {
             header += "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
