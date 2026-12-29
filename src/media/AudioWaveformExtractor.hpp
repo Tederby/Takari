@@ -35,6 +35,7 @@ struct AudioAnalysisData {
     int peaksPerSecond{200};                 // 5ms per peak bucket
     std::vector<float> peakMin;              // [-1.0 .. 0.0]
     std::vector<float> peakMax;              // [ 0.0 .. 1.0]
+    std::shared_ptr<const std::vector<int16_t>> scrubPcm16; // 16kHz mono PCM for zero-latency audio scrubbing
 
     // Compact FFT Spectrogram (normalized 0..255 dB magnitudes)
     int spectrogramBins{64};

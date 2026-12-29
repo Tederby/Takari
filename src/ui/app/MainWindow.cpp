@@ -228,6 +228,7 @@ MainWindow::MainWindow(QWidget* parent)
                     if (data->durationMs > 0) {
                         m_programMonitor->setTimelineDurationMs(data->durationMs);
                     }
+                    m_programMonitor->setAudioScrubData(data->sampleRate, data->scrubPcm16);
                     if (m_karaokeWorkbench) {
                         m_karaokeWorkbench->setAudioAnalysis(data);
                     }
@@ -245,6 +246,7 @@ MainWindow::MainWindow(QWidget* parent)
                     statusBar()->showMessage(msg, 5000);
                 } else {
                     m_keyframeTimesMs.clear();
+                    m_programMonitor->setAudioScrubData(16000, nullptr);
                     if (m_karaokeWorkbench) {
                         m_karaokeWorkbench->setAudioAnalysis(nullptr);
                     }

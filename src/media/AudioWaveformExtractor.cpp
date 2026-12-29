@@ -460,6 +460,14 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
             result->peakMax[b] = mx;
         }
 
+        // Retain compact 16kHz mono int16 PCM for instant click-free audio scrubbing
+        auto pcm16 = std::make_shared<std::vector<int16_t>>(monoPcm.size());
+        for (size_t i = 0; i < monoPcm.size(); ++i) {
+            const float sample = std::clamp(monoPcm[i], -1.0f, 1.0f);
+            (*pcm16)[i] = static_cast<int16_t>(std::lround(sample * 32767.0f));
+        }
+        result->scrubPcm16 = std::move(pcm16);
+
         computeSpectrogram(monoPcm, *result);
     }
 

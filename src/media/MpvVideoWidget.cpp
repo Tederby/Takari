@@ -638,20 +638,22 @@ void MpvVideoWidget::scrubAudioAtMs(int64_t ms, int burstMs) {
     if (!m_audioScrubEnabled || !m_paused || !m_mediaLoaded || !m_mpv || m_offscreenMode) {
         return;
     }
-    if (m_scrubThrottleClock.isValid() && m_scrubThrottleClock.elapsed() < 45) {
+    if (m_scrubThrottleClock.isValid() && m_scrubThrottleClock.elapsed() < 55) {
         return;
     }
     m_scrubThrottleClock.restart();
     const int64_t clamped = std::max<int64_t>(0, ms);
-    const QByteArray secStr = QByteArray::number(static_cast<double>(clamped) / 1000.0, 'f', 3);
-    const char* cmd[] = {"seek", secStr.constData(), "absolute", "exact", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    if (std::abs(clamped - m_positionMs) > 8) {
+        const QByteArray secStr = QByteArray::number(static_cast<double>(clamped) / 1000.0, 'f', 3);
+        const char* cmd[] = {"seek", secStr.constData(), "absolute", "exact", nullptr};
+        mpv_command_async(m_mpv, 0, cmd);
+    }
 
     m_scrubBurstActive = true;
     int playFlag = 0;
     mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &playFlag);
     if (m_scrubBurstTimer) {
-        m_scrubBurstTimer->start(std::clamp(burstMs, 35, 160));
+        m_scrubBurstTimer->start(std::clamp(burstMs, 80, 180));
     }
 }
 
@@ -686,23 +688,11 @@ void MpvVideoWidget::stepFrames(int frameDelta) {
     }
     setPaused(true);
 
-    // For +1 forward step with live libmpv, native frame-step advances 1 exact decoded frame
-    // without re-seeking. For backward or multi-frame steps, prefer exact CFR/VFR FrameTimeIndex.
-    if (m_mpv && m_mediaLoaded && frameDelta == 1) {
-        const char* cmd[] = {"frame-step", nullptr};
-        mpv_command_async(m_mpv, 0, cmd);
-        return;
-    }
-
+    // Prefer deterministic CFR/VFR FrameTimeIndex for BOTH forward (+1) and backward (-1) steps
+    // so m_positionMs updates immediately and audio scrubbing always plays the NEW frame timestamp.
     if (!m_frameIndex.empty()) {
         const int64_t targetMs = m_frameIndex.stepFrameTimeMs(m_positionMs, frameDelta);
         seekMs(targetMs);
-        return;
-    }
-
-    if (m_mpv && m_mediaLoaded && frameDelta == -1) {
-        const char* cmd[] = {"frame-back-step", nullptr};
-        mpv_command_async(m_mpv, 0, cmd);
         return;
     }
 
@@ -711,6 +701,16 @@ void MpvVideoWidget::stepFrames(int frameDelta) {
         0,
         m_positionMs + static_cast<int64_t>(std::llround(frameMs * static_cast<double>(frameDelta)))
     );
+
+    if (m_mpv && m_mediaLoaded && frameDelta == 1 && !m_audioScrubEnabled) {
+        m_positionMs = targetMs;
+        m_positionClock.restart();
+        const char* cmd[] = {"frame-step", nullptr};
+        mpv_command_async(m_mpv, 0, cmd);
+        emit positionChanged(m_positionMs);
+        return;
+    }
+
     seekMs(targetMs);
 }
 

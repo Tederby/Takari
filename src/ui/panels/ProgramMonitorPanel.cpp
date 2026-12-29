@@ -367,6 +367,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     // the top-level QWidgetRepaintManager with RHI compositing and segfaults in rhiFlush()
     // on expose. Keep MpvVideoWidget unparented (still live for state/API) in offscreen mode.
     const bool isOffscreen = (QGuiApplication::platformName() == QLatin1String("offscreen"));
+    m_scrubEngine.setOffscreenMode(isOffscreen);
     m_viewportStack->addWidget(placeholderPage);
     if (isOffscreen) {
         m_videoWidget = new media::MpvVideoWidget(nullptr);
@@ -803,6 +804,7 @@ bool ProgramMonitorPanel::loadMedia(const QString& filePath) {
     clearMediaError();
     setEmbeddedFontCount(0);
     setAudioTracks({}, 0);
+    m_scrubEngine.clearPcmBuffer();
 
     // Reveal the QOpenGLWidget BEFORE calling loadMedia() so Qt initializes its
     // OpenGL context promptly instead of racing hidden behind page 0.
@@ -841,6 +843,9 @@ void ProgramMonitorPanel::togglePlayPause() {
 }
 
 void ProgramMonitorPanel::setPaused(bool paused) {
+    if (!paused) {
+        m_scrubEngine.stop();
+    }
     if (m_videoWidget) {
         m_videoWidget->setPaused(paused);
     }
@@ -856,13 +861,31 @@ void ProgramMonitorPanel::setAudioScrubbingEnabled(bool enabled) {
     if (m_videoWidget) {
         m_videoWidget->setAudioScrubbingEnabled(enabled);
     }
+    if (!enabled) {
+        m_scrubEngine.stop();
+    }
 }
 
 bool ProgramMonitorPanel::isAudioScrubbingEnabled() const noexcept {
     return m_videoWidget && m_videoWidget->isAudioScrubbingEnabled();
 }
 
+void ProgramMonitorPanel::setAudioScrubData(int sampleRate, std::shared_ptr<const std::vector<int16_t>> pcm16) {
+    if (pcm16 && !pcm16->empty()) {
+        m_scrubEngine.setPcmBuffer(sampleRate, std::move(pcm16));
+    } else {
+        m_scrubEngine.clearPcmBuffer();
+    }
+}
+
 void ProgramMonitorPanel::scrubAudioAtMs(int64_t ms, int burstMs) {
+    if (!isAudioScrubbingEnabled() || !isPaused()) {
+        return;
+    }
+    if (m_scrubEngine.hasPcmBuffer() && m_scrubEngine.hasNativeAudioOutput()) {
+        m_scrubEngine.playGrainAtMs(ms, burstMs);
+        return;
+    }
     if (m_videoWidget) {
         m_videoWidget->scrubAudioAtMs(ms, burstMs);
     }
@@ -872,7 +895,7 @@ void ProgramMonitorPanel::stepFrames(int delta) {
     if (m_videoWidget) {
         m_videoWidget->stepFrames(delta);
         if (m_videoWidget->isAudioScrubbingEnabled() && m_videoWidget->isPaused()) {
-            m_videoWidget->scrubAudioAtMs(m_videoWidget->positionMs(), 55);
+            scrubAudioAtMs(m_videoWidget->positionMs(), 75);
         }
     }
 }

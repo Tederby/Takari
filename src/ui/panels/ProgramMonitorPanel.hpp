@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/FrameTimeIndex.hpp"
+#include "media/AudioScrubEngine.hpp"
 #include "media/MpvVideoWidget.hpp"
 #include "ui/widgets/VideoOverlayWidget.hpp"
 
@@ -15,6 +16,7 @@
 #include <QWidget>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace aegicut::ui {
@@ -94,6 +96,7 @@ public:
     void seekMs(int64_t ms);
     void setAudioScrubbingEnabled(bool enabled);
     [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept;
+    void setAudioScrubData(int sampleRate, std::shared_ptr<const std::vector<int16_t>> pcm16);
     void scrubAudioAtMs(int64_t ms, int burstMs = 70);
     void stepFrames(int delta);
     void setPlaybackSpeed(double speed);
@@ -152,6 +155,7 @@ private:
     QLabel* m_viewportLabel{nullptr};
     QLabel* m_subtitleOverlayLabel{nullptr};
     media::MpvVideoWidget* m_videoWidget{nullptr};
+    media::AudioScrubEngine m_scrubEngine;
     MonitorScrubBar* m_scrubBar{nullptr};
     QLineEdit* m_timecodeEdit{nullptr};
     QPushButton* m_playButton{nullptr};

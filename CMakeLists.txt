@@ -94,6 +94,7 @@ target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
 # Media engine (libmpv OpenGL video + FFmpeg audio waveform/FFT/keyframes + libass)
 add_library(aegicut_media STATIC
     src/media/MediaEnginePlaceholder.cpp
+    src/media/AudioScrubEngine.cpp
     src/media/AudioWaveformExtractor.cpp
     src/media/MkvSubtitleExtractor.cpp
     src/media/MpvVideoWidget.cpp
@@ -110,6 +111,9 @@ target_link_libraries(aegicut_media
     PRIVATE
         aegicut_warnings
 )
+if(WIN32)
+    target_link_libraries(aegicut_media PRIVATE winmm)
+endif()
 
 # Automation 4 / LuaJIT Style & FX scripting engine (zero Qt dependency)
 add_library(aegicut_automation STATIC
