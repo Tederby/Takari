@@ -306,6 +306,14 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             m_timeline->setTool(TimelineTool::TrackSelectForward);
             statusBar()->showMessage(QStringLiteral("Tool: Track Select Forward (A)"), 1500);
             break;
+        case ShortcutAction::ToolTrackSelectBackward:
+            m_timeline->setTool(TimelineTool::TrackSelectBackward);
+            statusBar()->showMessage(QStringLiteral("Tool: Track Select Backward (Shift+A)"), 1500);
+            break;
+        case ShortcutAction::ToolRippleEdit:
+            m_timeline->setTool(TimelineTool::RippleEdit);
+            statusBar()->showMessage(QStringLiteral("Tool: Ripple Edit (B)"), 1500);
+            break;
         case ShortcutAction::ToolRollingEdit:
             m_timeline->setTool(TimelineTool::RollingEdit);
             statusBar()->showMessage(QStringLiteral("Tool: Rolling Edit (N)"), 1500);
@@ -313,6 +321,10 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
         case ShortcutAction::ToolRazor:
             m_timeline->setTool(TimelineTool::Razor);
             statusBar()->showMessage(QStringLiteral("Tool: Razor (C)"), 1500);
+            break;
+        case ShortcutAction::ToolSlide:
+            m_timeline->setTool(TimelineTool::Slide);
+            statusBar()->showMessage(QStringLiteral("Tool: Slide (U)"), 1500);
             break;
         case ShortcutAction::ToolHand:
             m_timeline->setTool(TimelineTool::Hand);

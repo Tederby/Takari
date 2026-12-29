@@ -160,6 +160,8 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
     // 4. Shift-modified shortcuts (without Ctrl/Alt)
     if (hasShift) {
         switch (key) {
+            case Qt::Key_A:
+                return ShortcutAction::ToolTrackSelectBackward;
             case Qt::Key_Left:
                 return ShortcutAction::StepBack5;
             case Qt::Key_Right:
@@ -258,10 +260,14 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
             return ShortcutAction::ToolSelect;
         case Qt::Key_A:
             return ShortcutAction::ToolTrackSelect;
+        case Qt::Key_B:
+            return ShortcutAction::ToolRippleEdit;
         case Qt::Key_N:
             return ShortcutAction::ToolRollingEdit;
         case Qt::Key_C:
             return ShortcutAction::ToolRazor;
+        case Qt::Key_U:
+            return ShortcutAction::ToolSlide;
         case Qt::Key_H:
             return ShortcutAction::ToolHand;
         case Qt::Key_Z:

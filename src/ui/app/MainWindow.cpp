@@ -547,6 +547,31 @@ void MainWindow::setupDockWorkspace() {
             handleRazorSplit(row, ms);
         }
     });
+    connect(m_timeline, &TimelinePanel::clipInsertRequested, this, [this](int64_t atMs, int assLayer) {
+        if (!m_model || !m_undoStack) return;
+        core::AssEvent ev;
+        ev.start = core::AssTime(std::max<int64_t>(0, atMs));
+        ev.end = ev.start + 3000;
+        ev.layer = std::max(0, assLayer);
+        if (const auto* cur = m_model->eventAt(currentGridSourceRow())) {
+            ev.style = cur->style;
+        }
+        int insertAt = m_model->rowCount();
+        for (int i = 0; i < m_model->rowCount(); ++i) {
+            if (const auto* existing = m_model->eventAt(i); existing && existing->start > ev.start) {
+                insertAt = i;
+                break;
+            }
+        }
+        m_undoStack->push(new InsertEventCommand(m_model, insertAt, ev, QStringLiteral("Insert Subtitle")));
+        selectRow(insertAt);
+        if (m_rawAssEditor) m_rawAssEditor->focusTextEditor(false);
+    });
+    connect(m_timeline, &TimelinePanel::clipDuplicateRequested, this, &MainWindow::duplicateSelectedLines);
+    connect(m_timeline, &TimelinePanel::clipDeleteRequested, this, &MainWindow::deleteSelectedLine);
+    connect(m_timeline, &TimelinePanel::clipRippleDeleteRequested, this, &MainWindow::rippleDeleteSelectedLines);
+    connect(m_timeline, &TimelinePanel::clipToggleCommentRequested, this, &MainWindow::toggleSelectedComment);
+    connect(m_timeline, &TimelinePanel::clipAssignStyleRequested, this, &MainWindow::assignStyleToSelected);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {

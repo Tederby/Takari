@@ -35,9 +35,36 @@ void TimelineCanvasWidget::cancelActiveDrag() {
     m_dragGroupOriginals.clear();
     m_dragGroupDeltaMs = 0;
     m_dragLayerDelta = 0;
+    m_dragTargetAssLayer = -1;
+    m_rippleDeltaMs = 0;
+    m_slideDeltaMs = 0;
     m_activeSnapGuideMs = -1;
+    m_dragHudText.clear();
     setTool(m_tool);
     update();
+}
+
+bool TimelineCanvasWidget::shouldRenderKaraokeDividers() const noexcept {
+    if (m_karaokeTapMs.size() < 2) {
+        return false;
+    }
+    const int64_t spanMs = std::max<int64_t>(10, m_karaokeTapMs.back() - m_karaokeTapMs.front());
+    const double spanPx = (static_cast<double>(spanMs) / 1000.0) * m_pxPerSec;
+    return spanPx >= 36.0;
+}
+
+int TimelineCanvasWidget::assLayerAtY(int y) const {
+    rebuildLaneLayout();
+    const int virtualY = (y - kRulerHeight) + m_verticalScrollPx;
+    if (virtualY < 0 || m_laneLayout.visualLanes.empty()) {
+        return 0;
+    }
+    const int vIdx = std::clamp(
+        virtualY / m_laneHeight,
+        0,
+        static_cast<int>(m_laneLayout.visualLanes.size()) - 1
+    );
+    return m_laneLayout.visualLanes[static_cast<size_t>(vIdx)].assLayer;
 }
 
 
@@ -139,7 +166,7 @@ TimelineCanvasWidget::RollingHit TimelineCanvasWidget::hitTestRollingBoundary(co
 }
 
 int TimelineCanvasWidget::hitTestKaraokeDivider(const QPoint& pos) const {
-    if (m_karaokeTapMs.empty() || pos.x() <= kHeaderWidth) {
+    if (!shouldRenderKaraokeDividers() || pos.x() <= kHeaderWidth) {
         return -1;
     }
     const int audioY = audioLaneTopY();
@@ -404,9 +431,19 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    // Vertical scrollbar drag on right edge of subtitle track area
+    // Vertical scrollbar drag / gutter jump on right edge of subtitle track area
     const QRect vThumb = verticalScrollThumbRect();
     if (!vThumb.isNull() && pos.x() >= width() - 12 && pos.y() > kRulerHeight && pos.y() < kRulerHeight + subtitleViewportHeight()) {
+        if (!vThumb.contains(pos)) {
+            const int maxScroll = maxVerticalScrollPx();
+            const int travel = std::max(1, subtitleViewportHeight() - 4 - vThumb.height());
+            const int targetTop = std::clamp(pos.y() - kRulerHeight - 2 - vThumb.height() / 2, 0, travel);
+            m_verticalScrollPx = std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(targetTop) * static_cast<double>(maxScroll) / static_cast<double>(travel))),
+                0, maxScroll
+            );
+            update();
+        }
         m_dragMode = DragMode::ScrollVertical;
         m_vScrollDragOriginY = pos.y();
         m_vScrollDragOriginPx = m_verticalScrollPx;
@@ -458,13 +495,15 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
     // Clicking outside ruler deselects any selected marker
     m_selectedMarkerIdx = -1;
 
-    // Zoom Tool (Z): click zooms in, Alt+click zooms out anchored on cursor
+    // Zoom Tool (Z): drag marquee region to zoom range to fit, or click / Alt+click to step zoom
     if (m_tool == TimelineTool::Zoom) {
-        const double anchorSec = static_cast<double>(xToTime(pos.x())) / 1000.0;
-        const double factor = ((mods & Qt::AltModifier) != 0) ? (1.0 / 1.4) : 1.4;
-        m_pxPerSec = std::clamp(m_pxPerSec * factor, 8.0, 600.0);
-        m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(pos.x() - kHeaderWidth) / m_pxPerSec);
-        emit viewRangeChanged();
+        m_dragMode = DragMode::ZoomMarquee;
+        m_marqueeOrigin = pos;
+        m_marqueeCurrent = pos;
+        m_dragStartPos = pos;
+        m_dragThresholdCrossed = false;
+        m_lastDragCursorPos = pos;
+        m_dragHudText.clear();
         update();
         return;
     }
@@ -478,6 +517,17 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         m_dragStartPos = pos;
         m_dragThresholdCrossed = false;
         setCursor(Qt::SizeHorCursor);
+        update();
+        return;
+    }
+
+    // Empty V1 (Video/KF) or A1 (Audio) lane click/drag scrubs playhead (NEVER starts subtitle marquee!)
+    if (pos.y() >= videoLaneY) {
+        m_dragMode = DragMode::ScrubPlayhead;
+        const bool shiftSnap = (mods & Qt::ShiftModifier) != 0;
+        const int64_t rawMs = xToTime(pos.x());
+        m_playheadMs = shiftSnap ? applySnap(rawMs, {}) : rawMs;
+        emit playheadScrubbed(m_playheadMs);
         update();
         return;
     }
@@ -514,9 +564,10 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             return;
         }
 
-        if (m_tool == TimelineTool::TrackSelectForward) {
+        if (m_tool == TimelineTool::TrackSelectForward || m_tool == TimelineTool::TrackSelectBackward) {
             const bool singleLayer = (mods & Qt::ShiftModifier) != 0;
-            const bool backward = (mods & Qt::AltModifier) != 0;
+            const bool defaultBackward = (m_tool == TimelineTool::TrackSelectBackward);
+            const bool backward = ((mods & Qt::AltModifier) != 0) ? !defaultBackward : defaultBackward;
             selectTrackForwardFrom(hit.row, singleLayer, backward);
             return;
         }
@@ -527,6 +578,42 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             const int64_t rawMs = xToTime(pos.x());
             const int64_t splitMs = applySnap(rawMs, {hit.row});
             emit razorSplitRequested(hit.row, splitMs);
+            return;
+        }
+
+        if (m_tool == TimelineTool::RippleEdit && hitEv) {
+            setSelectedRow(hit.row);
+            emitSelectionSnapshot();
+            const int x1 = timeToX(hitEv->start.milliseconds());
+            const int x2 = timeToX(hitEv->end.milliseconds());
+            const bool nearerStart = (std::abs(pos.x() - x1) < std::abs(pos.x() - x2));
+            m_dragMode = nearerStart ? DragMode::RippleEditLeft : DragMode::RippleEditRight;
+            m_dragRow = hit.row;
+            m_dragStartPos = pos;
+            m_dragThresholdCrossed = false;
+            m_dragOriginalEvent = *hitEv;
+            m_previewStartMs = hitEv->start.milliseconds();
+            m_previewEndMs = hitEv->end.milliseconds();
+            m_rippleDeltaMs = 0;
+            m_activeSnapGuideMs = -1;
+            setCursor(Qt::SizeHorCursor);
+            update();
+            return;
+        }
+
+        if (m_tool == TimelineTool::Slide && hitEv) {
+            setSelectedRow(hit.row);
+            emitSelectionSnapshot();
+            m_dragMode = DragMode::SlideClip;
+            m_dragRow = hit.row;
+            m_dragStartPos = pos;
+            m_dragThresholdCrossed = false;
+            m_dragOriginalEvent = *hitEv;
+            m_dragAnchorMs = xToTime(pos.x());
+            m_slideDeltaMs = 0;
+            m_activeSnapGuideMs = -1;
+            setCursor(Qt::SizeHorCursor);
+            update();
             return;
         }
 
@@ -543,7 +630,7 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             return;
         }
 
-        // Preserve multi-selection if clicking an already-selected clip to group-drag it
+        // Preserve multi-selection if clicking an already-selected clip to group-drag or group-trim it
         if (!m_selectedRows.contains(hit.row)) {
             m_selectedRows.clear();
             m_selectedRows.insert(hit.row);
@@ -555,10 +642,7 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         }
 
         if (const auto* ev = m_model->eventAt(hit.row)) {
-            const bool multiSelected = m_selectedRows.size() > 1;
-            m_dragMode = (multiSelected && hit.edgeMode != DragMode::MoveClips)
-                             ? DragMode::MoveClips
-                             : hit.edgeMode;
+            m_dragMode = hit.edgeMode;
             m_dragRow = hit.row;
             m_dragStartPos = pos;
             m_dragThresholdCrossed = false;
@@ -570,12 +654,11 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             m_activeSnapGuideMs = -1;
             m_dragGroupDeltaMs = 0;
             m_dragLayerDelta = 0;
+            m_dragTargetAssLayer = ev->layer;
             m_dragGroupOriginals.clear();
-            if (m_dragMode == DragMode::MoveClips) {
-                for (const int r : m_selectedRows) {
-                    if (const auto* sev = m_model->eventAt(r); sev && !isLayerLocked(sev->layer)) {
-                        m_dragGroupOriginals.emplace(r, *sev);
-                    }
+            for (const int r : m_selectedRows) {
+                if (const auto* sev = m_model->eventAt(r); sev && !isLayerLocked(sev->layer)) {
+                    m_dragGroupOriginals.emplace(r, *sev);
                 }
             }
             update();
@@ -583,7 +666,12 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    // Empty area below ruler: Marquee / Rubber-Band selection (does NOT move playhead)
+    // Do not clear selection with marquee when non-Select tools click empty subtitle area
+    if (m_tool != TimelineTool::Select) {
+        return;
+    }
+
+    // Empty subtitle area: Marquee / Rubber-Band selection (does NOT move playhead)
     m_dragMode = DragMode::MarqueeSelect;
     m_marqueeOrigin = pos;
     m_marqueeCurrent = pos;
@@ -662,6 +750,23 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+    if (m_dragMode == DragMode::ZoomMarquee) {
+        m_marqueeCurrent = pos;
+        m_lastDragCursorPos = pos;
+        if (!m_dragThresholdCrossed && std::abs(pos.x() - m_dragStartPos.x()) >= 8) {
+            m_dragThresholdCrossed = true;
+        }
+        if (m_dragThresholdCrossed) {
+            const int64_t t1 = xToTime(std::min(m_marqueeOrigin.x(), m_marqueeCurrent.x()));
+            const int64_t t2 = xToTime(std::max(m_marqueeOrigin.x(), m_marqueeCurrent.x()));
+            m_dragHudText = QStringLiteral("Zoom %1 → %2")
+                                .arg(QString::fromStdString(core::AssTime(t1).toString()),
+                                     QString::fromStdString(core::AssTime(t2).toString()));
+        }
+        update();
+        return;
+    }
+
     if (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx >= 0) {
         if (!m_dragThresholdCrossed) {
             if ((pos - m_dragStartPos).manhattanLength() < 3) {
@@ -670,7 +775,60 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             m_dragThresholdCrossed = true;
         }
         m_dragKaraokePreviewMs = xToTime(pos.x());
+        m_lastDragCursorPos = pos;
+        m_dragHudText = QStringLiteral("Syllable %1")
+                            .arg(QString::fromStdString(core::AssTime(m_dragKaraokePreviewMs).toString()));
         emit karaokeBoundaryDragged(m_dragKaraokeIdx, m_dragKaraokePreviewMs, false);
+        update();
+        return;
+    }
+
+    if ((m_dragMode == DragMode::RippleEditLeft || m_dragMode == DragMode::RippleEditRight) && m_dragRow >= 0) {
+        if (!m_dragThresholdCrossed) {
+            const int threshold = std::max(4, QApplication::startDragDistance() / 2);
+            if ((pos - m_dragStartPos).manhattanLength() < threshold) {
+                return;
+            }
+            m_dragThresholdCrossed = true;
+        }
+        int64_t guide = -1;
+        const int64_t snapped = applySnap(xToTime(pos.x()), {m_dragRow}, &guide);
+        const int64_t origStart = m_dragOriginalEvent.start.milliseconds();
+        const int64_t origEnd = m_dragOriginalEvent.end.milliseconds();
+        if (m_dragMode == DragMode::RippleEditLeft) {
+            const int64_t clampedStart = std::clamp<int64_t>(snapped, 0, std::max<int64_t>(0, origEnd - 10));
+            const int64_t newDur = std::max<int64_t>(10, origEnd - clampedStart);
+            m_previewStartMs = origStart;
+            m_previewEndMs = origStart + newDur;
+            m_rippleDeltaMs = m_previewEndMs - origEnd;
+        } else {
+            m_previewStartMs = origStart;
+            m_previewEndMs = std::max<int64_t>(origStart + 10, snapped);
+            m_rippleDeltaMs = m_previewEndMs - origEnd;
+        }
+        m_activeSnapGuideMs = guide;
+        m_lastDragCursorPos = pos;
+        m_dragHudText = QStringLiteral("Ripple Δ %1%2s")
+                            .arg(m_rippleDeltaMs >= 0 ? QStringLiteral("+") : QString())
+                            .arg(static_cast<double>(m_rippleDeltaMs) / 1000.0, 0, 'f', 2);
+        update();
+        return;
+    }
+
+    if (m_dragMode == DragMode::SlideClip && m_dragRow >= 0) {
+        if (!m_dragThresholdCrossed) {
+            const int threshold = std::max(4, QApplication::startDragDistance() / 2);
+            if ((pos - m_dragStartPos).manhattanLength() < threshold) {
+                return;
+            }
+            m_dragThresholdCrossed = true;
+        }
+        const int64_t rawDelta = xToTime(pos.x()) - m_dragAnchorMs;
+        m_slideDeltaMs = std::max(rawDelta, -m_dragOriginalEvent.start.milliseconds());
+        m_lastDragCursorPos = pos;
+        m_dragHudText = QStringLiteral("Slide Δ %1%2s")
+                            .arg(m_slideDeltaMs >= 0 ? QStringLiteral("+") : QString())
+                            .arg(static_cast<double>(m_slideDeltaMs) / 1000.0, 0, 'f', 2);
         update();
         return;
     }
@@ -692,6 +850,9 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             const int64_t maxMs = rightEv->end.milliseconds() - 10;
             m_rollPreviewMs = std::clamp(snapped, minMs, std::max(minMs, maxMs));
             m_activeSnapGuideMs = guide;
+            m_lastDragCursorPos = pos;
+            m_dragHudText = QStringLiteral("Roll %1")
+                                .arg(QString::fromStdString(core::AssTime(m_rollPreviewMs).toString()));
             update();
         }
         return;
@@ -705,6 +866,9 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             m_dragThresholdCrossed = true;
         }
+        // Re-evaluate Alt (Duplicate) live mid-drag!
+        m_dragDuplicateOnRelease = ((event->modifiers() & Qt::AltModifier) != 0);
+
         const int64_t curMs = xToTime(pos.x());
         int64_t rawDelta = curMs - m_dragAnchorMs;
 
@@ -717,9 +881,18 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         }
         rawDelta = std::max(rawDelta, -earliestStart);
 
-        // Vertical drag across ASS layers (clamped >= 0)
-        const int rawLayerDelta = (pos.y() - m_dragStartPos.y()) / m_laneHeight;
-        m_dragLayerDelta = std::max(rawLayerDelta, -lowestLayer);
+        // Accurate ASS layer mapping across overlap sub-lanes (respects locked destination layers!)
+        const int hoveredAssLayer = assLayerAtY(pos.y());
+        const int candidateLayerDelta = std::max(hoveredAssLayer - m_dragOriginalEvent.layer, -lowestLayer);
+        bool destLocked = false;
+        for (const auto& [r, orig] : m_dragGroupOriginals) {
+            (void)r;
+            if (isLayerLocked(std::max(0, orig.layer + candidateLayerDelta))) {
+                destLocked = true;
+                break;
+            }
+        }
+        m_dragLayerDelta = destLocked ? 0 : candidateLayerDelta;
 
         // Dual-edge magnetic snap
         std::set<int> ignored;
@@ -754,6 +927,14 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 
         m_dragGroupDeltaMs = std::max(finalDelta, -earliestStart);
         m_activeSnapGuideMs = chosenGuide;
+        m_lastDragCursorPos = pos;
+        m_dragHudText = QStringLiteral("%1 Δ %2%3s%4")
+                            .arg(m_dragDuplicateOnRelease ? QStringLiteral("Dup") : QStringLiteral("Move"))
+                            .arg(m_dragGroupDeltaMs >= 0 ? QStringLiteral("+") : QString())
+                            .arg(static_cast<double>(m_dragGroupDeltaMs) / 1000.0, 0, 'f', 2)
+                            .arg(m_dragLayerDelta != 0
+                                     ? QStringLiteral("  L%1").arg(std::max(0, m_dragOriginalEvent.layer + m_dragLayerDelta))
+                                     : QString());
         update();
         return;
     }
@@ -771,7 +952,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         const int64_t snapped = applySnap(raw, {m_dragRow}, &snappedGuide);
         m_previewStartMs = std::clamp<int64_t>(snapped, 0, std::max<int64_t>(0, m_dragOriginalEvent.end.milliseconds() - 10));
         m_previewEndMs = m_dragOriginalEvent.end.milliseconds();
+        m_dragGroupDeltaMs = m_previewStartMs - m_dragOriginalEvent.start.milliseconds();
         m_activeSnapGuideMs = snappedGuide;
+        m_lastDragCursorPos = pos;
+        m_dragHudText = QStringLiteral("Start %1 (%2%3s)")
+                            .arg(QString::fromStdString(core::AssTime(m_previewStartMs).toString()))
+                            .arg(m_dragGroupDeltaMs >= 0 ? QStringLiteral("+") : QString())
+                            .arg(static_cast<double>(m_dragGroupDeltaMs) / 1000.0, 0, 'f', 2);
         update();
         return;
     }
@@ -789,12 +976,18 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         const int64_t snapped = applySnap(raw, {m_dragRow}, &snappedGuide);
         m_previewStartMs = m_dragOriginalEvent.start.milliseconds();
         m_previewEndMs = std::max<int64_t>(m_dragOriginalEvent.start.milliseconds() + 10, snapped);
+        m_dragGroupDeltaMs = m_previewEndMs - m_dragOriginalEvent.end.milliseconds();
         m_activeSnapGuideMs = snappedGuide;
+        m_lastDragCursorPos = pos;
+        m_dragHudText = QStringLiteral("End %1 (%2%3s)")
+                            .arg(QString::fromStdString(core::AssTime(m_previewEndMs).toString()))
+                            .arg(m_dragGroupDeltaMs >= 0 ? QStringLiteral("+") : QString())
+                            .arg(static_cast<double>(m_dragGroupDeltaMs) / 1000.0, 0, 'f', 2);
         update();
         return;
     }
 
-    // Hover feedback (karaoke dividers, clips, rolling edges)
+    // Hover feedback (locked tracks -> ForbiddenCursor, karaoke dividers, clips, rolling edges)
     const int kHover = hitTestKaraokeDivider(pos);
     const ClipHit clipHover = hitTestClip(pos);
     const bool hoverChanged = (kHover != m_hoverKaraokeIdx || clipHover.row != m_hoverRow);
@@ -805,10 +998,14 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     const int videoLaneY = kRulerHeight + subtitleViewportHeight();
+    const bool hoveredLocked = (clipHover.row >= 0 && m_model && m_model->eventAt(clipHover.row) &&
+                                isLayerLocked(m_model->eventAt(clipHover.row)->layer));
     if (std::abs(pos.y() - videoLaneY) <= 4) {
         setCursor(Qt::SplitVCursor);
     } else if (kHover >= 0) {
         setCursor(Qt::SizeHorCursor);
+    } else if (hoveredLocked) {
+        setCursor(Qt::ForbiddenCursor);
     } else if (m_tool == TimelineTool::Razor) {
         setCursor(Qt::SplitHCursor);
         update();
@@ -816,6 +1013,8 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         setCursor(Qt::OpenHandCursor);
     } else if (m_tool == TimelineTool::Zoom) {
         setCursor(Qt::CrossCursor);
+    } else if (m_tool == TimelineTool::RippleEdit || m_tool == TimelineTool::Slide) {
+        setCursor(clipHover.row >= 0 ? Qt::SizeHorCursor : Qt::ArrowCursor);
     } else if (m_tool == TimelineTool::RollingEdit) {
         const auto roll = hitTestRollingBoundary(pos);
         setCursor(roll.leftRow >= 0 ? Qt::SizeHorCursor : Qt::ArrowCursor);
@@ -848,13 +1047,56 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     }
 
     if (event->button() == Qt::LeftButton) {
-        if (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx >= 0) {
+        if (m_dragMode == DragMode::ZoomMarquee) {
+            if (m_dragThresholdCrossed) {
+                const int x1 = std::max(kHeaderWidth + 1, std::min(m_marqueeOrigin.x(), m_marqueeCurrent.x()));
+                const int x2 = std::max(x1 + 8, std::max(m_marqueeOrigin.x(), m_marqueeCurrent.x()));
+                const double tStart = static_cast<double>(xToTime(x1)) / 1000.0;
+                const double tEnd = static_cast<double>(xToTime(x2)) / 1000.0;
+                if (tEnd - tStart >= 0.2) {
+                    setViewRange(tStart, tEnd - tStart);
+                }
+            } else {
+                const QPoint pos = event->position().toPoint();
+                const double anchorSec = static_cast<double>(xToTime(pos.x())) / 1000.0;
+                const double factor = ((event->modifiers() & Qt::AltModifier) != 0) ? (1.0 / 1.4) : 1.4;
+                m_pxPerSec = std::clamp(m_pxPerSec * factor, 8.0, 600.0);
+                m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(pos.x() - kHeaderWidth) / m_pxPerSec);
+                emit viewRangeChanged();
+            }
+        } else if (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx >= 0) {
             if (m_dragThresholdCrossed) {
                 emit markerMoved(m_dragMarkerIdx, m_dragMarkerPreviewMs);
             }
         } else if (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx >= 0) {
             if (m_dragThresholdCrossed) {
                 emit karaokeBoundaryDragged(m_dragKaraokeIdx, m_dragKaraokePreviewMs, true);
+            }
+        } else if (m_dragThresholdCrossed &&
+                   (m_dragMode == DragMode::RippleEditLeft || m_dragMode == DragMode::RippleEditRight) &&
+                   m_dragRow >= 0 && m_rippleDeltaMs != 0 && m_model && m_undoStack) {
+            core::AssDocument before = m_model->document();
+            core::AssDocument after = before;
+            const bool editStart = (m_dragMode == DragMode::RippleEditLeft);
+            const core::AssTime edgeTarget(editStart ? (m_dragOriginalEvent.start.milliseconds() - m_rippleDeltaMs)
+                                                     : m_previewEndMs);
+            const auto res = core::rippleEditEdge(
+                after, static_cast<size_t>(m_dragRow), editStart, edgeTarget, m_lockedLayers, false
+            );
+            if (res.changed) {
+                m_undoStack->push(new DocumentSnapshotCommand(
+                    m_model, std::move(before), std::move(after), QStringLiteral("Ripple Edit Clip")
+                ));
+            }
+        } else if (m_dragThresholdCrossed && m_dragMode == DragMode::SlideClip &&
+                   m_dragRow >= 0 && m_slideDeltaMs != 0 && m_model && m_undoStack) {
+            core::AssDocument before = m_model->document();
+            core::AssDocument after = before;
+            const auto res = core::slideEvent(after, static_cast<size_t>(m_dragRow), m_slideDeltaMs, m_lockedLayers);
+            if (res.changed) {
+                m_undoStack->push(new DocumentSnapshotCommand(
+                    m_model, std::move(before), std::move(after), QStringLiteral("Slide Subtitle Clip")
+                ));
             }
         } else if (m_dragThresholdCrossed && m_dragMode == DragMode::RollingEdit &&
                    m_rollLeftRow >= 0 && m_rollRightRow >= 0 && m_model && m_undoStack) {
@@ -918,46 +1160,76 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                         row,
                         orig,
                         updated,
-                        QStringLiteral("Move Subtitle Clip"),
-                        EditMergeGroup::TimelineDrag
+                        QStringLiteral("Move Subtitle Clip")
                     ));
                 }
             } else {
-                core::AssDocument before = m_model->document();
-                core::AssDocument after = before;
+                std::vector<BatchEditEventsCommand::RowChange> changes;
+                changes.reserve(m_dragGroupOriginals.size());
                 for (const auto& [row, orig] : m_dragGroupOriginals) {
-                    if (row < 0 || static_cast<size_t>(row) >= after.eventCount()) {
-                        continue;
-                    }
                     core::AssEvent updated = orig;
                     const int64_t newStart = std::max<int64_t>(0, orig.start.milliseconds() + m_dragGroupDeltaMs);
                     updated.start = core::AssTime(newStart);
                     updated.end = core::AssTime(newStart + orig.durationMs());
                     updated.layer = std::max(0, orig.layer + m_dragLayerDelta);
-                    after.setEvent(static_cast<size_t>(row), std::move(updated));
+                    if (updated.start != orig.start || updated.end != orig.end || updated.layer != orig.layer) {
+                        changes.push_back(BatchEditEventsCommand::RowChange{row, orig, std::move(updated)});
+                    }
                 }
-                m_undoStack->push(new DocumentSnapshotCommand(
-                    m_model,
-                    std::move(before),
-                    std::move(after),
-                    QStringLiteral("Move %1 Subtitle Clips").arg(m_dragGroupOriginals.size())
-                ));
+                if (!changes.empty()) {
+                    m_undoStack->push(new BatchEditEventsCommand(
+                        m_model,
+                        std::move(changes),
+                        QStringLiteral("Move %1 Subtitle Clips").arg(m_dragGroupOriginals.size())
+                    ));
+                }
             }
         } else if (m_dragThresholdCrossed &&
                    (m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight) &&
                    m_dragRow >= 0 && m_model && m_undoStack) {
-            core::AssEvent updated = m_dragOriginalEvent;
-            updated.start = core::AssTime(m_previewStartMs);
-            updated.end = core::AssTime(m_previewEndMs);
-            if (updated.start != m_dragOriginalEvent.start || updated.end != m_dragOriginalEvent.end) {
-                m_undoStack->push(new EditEventCommand(
-                    m_model,
-                    m_dragRow,
-                    m_dragOriginalEvent,
-                    updated,
-                    QStringLiteral("Trim Subtitle Clip"),
-                    EditMergeGroup::TimelineDrag
-                ));
+            if (m_dragGroupOriginals.size() > 1) {
+                std::vector<BatchEditEventsCommand::RowChange> changes;
+                changes.reserve(m_dragGroupOriginals.size());
+                for (const auto& [row, orig] : m_dragGroupOriginals) {
+                    core::AssEvent updated = orig;
+                    if (m_dragMode == DragMode::TrimLeft) {
+                        const int64_t nextStart = std::clamp<int64_t>(
+                            orig.start.milliseconds() + m_dragGroupDeltaMs,
+                            0,
+                            std::max<int64_t>(0, orig.end.milliseconds() - 10)
+                        );
+                        updated.start = core::AssTime(nextStart);
+                    } else {
+                        const int64_t nextEnd = std::max<int64_t>(
+                            orig.start.milliseconds() + 10,
+                            orig.end.milliseconds() + m_dragGroupDeltaMs
+                        );
+                        updated.end = core::AssTime(nextEnd);
+                    }
+                    if (updated.start != orig.start || updated.end != orig.end) {
+                        changes.push_back(BatchEditEventsCommand::RowChange{row, orig, std::move(updated)});
+                    }
+                }
+                if (!changes.empty()) {
+                    m_undoStack->push(new BatchEditEventsCommand(
+                        m_model,
+                        std::move(changes),
+                        QStringLiteral("Trim %1 Subtitle Clips").arg(changes.size())
+                    ));
+                }
+            } else {
+                core::AssEvent updated = m_dragOriginalEvent;
+                updated.start = core::AssTime(m_previewStartMs);
+                updated.end = core::AssTime(m_previewEndMs);
+                if (updated.start != m_dragOriginalEvent.start || updated.end != m_dragOriginalEvent.end) {
+                    m_undoStack->push(new EditEventCommand(
+                        m_model,
+                        m_dragRow,
+                        m_dragOriginalEvent,
+                        updated,
+                        QStringLiteral("Trim Subtitle Clip")
+                    ));
+                }
             }
         }
 
@@ -972,7 +1244,11 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_dragGroupOriginals.clear();
         m_dragGroupDeltaMs = 0;
         m_dragLayerDelta = 0;
+        m_dragTargetAssLayer = -1;
+        m_rippleDeltaMs = 0;
+        m_slideDeltaMs = 0;
         m_activeSnapGuideMs = -1;
+        m_dragHudText.clear();
         update();
     }
     QWidget::mouseReleaseEvent(event);
@@ -1133,7 +1409,93 @@ void TimelineCanvasWidget::contextMenuEvent(QContextMenuEvent* event) {
         return;
     }
 
-    QWidget::contextMenuEvent(event);
+    // 3. Right-click on A1 Audio / V1 Video lane
+    const int videoLaneY = kRulerHeight + subtitleViewportHeight();
+    if (pos.y() >= videoLaneY) {
+        QMenu menu(this);
+        auto* waveAct = menu.addAction(QStringLiteral("A1: PCM Waveform"));
+        waveAct->setCheckable(true);
+        waveAct->setChecked(m_audioMode == AudioDisplayMode::Waveform);
+        connect(waveAct, &QAction::triggered, this, [this]() {
+            setAudioDisplayMode(AudioDisplayMode::Waveform);
+            emit audioDisplayModeChanged(AudioDisplayMode::Waveform);
+        });
+        auto* specAct = menu.addAction(QStringLiteral("A1: 64-bin FFT Spectrogram"));
+        specAct->setCheckable(true);
+        specAct->setChecked(m_audioMode == AudioDisplayMode::Spectrogram);
+        connect(specAct, &QAction::triggered, this, [this]() {
+            setAudioDisplayMode(AudioDisplayMode::Spectrogram);
+            emit audioDisplayModeChanged(AudioDisplayMode::Spectrogram);
+        });
+        menu.addSeparator();
+        auto* snapAct = menu.addAction(QStringLiteral("Magnetic Snapping\tS"));
+        snapAct->setCheckable(true);
+        snapAct->setChecked(m_snapEnabled);
+        connect(snapAct, &QAction::triggered, this, &TimelineCanvasWidget::snappingToggledRequested);
+        menu.addAction(QStringLiteral("Zoom to Fit\t\\"), this, &TimelineCanvasWidget::zoomToFit);
+        menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
+
+    // 4. Right-click on a Subtitle Clip (single or multi-selected)
+    const ClipHit hit = hitTestClip(pos);
+    if (hit.row >= 0 && m_model) {
+        if (!m_selectedRows.contains(hit.row)) {
+            m_selectedRows.clear();
+            m_selectedRows.insert(hit.row);
+            m_selectedRow = hit.row;
+            emitSelectionSnapshot();
+            update();
+        }
+        const int64_t clickMs = applySnap(xToTime(pos.x()), {hit.row});
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("Split at Cursor (%1)")
+                           .arg(QString::fromStdString(core::AssTime(clickMs).toString())),
+                       this, [this, row = hit.row, clickMs]() {
+                           emit razorSplitRequested(row, clickMs);
+                       });
+        menu.addAction(QStringLiteral("Split at Playhead\tCtrl+K"), this, &TimelineCanvasWidget::clipSplitAtPlayheadRequested);
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Duplicate Selected\tCtrl+D"), this, &TimelineCanvasWidget::clipDuplicateRequested);
+        menu.addAction(QStringLiteral("Enable / Disable (Comment)\tShift+E"), this, &TimelineCanvasWidget::clipToggleCommentRequested);
+
+        auto* styleMenu = menu.addMenu(QStringLiteral("Assign Style"));
+        for (const auto& st : m_model->document().styles()) {
+            const QString sName = QString::fromStdString(st.name);
+            styleMenu->addAction(sName, this, [this, sName]() {
+                emit clipAssignStyleRequested(sName);
+            });
+        }
+
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Delete Selected\tDel"), this, &TimelineCanvasWidget::clipDeleteRequested);
+        menu.addAction(QStringLiteral("Ripple Delete Selected\tShift+Del"), this, &TimelineCanvasWidget::clipRippleDeleteRequested);
+        menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
+
+    // 5. Right-click on Empty Subtitle Lane space
+    {
+        const int64_t clickMs = applySnap(xToTime(pos.x()), {});
+        const int layer = assLayerAtY(pos.y());
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("Insert Subtitle Here (%1, L%2)")
+                           .arg(QString::fromStdString(core::AssTime(clickMs).toString()))
+                           .arg(layer),
+                       this, [this, clickMs, layer]() {
+                           emit clipInsertRequested(clickMs, layer);
+                       });
+        menu.addAction(QStringLiteral("Add Subtitle Track"), this, [this]() {
+            addNewSubtitleTrack();
+        });
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Zoom to Fit\t\\"), this, &TimelineCanvasWidget::zoomToFit);
+        menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
 }
 
 void TimelineCanvasWidget::focusOutEvent(QFocusEvent* event) {
@@ -1161,52 +1523,65 @@ void TimelineCanvasWidget::wheelEvent(QWheelEvent* event) {
     }
 
     const Qt::KeyboardModifiers mods = event->modifiers();
-
     const QPoint pos = event->position().toPoint();
+    const bool overHeader = (pos.x() <= kHeaderWidth);
+    const int altDelta = (std::abs(deltaY) >= std::abs(deltaX)) ? deltaY : deltaX;
 
-    // Premiere Pro Windows: Alt + Wheel = Horizontal Zoom anchored under mouse cursor.
-    // On Windows, Qt swaps angleDelta().y() into angleDelta().x() when Alt is held.
-    const int altZoomDelta = (deltaY != 0) ? deltaY : deltaX;
-    if ((mods & Qt::AltModifier) != 0 && (mods & Qt::ShiftModifier) == 0 && altZoomDelta != 0) {
+    // 2D HoverZone Routing (Zero ambiguous modifier flips):
+    // Zone A: Left Track Header Column
+    if (overHeader) {
+        if ((mods & Qt::AltModifier) != 0 && altDelta != 0) {
+            // Alt+Wheel over Track Header -> resize subtitle track height
+            setLaneHeight(m_laneHeight + (altDelta > 0 ? 4 : -4));
+        } else if ((mods & Qt::ShiftModifier) != 0 && altDelta != 0) {
+            // Shift+Wheel over Track Header -> resize A1 audio lane height
+            setAudioLaneHeight(m_audioLaneHeight + (altDelta > 0 ? 8 : -8));
+        } else if (deltaY != 0) {
+            // Bare / Ctrl Wheel over Track Header -> vertical track scroll
+            m_verticalScrollPx = std::clamp(
+                m_verticalScrollPx + (deltaY > 0 ? -m_laneHeight : m_laneHeight),
+                0, maxVerticalScrollPx()
+            );
+            update();
+        }
+        event->accept();
+        return;
+    }
+
+    // Zone B: Timeline Canvas & Ruler (x > kHeaderWidth)
+    // Alt + Wheel = Horizontal Zoom anchored under mouse cursor
+    if ((mods & Qt::AltModifier) != 0 && (mods & Qt::ShiftModifier) == 0 && altDelta != 0) {
         const int cursorX = static_cast<int>(event->position().x());
         const double anchorSec = static_cast<double>(xToTime(cursorX)) / 1000.0;
-        const double factor = (altZoomDelta > 0) ? 1.2 : (1.0 / 1.2);
+        const double factor = (altDelta > 0) ? 1.2 : (1.0 / 1.2);
         m_pxPerSec = std::clamp(m_pxPerSec * factor, 8.0, 600.0);
-        if (cursorX > kHeaderWidth) {
-            m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(cursorX - kHeaderWidth) / m_pxPerSec);
-        }
+        m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(cursorX - kHeaderWidth) / m_pxPerSec);
         emit viewRangeChanged();
         update();
         event->accept();
         return;
     }
 
-    // Premiere Pro Windows: Ctrl + Wheel = Vertical Track Scroll (or Track Height resize when all tracks fit)
+    // Ctrl + Wheel = Vertical Track Scroll ALWAYS (never silently swaps to lane height resize)
     if ((mods & Qt::ControlModifier) != 0 && deltaY != 0) {
         const int maxV = maxVerticalScrollPx();
-        const int cursorX = static_cast<int>(event->position().x());
-        if (maxV > 0 && cursorX > kHeaderWidth) {
+        if (maxV > 0) {
             const int stepPx = (deltaY > 0) ? -m_laneHeight : m_laneHeight;
             m_verticalScrollPx = std::clamp(m_verticalScrollPx + stepPx, 0, maxV);
             update();
-        } else {
-            setLaneHeight(m_laneHeight + (deltaY > 0 ? 4 : -4));
         }
         event->accept();
         return;
     }
 
-    // Vertical track scrolling when wheeling over the left Track Header column (or with Shift+Alt)
-    if ((pos.x() <= kHeaderWidth || ((mods & (Qt::ShiftModifier | Qt::AltModifier)) == (Qt::ShiftModifier | Qt::AltModifier))) &&
-        maxVerticalScrollPx() > 0) {
-        const int delta = (deltaY != 0) ? deltaY : deltaX;
-        m_verticalScrollPx = std::clamp(m_verticalScrollPx + (delta > 0 ? -m_laneHeight : m_laneHeight), 0, maxVerticalScrollPx());
-        update();
+    // Shift + Wheel over A1 Audio lane = resize A1 height; elsewhere = 3x fast horizontal pan
+    if ((mods & Qt::ShiftModifier) != 0 && pos.y() >= audioLaneTopY() && deltaY != 0) {
+        setAudioLaneHeight(m_audioLaneHeight + (deltaY > 0 ? 8 : -8));
         event->accept();
         return;
     }
 
-    // Horizontal scrolling: bare Wheel (Premiere Pro Windows default), Shift+Wheel (fast 3x), or touchpad horizontal wheel
+    // Bare Wheel = horizontal pan; Shift+Wheel = 3x fast horizontal pan; touchpad horizontal wheel
     const int primaryDelta = (deltaX != 0 && deltaY == 0) ? deltaX : deltaY;
     const double speedMult = ((mods & Qt::ShiftModifier) != 0) ? 3.0 : 1.0;
     const double stepSec = (primaryDelta > 0 ? -1.0 : 1.0) * (120.0 * speedMult / m_pxPerSec);

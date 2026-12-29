@@ -174,8 +174,20 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_selectBtn->setChecked(true);
 
     m_trackSelectBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-track-select.svg"), QStringLiteral("A"),
-        QStringLiteral("<b>Track Select Forward</b> (A)<br>Select clicked clip and all downstream clips (hold Shift for single layer, Alt for backward)."),
+        QStringLiteral(":/icons/tool-track-select.svg"), QStringLiteral("»"),
+        QStringLiteral("<b>Track Select Forward</b> (A)<br>Select clicked clip and all downstream clips (Shift = single layer, Alt = backward)."),
+        toolsFrame
+    );
+
+    m_trackSelectBackBtn = makeToolPaletteButton(
+        QString(), QStringLiteral("«"),
+        QStringLiteral("<b>Track Select Backward</b> (Shift+A)<br>Select clicked clip and all upstream clips to the left (Shift = single layer, Alt = forward)."),
+        toolsFrame
+    );
+
+    m_rippleBtn = makeToolPaletteButton(
+        QString(), QStringLiteral("B"),
+        QStringLiteral("<b>Ripple Edit Tool</b> (B)<br>Trim clip edge and ripple downstream clips automatically without gaps or overlaps."),
         toolsFrame
     );
 
@@ -191,6 +203,12 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
         toolsFrame
     );
 
+    m_slideBtn = makeToolPaletteButton(
+        QString(), QStringLiteral("U"),
+        QStringLiteral("<b>Slide Tool</b> (U)<br>Move a clip left/right while automatically trimming neighboring clip edges to compensate."),
+        toolsFrame
+    );
+
     m_handBtn = makeToolPaletteButton(
         QStringLiteral(":/icons/tool-hand.svg"), QStringLiteral("H"),
         QStringLiteral("<b>Hand Tool</b> (H)<br>Drag to pan timeline horizontally and vertically (or hold Middle Mouse)."),
@@ -199,21 +217,27 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
 
     m_zoomToolBtn = makeToolPaletteButton(
         QStringLiteral(":/icons/tool-zoom.svg"), QStringLiteral("Z"),
-        QStringLiteral("<b>Zoom Tool</b> (Z)<br>Click to zoom in anchored on cursor; Alt+Click to zoom out."),
+        QStringLiteral("<b>Zoom Tool</b> (Z)<br>Click to zoom in, Alt+Click to zoom out, or drag a region to zoom to fit."),
         toolsFrame
     );
 
     toolGroup->addButton(m_selectBtn);
     toolGroup->addButton(m_trackSelectBtn);
+    toolGroup->addButton(m_trackSelectBackBtn);
+    toolGroup->addButton(m_rippleBtn);
     toolGroup->addButton(m_rollingBtn);
     toolGroup->addButton(m_razorBtn);
+    toolGroup->addButton(m_slideBtn);
     toolGroup->addButton(m_handBtn);
     toolGroup->addButton(m_zoomToolBtn);
 
     toolsLayout->addWidget(m_selectBtn);
     toolsLayout->addWidget(m_trackSelectBtn);
+    toolsLayout->addWidget(m_trackSelectBackBtn);
+    toolsLayout->addWidget(m_rippleBtn);
     toolsLayout->addWidget(m_rollingBtn);
     toolsLayout->addWidget(m_razorBtn);
+    toolsLayout->addWidget(m_slideBtn);
     toolsLayout->addWidget(m_handBtn);
     toolsLayout->addWidget(m_zoomToolBtn);
     toolsLayout->addStretch();
@@ -236,8 +260,11 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
 
     connect(m_selectBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Select); });
     connect(m_trackSelectBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::TrackSelectForward); });
+    connect(m_trackSelectBackBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::TrackSelectBackward); });
+    connect(m_rippleBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::RippleEdit); });
     connect(m_rollingBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::RollingEdit); });
     connect(m_razorBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Razor); });
+    connect(m_slideBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Slide); });
     connect(m_handBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Hand); });
     connect(m_zoomToolBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Zoom); });
 
@@ -278,6 +305,20 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     connect(m_canvas, &TimelineCanvasWidget::splitAtSingleMarkerRequested, this, &TimelinePanel::splitAtSingleMarkerRequested);
     connect(m_canvas, &TimelineCanvasWidget::clearAllMarkersRequested, this, &TimelinePanel::clearMarkers);
     connect(m_canvas, &TimelineCanvasWidget::viewRangeChanged, this, &TimelinePanel::syncScrollBar);
+    connect(m_canvas, &TimelineCanvasWidget::clipInsertRequested, this, &TimelinePanel::clipInsertRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clipDuplicateRequested, this, &TimelinePanel::clipDuplicateRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clipDeleteRequested, this, &TimelinePanel::clipDeleteRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clipRippleDeleteRequested, this, &TimelinePanel::clipRippleDeleteRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clipToggleCommentRequested, this, &TimelinePanel::clipToggleCommentRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clipAssignStyleRequested, this, &TimelinePanel::clipAssignStyleRequested);
+    connect(m_canvas, &TimelineCanvasWidget::clipSplitAtPlayheadRequested, this, &TimelinePanel::liveSplitAtPlayheadRequested);
+    connect(m_canvas, &TimelineCanvasWidget::audioDisplayModeChanged, this, [this](AudioDisplayMode mode) {
+        if (m_audioModeBtn) {
+            const QSignalBlocker b(m_audioModeBtn);
+            m_audioModeBtn->setChecked(mode == AudioDisplayMode::Spectrogram);
+        }
+    });
+    connect(m_canvas, &TimelineCanvasWidget::snappingToggledRequested, this, &TimelinePanel::toggleSnapping);
 
     connect(m_zoomScrollBar, &TimelineZoomScrollBar::viewRangeRequested, this, [this](double startSec, double visSec) {
         m_canvas->setViewRange(startSec, visSec);
@@ -316,17 +357,24 @@ void TimelinePanel::ensureTimeVisible(int64_t ms) {
 }
 
 void TimelinePanel::setTool(TimelineTool tool) {
-    if (m_selectBtn && m_trackSelectBtn && m_rollingBtn && m_razorBtn && m_handBtn && m_zoomToolBtn) {
+    if (m_selectBtn && m_trackSelectBtn && m_trackSelectBackBtn && m_rippleBtn &&
+        m_rollingBtn && m_razorBtn && m_slideBtn && m_handBtn && m_zoomToolBtn) {
         const QSignalBlocker b1(m_selectBtn);
         const QSignalBlocker b2(m_trackSelectBtn);
+        const QSignalBlocker b2b(m_trackSelectBackBtn);
+        const QSignalBlocker bRip(m_rippleBtn);
         const QSignalBlocker b3(m_rollingBtn);
         const QSignalBlocker b4(m_razorBtn);
+        const QSignalBlocker bSlide(m_slideBtn);
         const QSignalBlocker b5(m_handBtn);
         const QSignalBlocker b6(m_zoomToolBtn);
         m_selectBtn->setChecked(tool == TimelineTool::Select);
         m_trackSelectBtn->setChecked(tool == TimelineTool::TrackSelectForward);
+        m_trackSelectBackBtn->setChecked(tool == TimelineTool::TrackSelectBackward);
+        m_rippleBtn->setChecked(tool == TimelineTool::RippleEdit);
         m_rollingBtn->setChecked(tool == TimelineTool::RollingEdit);
         m_razorBtn->setChecked(tool == TimelineTool::Razor);
+        m_slideBtn->setChecked(tool == TimelineTool::Slide);
         m_handBtn->setChecked(tool == TimelineTool::Hand);
         m_zoomToolBtn->setChecked(tool == TimelineTool::Zoom);
     }

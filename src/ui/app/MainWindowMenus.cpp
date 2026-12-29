@@ -258,8 +258,11 @@ void MainWindow::setupMenusAndToolbar() {
     sequenceMenu->addSeparator();
     sequenceMenu->addAction(QStringLiteral("Selection Tool\tV"), this, [this]() { m_timeline->setTool(TimelineTool::Select); });
     sequenceMenu->addAction(QStringLiteral("Track Select &Forward Tool\tA"), this, [this]() { m_timeline->setTool(TimelineTool::TrackSelectForward); });
+    sequenceMenu->addAction(QStringLiteral("Track Select &Backward Tool\tShift+A"), this, [this]() { m_timeline->setTool(TimelineTool::TrackSelectBackward); });
+    sequenceMenu->addAction(QStringLiteral("R&ipple Edit Tool\tB"), this, [this]() { m_timeline->setTool(TimelineTool::RippleEdit); });
     sequenceMenu->addAction(QStringLiteral("Rolling &Edit Tool\tN"), this, [this]() { m_timeline->setTool(TimelineTool::RollingEdit); });
     sequenceMenu->addAction(QStringLiteral("&Razor Tool\tC"), this, [this]() { m_timeline->setTool(TimelineTool::Razor); });
+    sequenceMenu->addAction(QStringLiteral("S&lide Tool\tU"), this, [this]() { m_timeline->setTool(TimelineTool::Slide); });
     sequenceMenu->addAction(QStringLiteral("&Hand (Pan) Tool\tH"), this, [this]() { m_timeline->setTool(TimelineTool::Hand); });
     sequenceMenu->addAction(QStringLiteral("&Zoom Tool\tZ"), this, [this]() { m_timeline->setTool(TimelineTool::Zoom); });
     sequenceMenu->addSeparator();

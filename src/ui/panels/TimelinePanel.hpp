@@ -107,6 +107,12 @@ signals:
     void layerVisibilityChanged();
     void deleteTrackRequested(int assLayer);
     void splitAtSingleMarkerRequested(int64_t ms);
+    void clipInsertRequested(int64_t atMs, int assLayer);
+    void clipDuplicateRequested();
+    void clipDeleteRequested();
+    void clipRippleDeleteRequested();
+    void clipToggleCommentRequested();
+    void clipAssignStyleRequested(const QString& styleName);
 
 private:
     void syncScrollBar();
@@ -118,8 +124,11 @@ private:
     // Vertical Premiere Tools Palette
     QPushButton* m_selectBtn{nullptr};
     QPushButton* m_trackSelectBtn{nullptr};
+    QPushButton* m_trackSelectBackBtn{nullptr};
+    QPushButton* m_rippleBtn{nullptr};
     QPushButton* m_rollingBtn{nullptr};
     QPushButton* m_razorBtn{nullptr};
+    QPushButton* m_slideBtn{nullptr};
     QPushButton* m_handBtn{nullptr};
     QPushButton* m_zoomToolBtn{nullptr};
 

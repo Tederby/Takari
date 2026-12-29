@@ -427,13 +427,16 @@ void TimelineCanvasWidget::setTool(TimelineTool tool) {
         case TimelineTool::Hand:
             setCursor(Qt::OpenHandCursor);
             break;
+        case TimelineTool::RippleEdit:
         case TimelineTool::RollingEdit:
+        case TimelineTool::Slide:
             setCursor(Qt::SizeHorCursor);
             break;
         case TimelineTool::Zoom:
             setCursor(Qt::CrossCursor);
             break;
         case TimelineTool::TrackSelectForward:
+        case TimelineTool::TrackSelectBackward:
         case TimelineTool::Select:
             setCursor(Qt::ArrowCursor);
             break;
@@ -517,7 +520,11 @@ void TimelineCanvasWidget::setPixelsPerSecond(double pxPerSec) {
 }
 
 void TimelineCanvasWidget::setViewStartSeconds(double sec) {
-    m_viewStartSec = std::max(0.0, sec);
+    const double next = std::max(0.0, sec);
+    if (std::abs(next - m_viewStartSec) > 1e-6) {
+        m_viewStartSec = next;
+        emit viewRangeChanged();
+    }
     update();
 }
 
@@ -829,9 +836,20 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             }
             const bool isMovingGroup =
                 (m_dragMode == DragMode::MoveClips && m_dragThresholdCrossed && m_dragGroupOriginals.contains(i));
-            const bool isTrimmingThis =
-                (m_dragRow == i && m_dragThresholdCrossed &&
-                 (m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight));
+            const bool isTrimmingGroup =
+                ((m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight) &&
+                 m_dragThresholdCrossed &&
+                 (m_dragRow == i || m_dragGroupOriginals.contains(i)));
+            const bool isRipplingThis =
+                ((m_dragMode == DragMode::RippleEditLeft || m_dragMode == DragMode::RippleEditRight) &&
+                 m_dragThresholdCrossed && m_dragRow == i);
+            const bool isRippleDownstream =
+                ((m_dragMode == DragMode::RippleEditLeft || m_dragMode == DragMode::RippleEditRight) &&
+                 m_dragThresholdCrossed && m_dragRow >= 0 && i != m_dragRow &&
+                 ev->layer == m_dragOriginalEvent.layer && !isLayerLocked(ev->layer) &&
+                 ev->start.milliseconds() >= m_dragOriginalEvent.end.milliseconds());
+            const bool isSlidingThis =
+                (m_dragMode == DragMode::SlideClip && m_dragThresholdCrossed && m_dragRow == i);
             const bool isRollingLeft = (m_dragMode == DragMode::RollingEdit && m_rollLeftRow == i);
             const bool isRollingRight = (m_dragMode == DragMode::RollingEdit && m_rollRightRow == i);
 
@@ -843,10 +861,41 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                 const auto& orig = m_dragGroupOriginals.at(i);
                 sMs = std::max<int64_t>(0, orig.start.milliseconds() + m_dragGroupDeltaMs);
                 eMs = sMs + orig.durationMs();
-                visualLaneIdx = std::clamp(visualLaneIdx + m_dragLayerDelta, 0, std::max(0, subTrackCount - 1));
-            } else if (isTrimmingThis) {
+                if (m_dragLayerDelta != 0) {
+                    const int targetAss = std::max(0, orig.layer + m_dragLayerDelta);
+                    for (size_t vl = 0; vl < m_laneLayout.visualLanes.size(); ++vl) {
+                        if (m_laneLayout.visualLanes[vl].assLayer == targetAss) {
+                            visualLaneIdx = static_cast<int>(vl);
+                            break;
+                        }
+                    }
+                }
+            } else if (isTrimmingGroup) {
+                if (m_dragGroupOriginals.size() > 1 && m_dragGroupOriginals.contains(i)) {
+                    const auto& orig = m_dragGroupOriginals.at(i);
+                    if (m_dragMode == DragMode::TrimLeft) {
+                        sMs = std::clamp<int64_t>(orig.start.milliseconds() + m_dragGroupDeltaMs, 0,
+                                                  std::max<int64_t>(0, orig.end.milliseconds() - 10));
+                        eMs = orig.end.milliseconds();
+                    } else {
+                        sMs = orig.start.milliseconds();
+                        eMs = std::max<int64_t>(orig.start.milliseconds() + 10, orig.end.milliseconds() + m_dragGroupDeltaMs);
+                    }
+                } else {
+                    sMs = m_previewStartMs;
+                    eMs = m_previewEndMs;
+                }
+            } else if (isRipplingThis) {
                 sMs = m_previewStartMs;
                 eMs = m_previewEndMs;
+            } else if (isRippleDownstream) {
+                const int64_t dur = std::max<int64_t>(0, ev->durationMs());
+                sMs = std::max<int64_t>(0, ev->start.milliseconds() + m_rippleDeltaMs);
+                eMs = sMs + dur;
+            } else if (isSlidingThis) {
+                const int64_t dur = std::max<int64_t>(10, m_dragOriginalEvent.durationMs());
+                sMs = std::max<int64_t>(0, m_dragOriginalEvent.start.milliseconds() + m_slideDeltaMs);
+                eMs = sMs + dur;
             } else if (isRollingLeft) {
                 eMs = m_rollPreviewMs;
             } else if (isRollingRight) {
@@ -874,7 +923,10 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
 
             QColor fillColor;
             QColor accentColor;
-            if (isMovingGroup || isTrimmingThis || isRollingLeft || isRollingRight) {
+            if (isRipplingThis || isRippleDownstream) {
+                fillColor = QColor(84, 72, 34);
+                accentColor = QColor(255, 206, 68);
+            } else if (isMovingGroup || isTrimmingGroup || isSlidingThis || isRollingLeft || isRollingRight) {
                 fillColor = QColor(49, 108, 178);
                 accentColor = QColor(255, 178, 36);
             } else if (selected) {
@@ -995,12 +1047,19 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     // Note: Karaoke syllable dividers & zoomed labels are now rendered cleanly inside
     // KaraokeStudioPanel's dedicated auto-zoomed waveform view (eliminates overlapping soup on full timeline).
 
-    // Marquee Rubber-Band Selection Box
+    // Marquee Rubber-Band Selection Box or Zoom Marquee Region Box
     if (m_dragMode == DragMode::MarqueeSelect) {
         const QRect box = QRect(m_marqueeOrigin, m_marqueeCurrent).normalized();
         p.fillRect(box, QColor(59, 142, 234, 44));
         p.setPen(QPen(QColor(96, 172, 255), 1));
         p.drawRect(box);
+    } else if (m_dragMode == DragMode::ZoomMarquee && m_dragThresholdCrossed) {
+        const int zx1 = std::max(kHeaderWidth + 1, std::min(m_marqueeOrigin.x(), m_marqueeCurrent.x()));
+        const int zx2 = std::min(w - 1, std::max(m_marqueeOrigin.x(), m_marqueeCurrent.x()));
+        const QRect zBox(zx1, kRulerHeight, std::max(2, zx2 - zx1), h - kRulerHeight);
+        p.fillRect(zBox, QColor(255, 178, 36, 36));
+        p.setPen(QPen(QColor(255, 178, 36, 200), 1, Qt::DashLine));
+        p.drawRect(zBox);
     }
 
     // Magnetic snap guideline
@@ -1034,6 +1093,30 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         p.setPen(QColor(255, 178, 36));
         p.drawLine(playheadX, 16, playheadX, h);
     }
+
+    // Floating Drag Delta HUD Tooltip (Move / Trim / Ripple / Roll / Slide / Zoom)
+    drawDragHudBadge(p);
+}
+
+void TimelineCanvasWidget::drawDragHudBadge(QPainter& p) const {
+    if (!m_dragThresholdCrossed || m_dragHudText.isEmpty()) {
+        return;
+    }
+    QFont f = p.font();
+    f.setPointSizeF(8.5);
+    f.setWeight(QFont::DemiBold);
+    p.setFont(f);
+    const QFontMetrics fm(f);
+    const int tw = fm.horizontalAdvance(m_dragHudText) + 14;
+    const int th = 20;
+    const int bx = std::clamp(m_lastDragCursorPos.x() + 14, kHeaderWidth + 4, std::max(kHeaderWidth + 4, width() - tw - 6));
+    const int by = std::clamp(m_lastDragCursorPos.y() - th - 10, kRulerHeight + 4, std::max(kRulerHeight + 4, height() - th - 4));
+    const QRect box(bx, by, tw, th);
+    p.setPen(QColor(255, 178, 36, 200));
+    p.setBrush(QColor(18, 20, 27, 235));
+    p.drawRoundedRect(box, 3.0, 3.0);
+    p.setPen(QColor(242, 244, 250));
+    p.drawText(box, Qt::AlignCenter, m_dragHudText);
 }
 
 

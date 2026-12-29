@@ -23,8 +23,11 @@ namespace aegicut::ui {
 enum class TimelineTool {
     Select,
     TrackSelectForward,
+    TrackSelectBackward,
+    RippleEdit,
     RollingEdit,
     Razor,
+    Slide,
     Hand,
     Zoom
 };
@@ -160,8 +163,12 @@ public:
         return m_dragMode == DragMode::MoveClips ||
                m_dragMode == DragMode::TrimLeft ||
                m_dragMode == DragMode::TrimRight ||
+               m_dragMode == DragMode::RippleEditLeft ||
+               m_dragMode == DragMode::RippleEditRight ||
                m_dragMode == DragMode::RollingEdit ||
+               m_dragMode == DragMode::SlideClip ||
                m_dragMode == DragMode::MarqueeSelect ||
+               m_dragMode == DragMode::ZoomMarquee ||
                m_dragMode == DragMode::DragKaraokeDivider;
     }
     [[nodiscard]] bool isScrubbingPlayhead() const noexcept { return m_dragMode == DragMode::ScrubPlayhead; }
@@ -198,6 +205,16 @@ signals:
     void splitAtSingleMarkerRequested(int64_t ms);
     void clearAllMarkersRequested();
     void viewRangeChanged();
+    // Clip & empty-lane context menu signals
+    void clipInsertRequested(int64_t atMs, int assLayer);
+    void clipDuplicateRequested();
+    void clipDeleteRequested();
+    void clipRippleDeleteRequested();
+    void clipToggleCommentRequested();
+    void clipAssignStyleRequested(const QString& styleName);
+    void clipSplitAtPlayheadRequested();
+    void audioDisplayModeChanged(aegicut::ui::AudioDisplayMode mode);
+    void snappingToggledRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -216,11 +233,15 @@ private:
         ScrubPlayhead,
         DragMarker,
         MarqueeSelect,
+        ZoomMarquee,
         PanView,
         MoveClips,
         TrimLeft,
         TrimRight,
+        RippleEditLeft,
+        RippleEditRight,
         RollingEdit,
+        SlideClip,
         DragKaraokeDivider,
         ResizeAudioLane,
         ScrollVertical
@@ -251,6 +272,9 @@ private:
     [[nodiscard]] int hitTestHeaderLayer(const QPoint& pos) const;
     [[nodiscard]] bool handleTrackHeaderClick(const QPoint& pos);
     [[nodiscard]] int64_t applySnap(int64_t rawMs, const std::set<int>& ignoreRows, int64_t* snappedTargetOut = nullptr) const;
+    [[nodiscard]] bool shouldRenderKaraokeDividers() const noexcept;
+    [[nodiscard]] int assLayerAtY(int y) const;
+    void drawDragHudBadge(QPainter& p) const;
     void selectTrackForwardFrom(int anchorRow, bool singleLayerOnly, bool backward);
     void updateMarqueeSelection(const QRect& marqueeRect, bool additive);
     void emitSelectionSnapshot();
@@ -314,9 +338,14 @@ private:
     std::map<int, core::AssEvent> m_dragGroupOriginals;
     int64_t m_dragGroupDeltaMs{0};
     int m_dragLayerDelta{0};
+    int m_dragTargetAssLayer{-1};
     int64_t m_previewStartMs{0};
     int64_t m_previewEndMs{0};
+    int64_t m_rippleDeltaMs{0};
+    int64_t m_slideDeltaMs{0};
     int64_t m_activeSnapGuideMs{-1};
+    QPoint m_lastDragCursorPos;
+    QString m_dragHudText;
     QPoint m_marqueeOrigin;
     QPoint m_marqueeCurrent;
     bool m_marqueeAdditive{false};
