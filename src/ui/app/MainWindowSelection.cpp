@@ -39,6 +39,7 @@ void MainWindow::selectRows(const std::set<int>& rows, int primaryRow) {
 
     m_syncingSelection = true;
     m_explicitlyDeselected = valid.empty();
+    m_lastSelectedRows = valid;
     if (resolvedPrimary >= 0) {
         m_lastActiveRow = resolvedPrimary;
     }
@@ -68,6 +69,7 @@ void MainWindow::selectAllLines() {
 void MainWindow::deselectAllLines() {
     m_syncingSelection = true;
     m_explicitlyDeselected = true;
+    m_lastSelectedRows.clear();
     if (m_gridPanel) {
         m_gridPanel->clearSelection();
     }
@@ -219,15 +221,45 @@ void MainWindow::reconcileSelectionAfterModelChange() {
         deselectAllLines();
         return;
     }
-    const int cur = currentGridSourceRow();
-    if (cur >= 0 && cur < n) {
+    if (m_effectControls) {
+        m_effectControls->refreshStyleOptions();
+    }
+    if (m_rawAssEditor) {
+        m_rawAssEditor->refreshStyleOptions();
+    }
+
+    // Preserve persistent multi-selection across model resets (e.g. DocumentSnapshotCommand / Undo / Redo)
+    const auto liveSel = selectedRows();
+    if (!liveSel.empty()) {
+        int cur = currentGridSourceRow();
+        if (cur < 0 || cur >= n) {
+            cur = liveSel.front();
+        }
         m_lastActiveRow = cur;
-        m_effectControls->setActiveRow(cur);
-        m_rawAssEditor->setActiveRow(cur);
+        m_lastSelectedRows.clear();
+        for (const int r : liveSel) {
+            if (r >= 0 && r < n) m_lastSelectedRows.insert(r);
+        }
         onGridSelectionChanged();
-    } else if (cur >= n) {
-        selectRow(n - 1);
-    } else if (!m_explicitlyDeselected) {
+        onActiveRowChanged(cur);
+        return;
+    }
+
+    if (!m_explicitlyDeselected && !m_lastSelectedRows.empty()) {
+        std::set<int> restored;
+        for (const int r : m_lastSelectedRows) {
+            if (r >= 0 && r < n) {
+                restored.insert(r);
+            }
+        }
+        if (!restored.empty()) {
+            const int primary = restored.contains(m_lastActiveRow) ? m_lastActiveRow : *restored.begin();
+            selectRows(restored, primary);
+            return;
+        }
+    }
+
+    if (!m_explicitlyDeselected) {
         selectRow(std::clamp(m_lastActiveRow, 0, n - 1));
     }
 }
@@ -238,9 +270,14 @@ void MainWindow::onGridSelectionChanged() {
     }
     const auto rowsVec = selectedRows();
     std::set<int> rowSet(rowsVec.begin(), rowsVec.end());
+    m_lastSelectedRows = rowSet;
+    m_explicitlyDeselected = rowSet.empty();
     int primary = currentGridSourceRow();
     if (primary < 0 || !rowSet.contains(primary)) {
         primary = rowSet.empty() ? -1 : *rowSet.begin();
+    }
+    if (primary >= 0) {
+        m_lastActiveRow = primary;
     }
     if (m_timeline) {
         m_timeline->setSelectedRows(rowSet, primary);
@@ -248,18 +285,21 @@ void MainWindow::onGridSelectionChanged() {
     if (m_effectControls) {
         m_effectControls->setSelectedRows(rowsVec, primary);
     }
+    if (m_programMonitor) {
+        m_programMonitor->setVisualSelectedRows(rowsVec, primary);
+    }
 }
 
 void MainWindow::onActiveRowChanged(int row) {
+    const auto sel = selectedRows();
     if (m_effectControls) {
-        const auto sel = selectedRows();
         m_effectControls->setSelectedRows(sel, row);
     }
     if (m_rawAssEditor) {
         m_rawAssEditor->setActiveRow(row);
     }
     if (m_programMonitor) {
-        m_programMonitor->setVisualActiveRow(row);
+        m_programMonitor->setVisualSelectedRows(sel, row);
     }
 
     if (((m_timeline && m_timeline->isKaraokeTapMode()) || m_workspace == WorkspacePreset::Karaoke) &&

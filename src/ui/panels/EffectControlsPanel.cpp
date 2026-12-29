@@ -9,9 +9,11 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPainter>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -158,6 +160,16 @@ EffectControlsPanel::EffectControlsPanel(
         }
     });
     connect(m_fontCombo, &QFontComboBox::currentFontChanged, this, &EffectControlsPanel::applyFontFamilyChange);
+    if (m_fontCombo->lineEdit()) {
+        connect(m_fontCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]() {
+            if (!m_syncing) {
+                const QString fam = m_fontCombo->currentText().trimmed();
+                if (!fam.isEmpty() && fam != QLatin1String("—")) {
+                    applyFontFamilyChange(QFont(fam));
+                }
+            }
+        });
+    }
     connect(m_fontSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyFontSizeChange(); });
     connect(m_boldBtn, &QPushButton::toggled, this, &EffectControlsPanel::applyBoldChange);
     connect(m_italicBtn, &QPushButton::toggled, this, &EffectControlsPanel::applyItalicChange);
@@ -191,20 +203,29 @@ EffectControlsPanel::EffectControlsPanel(
     connect(m_fadeInSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applyFadeChange(true, false); });
     connect(m_fadeOutSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { applyFadeChange(false, true); });
 
-    connect(m_posEnabled, &QCheckBox::toggled, this, [this](bool) { applyPositionChange(); });
+    connect(m_posEnabled, &QCheckBox::clicked, this, [this](bool) {
+        if (m_posEnabled->isTristate()) {
+            const QSignalBlocker b(m_posEnabled);
+            m_posEnabled->setTristate(false);
+            m_posEnabled->setChecked(true);
+        }
+        applyPositionChange(false, false, true);
+    });
     connect(m_posX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
         if (!m_syncing && !m_posEnabled->isChecked()) {
             const QSignalBlocker b(m_posEnabled);
+            m_posEnabled->setTristate(false);
             m_posEnabled->setChecked(true);
         }
-        applyPositionChange();
+        applyPositionChange(true, false, false);
     });
     connect(m_posY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
         if (!m_syncing && !m_posEnabled->isChecked()) {
             const QSignalBlocker b(m_posEnabled);
+            m_posEnabled->setTristate(false);
             m_posEnabled->setChecked(true);
         }
-        applyPositionChange();
+        applyPositionChange(false, true, false);
     });
     connect(m_scaleX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleXChange(); });
     connect(m_scaleY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyScaleYChange(); });
@@ -273,25 +294,21 @@ void EffectControlsPanel::applyAssignedStyleChange(const QString& styleName) {
         return;
     }
 
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
-    bool changed = false;
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
     for (const int r : targets) {
-        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
-            core::AssEvent ev = after.eventAt(static_cast<size_t>(r));
-            if (ev.style != targetStyle) {
-                ev.style = targetStyle;
-                after.setEvent(static_cast<size_t>(r), std::move(ev));
-                changed = true;
-            }
-        }
+        const auto* cur = m_model->eventAt(r);
+        if (!cur || cur->style == targetStyle) continue;
+        core::AssEvent updated = *cur;
+        updated.style = targetStyle;
+        changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
     }
-    if (changed) {
-        m_undoStack->push(new DocumentSnapshotCommand(
+    if (!changes.empty()) {
+        m_undoStack->push(new BatchEditEventsCommand(
             m_model,
-            std::move(before),
-            std::move(after),
-            QStringLiteral("Assign Style \"%1\" (%2 clips)").arg(styleName).arg(targets.size())
+            std::move(changes),
+            QStringLiteral("Assign Style \"%1\" (%2 clips)").arg(styleName).arg(targets.size()),
+            EditMergeGroup::Metadata
         ));
     }
 }
@@ -404,6 +421,7 @@ void EffectControlsPanel::refreshFromModel() {
     QString fontFirst;
     bool fontMixed = false;
     bool boldFirst = false, italicFirst = false, underFirst = false, strikeFirst = false;
+    bool boldMixed = false, italicMixed = false, underMixed = false, strikeMixed = false;
     double spacingFirst = 0.0, blurFirst = 0.0;
     bool spacingMixed = false, blurMixed = false;
     int opacityFirst = 100, fadInFirst = 0, fadOutFirst = 0;
@@ -411,8 +429,22 @@ void EffectControlsPanel::refreshFromModel() {
     QColor c1First(Qt::white), c2First(Qt::red), c3First(Qt::black), c4First(Qt::black);
     bool c1Mixed = false, c2Mixed = false, c3Mixed = false, c4Mixed = false;
 
+    int resX = 1920;
+    int resY = 1080;
+    if (m_model) {
+        if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+            const int v = std::atoi(sx->c_str());
+            if (v > 0) resX = v;
+        }
+        if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+            const int v = std::atoi(sy->c_str());
+            if (v > 0) resY = v;
+        }
+    }
+
     bool posEnabledFirst = false, posEnabledMixed = false;
-    double posXFirst = 960.0, posYFirst = 540.0;
+    double posXFirst = static_cast<double>(resX) * 0.5;
+    double posYFirst = static_cast<double>(resY) * 0.5;
     bool posXMixed = false, posYMixed = false;
     double scaleXFirst = 100.0, scaleYFirst = 100.0;
     bool scaleXMixed = false, scaleYMixed = false;
@@ -439,7 +471,7 @@ void EffectControlsPanel::refreshFromModel() {
         if (rt.pos() || rt.scaleX() || rt.scaleY() || rt.rotationZ() || rt.alignment()) {
             hasTransOv = true;
         }
-        if (rt.fade() || rt.rotationX() || rt.rotationY()) {
+        if (rt.fade() || rt.rotationX() || rt.rotationY() || rt.move() || !rt.findAllTagValues("t").empty()) {
             hasMfOv = true;
         }
 
@@ -466,8 +498,15 @@ void EffectControlsPanel::refreshFromModel() {
 
         const auto pos = rt.pos();
         const bool pEn = pos.has_value();
-        const double px = pEn ? pos->first : 960.0;
-        const double py = pEn ? pos->second : 540.0;
+        const int an = rt.alignment().value_or(style ? style->alignment : 2);
+        const auto [defAx, defAy] = core::defaultAnchorPosition(
+            an, resX, resY,
+            ev->marginL > 0 ? ev->marginL : (style ? style->marginL : 10),
+            ev->marginR > 0 ? ev->marginR : (style ? style->marginR : 10),
+            ev->marginV > 0 ? ev->marginV : (style ? style->marginV : 10)
+        );
+        const double px = pEn ? pos->first : defAx;
+        const double py = pEn ? pos->second : defAy;
         const double sx = rt.scaleX().value_or(style ? style->scaleX : 100.0);
         const double sy = rt.scaleY().value_or(style ? style->scaleY : 100.0);
         const double rz = rt.rotationZ().value_or(style ? style->angle : 0.0);
@@ -476,7 +515,6 @@ void EffectControlsPanel::refreshFromModel() {
         const double fs = rt.fontSize().value_or(style ? style->fontSize : 48.0);
         const double bd = rt.border().value_or(style ? style->outline : 2.0);
         const double sh = rt.shadow().value_or(style ? style->shadow : 2.0);
-        const int an = rt.alignment().value_or(style ? style->alignment : 2);
 
         if (!firstInit) {
             styleFirst = evStyleName;
@@ -493,6 +531,10 @@ void EffectControlsPanel::refreshFromModel() {
         } else {
             if (evStyleName != styleFirst) styleMixed = true;
             if (fn != fontFirst) fontMixed = true;
+            if (bVal != boldFirst) boldMixed = true;
+            if (iVal != italicFirst) italicMixed = true;
+            if (uVal != underFirst) underMixed = true;
+            if (sVal != strikeFirst) strikeMixed = true;
             if (std::abs(sp - spacingFirst) > 0.05) spacingMixed = true;
             if (std::abs(bl - blurFirst) > 0.01) blurMixed = true;
             if (opPct != opacityFirst) opacityMixed = true;
@@ -548,10 +590,20 @@ void EffectControlsPanel::refreshFromModel() {
             m_fontCombo->setEditText(fontFirst);
         }
     }
-    m_boldBtn->setChecked(boldFirst);
-    m_italicBtn->setChecked(italicFirst);
-    m_underlineBtn->setChecked(underFirst);
-    m_strikeBtn->setChecked(strikeFirst);
+    auto applyToggleState = [](QPushButton* btn, bool checked, bool mixed) {
+        btn->setChecked(!mixed && checked);
+        if (btn->property("mixed").toBool() != mixed) {
+            btn->setProperty("mixed", mixed);
+            if (btn->style()) {
+                btn->style()->unpolish(btn);
+                btn->style()->polish(btn);
+            }
+        }
+    };
+    applyToggleState(m_boldBtn, boldFirst, boldMixed);
+    applyToggleState(m_italicBtn, italicFirst, italicMixed);
+    applyToggleState(m_underlineBtn, underFirst, underMixed);
+    applyToggleState(m_strikeBtn, strikeFirst, strikeMixed);
     setDoubleOrMixed(m_spacing, spacingFirst, spacingMixed);
 
     m_primaryColorBtn->setSwatchColor(c1First, c1Mixed);
@@ -559,7 +611,10 @@ void EffectControlsPanel::refreshFromModel() {
     m_outlineColorBtn->setSwatchColor(c3First, c3Mixed);
     m_shadowColorBtn->setSwatchColor(c4First, c4Mixed);
 
-    m_opacitySlider->setValue(opacityFirst);
+    m_opacitySlider->setValue(opacityMixed ? 50 : opacityFirst);
+    m_opacitySlider->setToolTip(opacityMixed
+                                    ? QStringLiteral("Opacity: Mixed values across selected clips — drag to apply uniformly")
+                                    : QStringLiteral("Overall Opacity mapped to ASS \\alpha"));
     setIntOrMixed(m_opacitySpin, opacityFirst, opacityMixed);
     setDoubleOrMixed(m_blur, blurFirst, blurMixed);
     setIntOrMixed(m_fadeInSpin, fadInFirst, fadInMixed);
@@ -639,31 +694,28 @@ void EffectControlsPanel::commitRichTextMutation(
         return;
     }
 
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
-    bool anyChanged = false;
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
     for (const int r : targets) {
-        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) {
-            continue;
-        }
-        core::AssEvent updated = after.eventAt(static_cast<size_t>(r));
+        const auto* current = m_model->eventAt(r);
+        if (!current) continue;
+        core::AssEvent updated = *current;
         auto rt = updated.richText();
         mutator(rt);
         const std::string nextText = rt.serialize();
-        if (nextText != updated.text) {
+        if (nextText != current->text) {
             updated.text = nextText;
-            after.setEvent(static_cast<size_t>(r), std::move(updated));
-            anyChanged = true;
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *current, std::move(updated)});
         }
     }
-    if (!anyChanged) {
+    if (changes.empty()) {
         return;
     }
-    m_undoStack->push(new DocumentSnapshotCommand(
+    m_undoStack->push(new BatchEditEventsCommand(
         m_model,
-        std::move(before),
-        std::move(after),
-        QStringLiteral("%1 (%2 clips)").arg(description).arg(targets.size())
+        std::move(changes),
+        QStringLiteral("%1 (%2 clips)").arg(description).arg(targets.size()),
+        mergeGroup
     ));
 }
 
@@ -691,33 +743,36 @@ void EffectControlsPanel::saveCurrentLookAsStyle() {
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
 
+    // Resolve actual style + overrides from active event so mixed multi-select spinbox minimums never corrupt the new style!
     core::AssStyle newStyle;
     if (const auto* base = after.findStyle(ev->style)) {
         newStyle = *base;
     }
+    const auto rt = ev->richText();
     newStyle.name = name.toStdString();
-    newStyle.fontName = m_fontCombo->currentText().trimmed().isEmpty()
-                            ? newStyle.fontName
-                            : m_fontCombo->currentText().trimmed().toStdString();
-    newStyle.fontSize = m_fontSize->value();
-    newStyle.bold = m_boldBtn->isChecked();
-    newStyle.italic = m_italicBtn->isChecked();
-    newStyle.underline = m_underlineBtn->isChecked();
-    newStyle.strikeOut = m_strikeBtn->isChecked();
-    newStyle.spacing = m_spacing->value();
-    newStyle.primaryColor = qColorToAssColor(m_primaryColorBtn->swatchColor());
-    newStyle.secondaryColor = qColorToAssColor(m_secondaryColorBtn->swatchColor());
-    newStyle.outlineColor = qColorToAssColor(m_outlineColorBtn->swatchColor());
-    newStyle.backColor = qColorToAssColor(m_shadowColorBtn->swatchColor());
-    newStyle.outline = m_border->value();
-    newStyle.shadow = m_shadow->value();
-    newStyle.scaleX = m_scaleX->value();
-    newStyle.scaleY = m_scaleY->value();
-    newStyle.angle = m_rotZ->value();
-    const int checkedAn = m_alignGroup->checkedId();
-    if (checkedAn >= 1 && checkedAn <= 9) {
-        newStyle.alignment = checkedAn;
+    if (const auto fn = rt.fontName(); fn && !fn->empty()) newStyle.fontName = *fn;
+    if (const auto fs = rt.fontSize()) newStyle.fontSize = *fs;
+    if (const auto b = rt.bold()) newStyle.bold = *b;
+    if (const auto it = rt.italic()) newStyle.italic = *it;
+    if (const auto u = rt.underline()) newStyle.underline = *u;
+    if (const auto s = rt.strikeout()) newStyle.strikeOut = *s;
+    if (const auto sp = rt.spacing()) newStyle.spacing = *sp;
+    if (const auto c1 = rt.primaryColor()) newStyle.primaryColor = *c1;
+    if (const auto c2 = rt.secondaryColor()) newStyle.secondaryColor = *c2;
+    if (const auto c3 = rt.outlineColor()) newStyle.outlineColor = *c3;
+    if (const auto c4 = rt.shadowColor()) newStyle.backColor = *c4;
+    if (const auto al = rt.overallAlpha()) {
+        newStyle.primaryColor.a = *al;
+        newStyle.secondaryColor.a = *al;
+        newStyle.outlineColor.a = *al;
+        newStyle.backColor.a = *al;
     }
+    if (const auto bd = rt.border()) newStyle.outline = *bd;
+    if (const auto sh = rt.shadow()) newStyle.shadow = *sh;
+    if (const auto sx = rt.scaleX()) newStyle.scaleX = *sx;
+    if (const auto sy = rt.scaleY()) newStyle.scaleY = *sy;
+    if (const auto rz = rt.rotationZ()) newStyle.angle = *rz;
+    if (const auto an = rt.alignment()) newStyle.alignment = *an;
 
     const int existingIdx = after.findStyleIndex(newStyle.name);
     if (existingIdx >= 0) {
@@ -774,23 +829,20 @@ void EffectControlsPanel::applySelectedAnimationPreset() {
         if (v > 0) ry = v;
     }
 
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
-    bool anyChanged = false;
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
     for (const int r : targets) {
-        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
-            core::AssEvent ev = after.eventAt(static_cast<size_t>(r));
-            if (core::applySignAnimationPreset(ev, preset, rx, ry)) {
-                after.setEvent(static_cast<size_t>(r), std::move(ev));
-                anyChanged = true;
-            }
+        const auto* orig = m_model->eventAt(r);
+        if (!orig) continue;
+        core::AssEvent updated = *orig;
+        if (core::applySignAnimationPreset(updated, preset, rx, ry) && updated.text != orig->text) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *orig, std::move(updated)});
         }
     }
-    if (anyChanged) {
-        m_undoStack->push(new DocumentSnapshotCommand(
+    if (!changes.empty()) {
+        m_undoStack->push(new BatchEditEventsCommand(
             m_model,
-            std::move(before),
-            std::move(after),
+            std::move(changes),
             QStringLiteral("Apply Animation FX (%1)").arg(m_animPresetCombo->currentText())
         ));
     }
@@ -907,14 +959,86 @@ void EffectControlsPanel::applyFadeChange(bool updateIn, bool updateOut) {
     }, QStringLiteral("Change Fade Transition"), EditMergeGroup::Fade);
 }
 
-void EffectControlsPanel::applyPositionChange() {
-    commitRichTextMutation([this](core::AssRichText& rt) {
-        if (m_posEnabled->isChecked()) {
-            rt.setPos(m_posX->value(), m_posY->value());
-        } else {
+void EffectControlsPanel::applyPositionChange(bool updateX, bool updateY, bool toggleEnabled) {
+    if (m_syncing || !m_model || !m_undoStack) {
+        return;
+    }
+    const bool enabled = m_posEnabled->isChecked();
+    const double uiX = m_posX->value();
+    const double uiY = m_posY->value();
+    const bool xMixed = !m_posX->specialValueText().isEmpty();
+    const bool yMixed = !m_posY->specialValueText().isEmpty();
+
+    int resX = 1920;
+    int resY = 1080;
+    if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+        const int v = std::atoi(sx->c_str());
+        if (v > 0) resX = v;
+    }
+    if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+        const int v = std::atoi(sy->c_str());
+        if (v > 0) resY = v;
+    }
+
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) targets.push_back(r);
+    }
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
+        return;
+    }
+
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
+    for (const int r : targets) {
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) continue;
+        core::AssEvent updated = *cur;
+        auto rt = updated.richText();
+        if (!enabled) {
             rt.clearPos();
+        } else {
+            const auto* st = m_model->document().findStyle(cur->style);
+            const int an = rt.alignment().value_or(st ? st->alignment : 2);
+            const auto [defX, defY] = core::defaultAnchorPosition(
+                an, resX, resY,
+                cur->marginL > 0 ? cur->marginL : (st ? st->marginL : 10),
+                cur->marginR > 0 ? cur->marginR : (st ? st->marginR : 10),
+                cur->marginV > 0 ? cur->marginV : (st ? st->marginV : 10)
+            );
+            const auto existing = rt.pos();
+            const double curX = existing ? existing->first : defX;
+            const double curY = existing ? existing->second : defY;
+
+            // Never overwrite untouched mixed axis with spinbox minimum (-4096.0)!
+            const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
+            const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
+            rt.setPos(nextX, nextY);
         }
-    }, QStringLiteral("Change Position"), EditMergeGroup::Pos);
+        updated.text = rt.serialize();
+        if (updated.text != cur->text) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after),
+            QStringLiteral("Change Position"), EditMergeGroup::Pos
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes),
+            QStringLiteral("Change Position (%1 clips)").arg(targets.size()),
+            EditMergeGroup::Pos
+        ));
+    }
 }
 
 void EffectControlsPanel::applyScaleXChange() {

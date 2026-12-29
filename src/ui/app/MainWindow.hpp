@@ -260,6 +260,7 @@ private:
     bool m_preMaxQcVisible{false};
     bool m_preMaxExportVisible{false};
     int m_lastActiveRow{0};
+    std::set<int> m_lastSelectedRows{0};
     int m_lastFollowMatchedRow{-2};
     int m_lastVideoWidth{1920};
     int m_lastVideoHeight{1080};

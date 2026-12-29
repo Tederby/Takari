@@ -7,6 +7,8 @@
 #include <QString>
 #include <QUndoCommand>
 
+#include <vector>
+
 namespace aegicut::ui {
 
 enum class EditMergeGroup : int {
@@ -29,7 +31,9 @@ enum class EditMergeGroup : int {
     Fade = 116,
     RotationX = 117,
     RotationY = 118,
-    Color = 119
+    Color = 119,
+    KaraokeTap = 120,
+    Keyframes = 121
 };
 
 class EditEventCommand : public QUndoCommand {
@@ -54,6 +58,35 @@ private:
     int m_row;
     core::AssEvent m_before;
     core::AssEvent m_after;
+    EditMergeGroup m_mergeGroup;
+};
+
+// In-place multi-row edit command that updates each row via replaceEvent() without resetting
+// the QAbstractTableModel — keeps multi-selection 100% persistent across multi-clip typesetting/FX!
+class BatchEditEventsCommand : public QUndoCommand {
+public:
+    struct RowChange {
+        int row{-1};
+        core::AssEvent before;
+        core::AssEvent after;
+    };
+
+    BatchEditEventsCommand(
+        SubtitleTableModel* model,
+        std::vector<RowChange> changes,
+        const QString& description,
+        EditMergeGroup mergeGroup = EditMergeGroup::None,
+        QUndoCommand* parent = nullptr
+    );
+
+    void undo() override;
+    void redo() override;
+    [[nodiscard]] int id() const override;
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    SubtitleTableModel* m_model;
+    std::vector<RowChange> m_changes;
     EditMergeGroup m_mergeGroup;
 };
 

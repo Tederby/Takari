@@ -4,12 +4,15 @@
 #include "ui/models/SubtitleTableModel.hpp"
 
 #include <QColor>
+#include <QImage>
 #include <QPointF>
 #include <QRectF>
 #include <QUndoStack>
 #include <QWidget>
 
 #include <functional>
+#include <map>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -32,7 +35,9 @@ public:
 
     void bindDocument(SubtitleTableModel* model, QUndoStack* undoStack);
     void setActiveRow(int row);
+    void setSelectedRows(const std::vector<int>& rows, int primaryRow);
     [[nodiscard]] int activeRow() const noexcept { return m_activeRow; }
+    [[nodiscard]] const std::vector<int>& selectedRows() const noexcept { return m_selectedRows; }
 
     void setToolMode(VisualToolMode mode);
     [[nodiscard]] VisualToolMode toolMode() const noexcept { return m_mode; }
@@ -49,6 +54,9 @@ public:
 
     // Optional framebuffer sampler callback (connected to MpvVideoWidget::grabFramebuffer)
     void setPixelSampler(std::function<QColor(const QPoint&)> sampler);
+    void setFrameGrabber(std::function<QImage()> grabber);
+    void invalidateCachedFrame() noexcept { m_cachedEyedropperFrame = QImage(); }
+    void cancelActiveDrag();
 
     // Coordinate mapping between widget space and PlayRes script space
     [[nodiscard]] QRectF videoRect() const noexcept;
@@ -70,6 +78,8 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
     void leaveEvent(QEvent* event) override;
 
 private:
@@ -92,13 +102,18 @@ private:
 
     [[nodiscard]] QPointF resolveAnchorScript(const core::AssEvent& ev) const;
     [[nodiscard]] QPointF resolvePivotScript(const core::AssEvent& ev, const QPointF& anchor) const;
-    void applyLiveMutation(const core::AssEvent& updated);
+    [[nodiscard]] DragHandle hitTestHandle(const QPointF& pos, const core::AssEvent& ev) const;
+    [[nodiscard]] Qt::CursorShape cursorForHandle(DragHandle h) const noexcept;
+    [[nodiscard]] QColor samplePixelAt(const QPoint& pos);
+    void applyLiveBatchMutation(const std::map<int, core::AssEvent>& updatedRows);
     void commitDragUndo(const QString& description);
+    void revertActiveDrag();
     void updateMouseTransparency();
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
     int m_activeRow{-1};
+    std::vector<int> m_selectedRows;
     VisualToolMode m_mode{VisualToolMode::Off};
     bool m_showSafeMargins{false};
     int m_eyedropperChannel{1};
@@ -110,10 +125,16 @@ private:
     double m_zoomFactor{1.0};
 
     std::function<QColor(const QPoint&)> m_pixelSampler;
+    std::function<QImage()> m_frameGrabber;
+    QImage m_cachedEyedropperFrame;
 
-    // Active drag state
+    // Active drag state (supports multi-clip visual typesetting + Escape rollback)
     DragHandle m_dragHandle{DragHandle::None};
+    DragHandle m_hoverHandle{DragHandle::None};
     core::AssEvent m_dragOriginal;
+    std::map<int, core::AssEvent> m_dragOriginals;
+    std::map<int, QPointF> m_dragOrigAnchors;
+    bool m_dragThresholdCrossed{false};
     bool m_dragModified{false};
     QPointF m_dragStartWidget;
     QPointF m_dragStartScript;

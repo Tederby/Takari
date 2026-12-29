@@ -38,11 +38,67 @@ bool EditEventCommand::mergeWith(const QUndoCommand* other) {
     if (m_mergeGroup == EditMergeGroup::None || !other || other->id() != id()) {
         return false;
     }
-    const auto* otherEdit = static_cast<const EditEventCommand*>(other);
-    if (otherEdit->m_model != m_model || otherEdit->m_row != m_row) {
+    const auto* otherEdit = dynamic_cast<const EditEventCommand*>(other);
+    if (!otherEdit || otherEdit->m_model != m_model || otherEdit->m_row != m_row) {
         return false;
     }
     m_after = otherEdit->m_after;
+    return true;
+}
+
+BatchEditEventsCommand::BatchEditEventsCommand(
+    SubtitleTableModel* model,
+    std::vector<RowChange> changes,
+    const QString& description,
+    EditMergeGroup mergeGroup,
+    QUndoCommand* parent
+)
+    : QUndoCommand(description, parent),
+      m_model(model),
+      m_changes(std::move(changes)),
+      m_mergeGroup(mergeGroup) {}
+
+void BatchEditEventsCommand::undo() {
+    if (!m_model) {
+        return;
+    }
+    for (auto it = m_changes.rbegin(); it != m_changes.rend(); ++it) {
+        m_model->replaceEvent(it->row, it->before);
+    }
+}
+
+void BatchEditEventsCommand::redo() {
+    if (!m_model) {
+        return;
+    }
+    for (const auto& ch : m_changes) {
+        m_model->replaceEvent(ch.row, ch.after);
+    }
+}
+
+int BatchEditEventsCommand::id() const {
+    if (m_mergeGroup == EditMergeGroup::None) {
+        return -1;
+    }
+    return 1000 + static_cast<int>(m_mergeGroup);
+}
+
+bool BatchEditEventsCommand::mergeWith(const QUndoCommand* other) {
+    if (m_mergeGroup == EditMergeGroup::None || !other || other->id() != id()) {
+        return false;
+    }
+    const auto* otherBatch = dynamic_cast<const BatchEditEventsCommand*>(other);
+    if (!otherBatch || otherBatch->m_model != m_model || otherBatch->m_changes.size() != m_changes.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < m_changes.size(); ++i) {
+        if (m_changes[i].row != otherBatch->m_changes[i].row) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < m_changes.size(); ++i) {
+        m_changes[i].after = otherBatch->m_changes[i].after;
+    }
     return true;
 }
 

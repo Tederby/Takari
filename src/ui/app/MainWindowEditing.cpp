@@ -211,22 +211,30 @@ void MainWindow::nudgeSelectedLines(int frameDelta) {
     if (groupDeltaMs == 0) {
         return;
     }
-    bool anyChanged = false;
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(rows.size());
     for (const int r : rows) {
-        const auto res = core::nudgeEventByMs(after, static_cast<size_t>(r), groupDeltaMs);
-        anyChanged = anyChanged || res.changed;
+        const auto* orig = m_model->eventAt(r);
+        if (!orig) continue;
+        if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(orig->layer)) continue;
+        const int64_t dur = std::max<int64_t>(0, orig->durationMs());
+        const int64_t newStart = std::max<int64_t>(0, orig->start.milliseconds() + groupDeltaMs);
+        core::AssEvent updated = *orig;
+        updated.start = core::AssTime(newStart);
+        updated.end = core::AssTime(newStart + dur);
+        if (updated.start != orig->start || updated.end != orig->end) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *orig, std::move(updated)});
+        }
     }
-    if (!anyChanged) {
+    if (changes.empty()) {
         return;
     }
-    m_undoStack->push(new DocumentSnapshotCommand(
+    m_undoStack->push(new BatchEditEventsCommand(
         m_model,
-        std::move(before),
-        std::move(after),
-        QStringLiteral("Nudge %1 Subtitle Clips").arg(rows.size())
+        std::move(changes),
+        QStringLiteral("Nudge %1 Subtitle Clips").arg(rows.size()),
+        EditMergeGroup::TimelineDrag
     ));
-    std::set<int> keepSet(rows.begin(), rows.end());
-    selectRows(keepSet, rows.front());
 }
 
 void MainWindow::changeSelectedLayer(int deltaLayer) {
@@ -234,45 +242,35 @@ void MainWindow::changeSelectedLayer(int deltaLayer) {
     if (rows.empty() || deltaLayer == 0) {
         return;
     }
-    if (rows.size() == 1) {
-        const int r = rows.front();
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(rows.size());
+    for (const int r : rows) {
         const auto* orig = m_model->eventAt(r);
-        if (!orig) {
-            return;
-        }
-        core::AssDocument temp = m_model->document();
-        const auto res = core::changeEventLayer(temp, static_cast<size_t>(r), deltaLayer);
-        if (!res.changed) {
-            return;
-        }
+        if (!orig) continue;
+        if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(orig->layer)) continue;
+        const int nextLayer = std::max(0, orig->layer + deltaLayer);
+        if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(nextLayer)) continue;
+        if (nextLayer == orig->layer) continue;
+        core::AssEvent updated = *orig;
+        updated.layer = nextLayer;
+        changes.push_back(BatchEditEventsCommand::RowChange{r, *orig, std::move(updated)});
+    }
+    if (changes.empty()) {
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
         m_undoStack->push(new EditEventCommand(
-            m_model,
-            r,
-            *orig,
-            temp.eventAt(static_cast<size_t>(r)),
+            m_model, ch.row, std::move(ch.before), std::move(ch.after),
             QStringLiteral("Change Subtitle Layer")
         ));
-        return;
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model,
+            std::move(changes),
+            QStringLiteral("Change Layer for %1 Clips").arg(rows.size())
+        ));
     }
-
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
-    bool anyChanged = false;
-    for (const int r : rows) {
-        const auto res = core::changeEventLayer(after, static_cast<size_t>(r), deltaLayer);
-        anyChanged = anyChanged || res.changed;
-    }
-    if (!anyChanged) {
-        return;
-    }
-    m_undoStack->push(new DocumentSnapshotCommand(
-        m_model,
-        std::move(before),
-        std::move(after),
-        QStringLiteral("Change Layer for %1 Clips").arg(rows.size())
-    ));
-    std::set<int> keepSet(rows.begin(), rows.end());
-    selectRows(keepSet, rows.front());
 }
 
 void MainWindow::deleteTrackLayer(int assLayer) {
@@ -341,26 +339,26 @@ void MainWindow::toggleSelectedComment() {
         return;
     }
 
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(rows.size());
     for (const int r : rows) {
-        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) {
-            continue;
-        }
-        core::AssEvent updated = after.eventAt(static_cast<size_t>(r));
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) continue;
+        if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(cur->layer)) continue;
+        core::AssEvent updated = *cur;
         updated.type = (updated.type == core::AssEventType::Comment)
                            ? core::AssEventType::Dialogue
                            : core::AssEventType::Comment;
-        after.setEvent(static_cast<size_t>(r), std::move(updated));
+        changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
     }
-    m_undoStack->push(new DocumentSnapshotCommand(
+    if (changes.empty()) {
+        return;
+    }
+    m_undoStack->push(new BatchEditEventsCommand(
         m_model,
-        std::move(before),
-        std::move(after),
+        std::move(changes),
         QStringLiteral("Toggle %1 Clips Comment/Dialogue").arg(rows.size())
     ));
-    std::set<int> keepSet(rows.begin(), rows.end());
-    selectRows(keepSet, rows.front());
 }
 
 void MainWindow::duplicateSelectedLines() {
@@ -440,26 +438,21 @@ void MainWindow::assignStyleToSelected(const QString& styleName) {
         return;
     }
     const std::string target = styleName.trimmed().toStdString();
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
-    bool changed = false;
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(rows.size());
     for (const int r : rows) {
-        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
-            auto ev = after.eventAt(static_cast<size_t>(r));
-            if (ev.style != target) {
-                ev.style = target;
-                after.setEvent(static_cast<size_t>(r), std::move(ev));
-                changed = true;
-            }
-        }
+        const auto* orig = m_model->eventAt(r);
+        if (!orig || orig->style == target) continue;
+        core::AssEvent updated = *orig;
+        updated.style = target;
+        changes.push_back(BatchEditEventsCommand::RowChange{r, *orig, std::move(updated)});
     }
-    if (!changed) {
+    if (changes.empty()) {
         return;
     }
-    m_undoStack->push(new DocumentSnapshotCommand(
+    m_undoStack->push(new BatchEditEventsCommand(
         m_model,
-        std::move(before),
-        std::move(after),
+        std::move(changes),
         QStringLiteral("Assign Style \"%1\"").arg(styleName)
     ));
     statusBar()->showMessage(QStringLiteral("Assigned style \"%1\" to %2 line(s)").arg(styleName).arg(rows.size()), 2000);

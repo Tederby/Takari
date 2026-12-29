@@ -84,14 +84,18 @@ protected:
 
 private:
     void enterTextEditMode();
-    void exitTextEditMode();
+    void commitTextEditMode();
+    void cancelTextEditMode();
 
     double m_sensitivity{0.25};
     bool m_textEditMode{false};
     bool m_pressed{false};
     bool m_scrubbing{false};
     QPoint m_pressGlobalPos;
-    double m_startValue{0.0};
+    int m_lastGlobalX{0};
+    double m_accumValue{0.0};
+    double m_preEditValue{0.0};
+    QString m_preEditSpecialText;
 };
 
 // Integer counterpart of ScrubDoubleSpinBox for Opacity %, Fade ms, etc.
@@ -115,14 +119,18 @@ protected:
 
 private:
     void enterTextEditMode();
-    void exitTextEditMode();
+    void commitTextEditMode();
+    void cancelTextEditMode();
 
     double m_sensitivity{1.0};
     bool m_textEditMode{false};
     bool m_pressed{false};
     bool m_scrubbing{false};
     QPoint m_pressGlobalPos;
-    int m_startValue{0};
+    int m_lastGlobalX{0};
+    double m_accumValue{0.0};
+    int m_preEditValue{0};
+    QString m_preEditSpecialText;
 };
 
 // Flat NLE disclosure section (After Effects / Premiere / Blender style — no bloated cards).

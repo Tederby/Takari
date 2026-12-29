@@ -15,6 +15,7 @@
 #include <QWidget>
 
 #include <cstdint>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -66,6 +67,7 @@ public:
     void setScriptResolution(int playResX, int playResY);
     void bindVisualOverlay(SubtitleTableModel* model, QUndoStack* undoStack);
     void setVisualActiveRow(int row);
+    void setVisualSelectedRows(const std::vector<int>& rows, int primaryRow);
     void setVisualToolbarVisible(bool visible);
     void setVisualToolMode(VisualToolMode mode);
     void setPlaybackSpeedBadge(double speed);

@@ -113,7 +113,7 @@ private:
     void applyShadowChange();
     void applyBlurChange();
     void applyFadeChange(bool updateIn, bool updateOut);
-    void applyPositionChange();
+    void applyPositionChange(bool updateX, bool updateY, bool toggleEnabled);
     void applyScaleXChange();
     void applyScaleYChange();
     void applyRotationChange();

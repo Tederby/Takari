@@ -371,17 +371,11 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_viewportStack->setCurrentIndex(0);
 
     m_visualOverlay = new VideoOverlayWidget(m_viewportFrame);
-    m_visualOverlay->setPixelSampler([this, isOffscreen](const QPoint& pt) -> QColor {
+    m_visualOverlay->setFrameGrabber([this, isOffscreen]() -> QImage {
         if (!isOffscreen && m_videoWidget && m_videoWidget->isMediaLoaded()) {
-            const QImage frame = m_videoWidget->grabFramebuffer();
-            if (!frame.isNull()) {
-                const qreal dpr = m_videoWidget->devicePixelRatioF();
-                const int px = std::clamp(static_cast<int>(std::lround(static_cast<double>(pt.x()) * dpr)), 0, frame.width() - 1);
-                const int py = std::clamp(static_cast<int>(std::lround(static_cast<double>(pt.y()) * dpr)), 0, frame.height() - 1);
-                return frame.pixelColor(px, py);
-            }
+            return m_videoWidget->grabFramebuffer();
         }
-        return QColor(255, 255, 255);
+        return QImage();
     });
 
     frameLayout->addWidget(m_viewportStack, 0, 0);
@@ -593,6 +587,12 @@ void ProgramMonitorPanel::setVisualActiveRow(int row) {
     }
 }
 
+void ProgramMonitorPanel::setVisualSelectedRows(const std::vector<int>& rows, int primaryRow) {
+    if (m_visualOverlay) {
+        m_visualOverlay->setSelectedRows(rows, primaryRow);
+    }
+}
+
 void ProgramMonitorPanel::setVisualToolbarVisible(bool visible) {
     if (m_visualToggleBtn) {
         const QSignalBlocker b(m_visualToggleBtn);
@@ -637,6 +637,9 @@ void ProgramMonitorPanel::setTimecode(const QString& timecode) {
     if (m_timecodeEdit && !m_timecodeEdit->hasFocus()) {
         const QSignalBlocker b(m_timecodeEdit);
         m_timecodeEdit->setText(timecode);
+    }
+    if (m_visualOverlay) {
+        m_visualOverlay->invalidateCachedFrame();
     }
 }
 
