@@ -89,7 +89,7 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     for (const auto& [label, id] : snippets) {
         auto* btn = new QPushButton(label, codePage);
         btn->setProperty("compact", true);
-        connect(btn, &QPushButton::clicked, this, [this, id]() { insertSnippetById(id); });
+        connect(btn, &QPushButton::clicked, this, [this, id = id]() { insertSnippetById(id); });
         snippetRow->addWidget(btn);
     }
     snippetRow->addStretch();

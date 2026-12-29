@@ -460,7 +460,7 @@ automation::DialogResult QtAutomationHost::showDialog(const automation::DialogSp
 
 std::optional<int64_t> QtAutomationHost::frameFromMs(int64_t ms) {
     if (m_snapshot.frameIndex.frameCount() > 0) {
-        return static_cast<int64_t>(m_snapshot.frameIndex.frameAtMs(ms));
+        return static_cast<int64_t>(m_snapshot.frameIndex.frameIndexForTimeMs(ms));
     }
     if (m_snapshot.hasMedia && m_snapshot.fps > 0.0) {
         return static_cast<int64_t>(std::floor(static_cast<double>(std::max<int64_t>(0, ms)) * m_snapshot.fps / 1000.0));
@@ -471,7 +471,7 @@ std::optional<int64_t> QtAutomationHost::frameFromMs(int64_t ms) {
 std::optional<int64_t> QtAutomationHost::msFromFrame(int64_t frame) {
     if (frame < 0) return std::nullopt;
     if (m_snapshot.frameIndex.frameCount() > 0) {
-        return m_snapshot.frameIndex.msAtFrame(static_cast<size_t>(frame));
+        return m_snapshot.frameIndex.timeMsForFrame(static_cast<size_t>(frame));
     }
     if (m_snapshot.hasMedia && m_snapshot.fps > 0.0) {
         return static_cast<int64_t>(std::llround(static_cast<double>(frame) * 1000.0 / m_snapshot.fps));
@@ -496,7 +496,7 @@ std::vector<int64_t> QtAutomationHost::keyframes() {
         std::vector<int64_t> kfFrames;
         kfFrames.reserve(m_snapshot.keyframesMs.size());
         for (const int64_t ms : m_snapshot.keyframesMs) {
-            kfFrames.push_back(static_cast<int64_t>(m_snapshot.frameIndex.frameAtMs(ms)));
+            kfFrames.push_back(static_cast<int64_t>(m_snapshot.frameIndex.frameIndexForTimeMs(ms)));
         }
         return kfFrames;
     }
@@ -613,7 +613,7 @@ std::optional<automation::RegexMatchResult> QtAutomationHost::regexMatch(
 
     out.matched = true;
     const int lastGroup = ((flags & kReFlagNoSub) != 0) ? 0 : match.lastCapturedIndex();
-    out.groups.reserve(static_cast<size_t>(lastGroup + 1));
+    out.groups.reserve(static_cast<size_t>(std::max(0, lastGroup)) + 1u);
     for (int g = 0; g <= lastGroup; ++g) {
         automation::RegexCapture cap;
         const qsizetype cStart = match.capturedStart(g);

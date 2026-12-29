@@ -1,5 +1,7 @@
 #include "ui/automation/LuaWorkerRunner.hpp"
 
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QMetaObject>
 
 namespace aegicut::ui {
@@ -114,7 +116,15 @@ bool LuaWorkerRunner::isRunning() const noexcept {
 void LuaWorkerRunner::waitAndCleanupFinishedThread() {
     if (!m_activeThread) return;
     if (m_activeThread->isRunning()) {
-        m_activeThread->wait();
+        // Pump non-user-input events while waiting so a worker blocked in Qt::BlockingQueuedConnection
+        // (e.g. text_extents or clipboard) cannot deadlock against the GUI thread.
+        if (QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread()) {
+            while (!m_activeThread->wait(10)) {
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+            }
+        } else {
+            m_activeThread->wait();
+        }
     }
     delete m_activeThread;
     m_activeThread = nullptr;

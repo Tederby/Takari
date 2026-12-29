@@ -479,6 +479,7 @@ void LuaCodeEditor::keyPressEvent(QKeyEvent* event) {
     }
 
     if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_Space) {
+        if (!m_completer) return;
         const QString prefix = textUnderCursor();
         m_completer->setCompletionPrefix(prefix);
         QRect cr = cursorRect();

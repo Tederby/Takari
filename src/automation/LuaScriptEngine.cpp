@@ -717,8 +717,8 @@ int luaTakariParams(lua_State* L) {
             def.hint = getStr("hint");
             def.group = getStr("group", "Parameters");
             def.type = parseParamType(getStr("type", "float"));
-            def.minVal = getNum("min", def.type == LuaParamType::Int ? -10000.0 : -10000.0);
-            def.maxVal = getNum("max", def.type == LuaParamType::Int ? 10000.0 : 10000.0);
+            def.minVal = getNum("min", -10000.0);
+            def.maxVal = getNum("max", 10000.0);
             def.step = getNum("step", def.type == LuaParamType::Int ? 1.0 : 0.1);
 
             lua_getfield(L, entryIdx, "items");
@@ -1511,6 +1511,8 @@ aegisub.register_macro(script_name, script_description, run_wave_fx)
 script_description = "Creates soft blurred glow underlay behind selected subtitles"
 script_author = "Takari"
 script_version = "2.0"
+
+include("utils.lua")
 
 local P = takari.params({
     { id = "glow",   type = "color", label = "Neon Glow",    default = "#48A8FF" },

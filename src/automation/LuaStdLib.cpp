@@ -782,14 +782,32 @@ std::vector<std::string> getIncludePaths(lua_State* L) {
 
 std::optional<std::string> resolveIncludeSource(lua_State* L, std::string_view filename) {
     // 1. Check disk include search paths first so users can override bundled modules
-    const auto paths = getIncludePaths(L);
-    for (const auto& dir : paths) {
-        if (dir.empty()) continue;
-        const auto candidate = utf8ToPath(dir) / utf8ToPath(filename);
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(candidate, ec)) {
-            if (auto content = readTextFileUtf8(candidate)) {
-                return content;
+    // Reject absolute paths or parent-directory traversal so untrusted scripts stay inside includePaths
+    const auto relPath = utf8ToPath(filename);
+    bool safeRelative = !relPath.empty() && !relPath.is_absolute();
+    if (safeRelative) {
+        for (const auto& part : relPath) {
+            if (part == "..") {
+                safeRelative = false;
+                break;
+            }
+        }
+    }
+    if (safeRelative) {
+        const auto paths = getIncludePaths(L);
+        for (const auto& dir : paths) {
+            if (dir.empty()) continue;
+            std::error_code ec;
+            const auto baseCanon = std::filesystem::weakly_canonical(utf8ToPath(dir), ec);
+            if (ec) continue;
+            const auto candCanon = std::filesystem::weakly_canonical(baseCanon / relPath, ec);
+            if (ec) continue;
+            const auto relCheck = candCanon.lexically_relative(baseCanon);
+            if (relCheck.empty() || *relCheck.begin() == "..") continue;
+            if (std::filesystem::is_regular_file(candCanon, ec)) {
+                if (auto content = readTextFileUtf8(candCanon)) {
+                    return content;
+                }
             }
         }
     }

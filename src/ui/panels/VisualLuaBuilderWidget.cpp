@@ -581,7 +581,7 @@ void VisualLuaBuilderWidget::addBlockDialog(bool asChild) {
     };
 
     for (const auto& [label, kind] : entries) {
-        menu.addAction(label, this, [this, kind, asChild]() {
+        menu.addAction(label, this, [this, kind = kind, asChild]() {
             auto blk = makeDefaultBlock(kind);
             if (asChild) {
                 if (auto* sel = resolveBlock(m_selectedPath); sel && blockCanHaveChildren(sel->kind)) {

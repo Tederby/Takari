@@ -839,7 +839,7 @@ int AssSubsProxy::luaDelete(lua_State* L) {
             zeroIndices.push_back(static_cast<size_t>(idx - 1));
         }
     } else {
-        zeroIndices.reserve(static_cast<size_t>(n - startArg + 1));
+        zeroIndices.reserve(static_cast<size_t>(std::max(0, n - startArg)) + 1u);
         for (int i = startArg; i <= n; ++i) {
             const lua_Integer idx = luaL_checkinteger(L, i);
             if (idx <= 0 || static_cast<size_t>(idx) > self->m_entries.size()) {

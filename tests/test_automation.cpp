@@ -190,7 +190,7 @@ TEST(Automation4Test, KaraskelAndOfficialKaraTemplater) {
     AssDocument doc = AssDocument::createDefault();
     AssEvent tpl = doc.eventAt(0);
     tpl.type = AssEventType::Comment;
-    tpl.effect = "template syl";
+    tpl.effect = "template syl noblank";
     tpl.text = "{\\an5\\pos($center,$middle)\\t($start,$end,\\fscx120\\fscy120)}";
     doc.setEvent(0, tpl);
 
