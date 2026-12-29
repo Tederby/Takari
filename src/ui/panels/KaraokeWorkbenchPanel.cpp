@@ -520,10 +520,11 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
     m_modeToggleBtn->setObjectName(QStringLiteral("karaokeToggleBtn"));
     m_modeToggleBtn->setCheckable(true);
     m_modeToggleBtn->setProperty("compact", true);
-    m_modeToggleBtn->setToolTip(QStringLiteral("Arm live 1-button syllable tapping with [M] (Esc to disarm)"));
+    m_modeToggleBtn->setToolTip(QStringLiteral("Arm live syllable tapping with [T] (Shift+T Finish, M always drops Timeline Markers, Esc disarms)"));
 
     m_tagCombo = new QComboBox(timingPage);
     m_tagCombo->addItems({QStringLiteral("\\kf Sweep"), QStringLiteral("\\k Instant"), QStringLiteral("\\ko Outline")});
+    installWheelScrollGuard(m_tagCombo);
 
     m_anchorBtn = new QPushButton(QStringLiteral("Anchor"), timingPage);
     m_anchorBtn->setCheckable(true);
@@ -568,25 +569,30 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
 
     auto* actRow = new QHBoxLayout();
     actRow->setSpacing(4);
-    auto* tapBtn = new QPushButton(QStringLiteral("Tap [M]"), timingPage);
+    auto* tapBtn = new QPushButton(QStringLiteral("Tap [T]"), timingPage);
     tapBtn->setProperty("compact", true);
+    tapBtn->setToolTip(QStringLiteral("Stamp next syllable beat at playhead (T)"));
     auto* undoBtn = new QPushButton(QStringLiteral("Undo"), timingPage);
     undoBtn->setProperty("compact", true);
     auto* earlyBtn = new QPushButton(QStringLiteral("-20ms"), timingPage);
     earlyBtn->setProperty("compact", true);
     auto* lateBtn = new QPushButton(QStringLiteral("+20ms"), timingPage);
     lateBtn->setProperty("compact", true);
+    auto* frameBtn = new QPushButton(QStringLiteral("Frame Lyric"), timingPage);
+    frameBtn->setProperty("compact", true);
+    frameBtn->setToolTip(QStringLiteral("Zoom main Sequence Timeline cleanly around the active lyric line so syllable dividers are easy to drag on A1"));
     auto* clearBtn = new QPushButton(QStringLiteral("Clear"), timingPage);
     clearBtn->setProperty("compact", true);
     auto* stripBtn = new QPushButton(QStringLiteral("Strip \\k"), timingPage);
     stripBtn->setProperty("compact", true);
-    auto* finalizeBtn = new QPushButton(QStringLiteral("Finish []]"), timingPage);
+    auto* finalizeBtn = new QPushButton(QStringLiteral("Finish [Shift+T]"), timingPage);
     finalizeBtn->setProperty("compact", true);
 
     actRow->addWidget(tapBtn);
     actRow->addWidget(undoBtn);
     actRow->addWidget(earlyBtn);
     actRow->addWidget(lateBtn);
+    actRow->addWidget(frameBtn);
     actRow->addStretch();
     actRow->addWidget(clearBtn);
     actRow->addWidget(stripBtn);
@@ -610,6 +616,7 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
     fxForm->setVerticalSpacing(5);
 
     m_fxPresetCombo = new QComboBox(fxPage);
+    installWheelScrollGuard(m_fxPresetCombo);
     m_fxPresetCombo->addItem(QStringLiteral("Classic Smooth Glow (2-Layer)"), static_cast<int>(core::KaraokeFxPreset::SmoothGlowSweep));
     m_fxPresetCombo->addItem(QStringLiteral("Fansub Pop & Bounce (Per-Syllable)"), static_cast<int>(core::KaraokeFxPreset::FansubPopBounce));
     m_fxPresetCombo->addItem(QStringLiteral("Float & Drift OP/ED (Per-Syllable)"), static_cast<int>(core::KaraokeFxPreset::FloatDriftOpEd));
@@ -619,6 +626,7 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
     fxForm->addRow(QStringLiteral("Preset"), m_fxPresetCombo);
 
     m_fxPositionCombo = new QComboBox(fxPage);
+    installWheelScrollGuard(m_fxPositionCombo);
     m_fxPositionCombo->addItem(QStringLiteral("Bottom Center (ED / MV)"), static_cast<int>(core::KaraokePositionSlot::BottomDefault));
     m_fxPositionCombo->addItem(QStringLiteral("Top Center (Anime OP)"), static_cast<int>(core::KaraokePositionSlot::TopOp));
     m_fxPositionCombo->addItem(QStringLiteral("Center Hero"), static_cast<int>(core::KaraokePositionSlot::CenterHero));
@@ -721,6 +729,7 @@ KaraokeWorkbenchPanel::KaraokeWorkbenchPanel(QWidget* parent)
     connect(undoBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::undoTapRequested);
     connect(earlyBtn, &QPushButton::clicked, this, [this]() { emit shiftTimingRequested(-20); });
     connect(lateBtn, &QPushButton::clicked, this, [this]() { emit shiftTimingRequested(20); });
+    connect(frameBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::frameLyricOnTimelineRequested);
     connect(clearBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::clearTapsRequested);
     connect(stripBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::stripTagsRequested);
     connect(finalizeBtn, &QPushButton::clicked, this, &KaraokeWorkbenchPanel::finalizeRequested);

@@ -1044,8 +1044,57 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
-    // Note: Karaoke syllable dividers & zoomed labels are now rendered cleanly inside
-    // KaraokeStudioPanel's dedicated auto-zoomed waveform view (eliminates overlapping soup on full timeline).
+    // Integrated Sequence Timeline Karaoke Syllable Cells & Draggable Dividers on A1 lane
+    // Shares the exact same `shouldRenderKaraokeDividers()` predicate as `hitTestKaraokeDivider()`.
+    if (shouldRenderKaraokeDividers()) {
+        const int kBarH = std::min(16, std::max(12, m_audioLaneHeight / 3));
+        QFont kFont = p.font();
+        kFont.setPointSizeF(7.8);
+        kFont.setWeight(QFont::DemiBold);
+        p.setFont(kFont);
+        const QFontMetrics kfm(kFont);
+
+        p.save();
+        p.setClipRect(audioRect);
+        for (size_t i = 0; i < m_karaokeSyllables.size() && i + 1 < m_karaokeTapMs.size(); ++i) {
+            const int64_t tStart = (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx == static_cast<int>(i))
+                                       ? m_dragKaraokePreviewMs
+                                       : m_karaokeTapMs[i];
+            const int64_t tEnd = (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx == static_cast<int>(i + 1))
+                                     ? m_dragKaraokePreviewMs
+                                     : m_karaokeTapMs[i + 1];
+            const int x1 = std::max(audioRect.left(), timeToX(tStart));
+            const int x2 = std::min(audioRect.right(), timeToX(tEnd));
+            if (x2 <= x1 + 1) continue;
+
+            const bool singing = (m_playheadMs >= tStart && m_playheadMs < tEnd);
+            const QRect band(x1, audioLaneY + 1, x2 - x1, kBarH);
+            p.fillRect(band, singing ? QColor(255, 178, 36, 125)
+                                     : ((i % 2 == 0) ? QColor(34, 48, 66, 175) : QColor(26, 36, 52, 175)));
+            if (band.width() >= 18) {
+                const QString lbl = kfm.elidedText(
+                    QString::fromStdString(m_karaokeSyllables[i]).trimmed(),
+                    Qt::ElideRight,
+                    band.width() - 4
+                );
+                p.setPen(singing ? QColor(18, 20, 24) : QColor(232, 238, 248));
+                p.drawText(band.adjusted(2, 0, -2, 0), Qt::AlignCenter, lbl);
+            }
+        }
+
+        for (size_t i = 0; i < m_karaokeTapMs.size(); ++i) {
+            const bool active = (m_hoverKaraokeIdx == static_cast<int>(i) ||
+                                 (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx == static_cast<int>(i)));
+            const int64_t tMs = (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx == static_cast<int>(i))
+                                    ? m_dragKaraokePreviewMs
+                                    : m_karaokeTapMs[i];
+            const int x = timeToX(tMs);
+            if (x <= audioRect.left() || x >= audioRect.right()) continue;
+            p.setPen(QPen(active ? QColor(255, 236, 148) : QColor(255, 178, 36, 200), active ? 2 : 1));
+            p.drawLine(x, audioLaneY + 1, x, audioLaneY + m_audioLaneHeight - 1);
+        }
+        p.restore();
+    }
 
     // Marquee Rubber-Band Selection Box or Zoom Marquee Region Box
     if (m_dragMode == DragMode::MarqueeSelect) {

@@ -153,6 +153,7 @@ signals:
     void stripTagsRequested();
     void shiftTimingRequested(int deltaMs);
     void finalizeRequested();
+    void frameLyricOnTimelineRequested();
 
     // Non-destructive Anime Fansub FX Generator signals
     void applyFxToCurrentLineRequested(const aegicut::core::KaraokeFxConfig& config);

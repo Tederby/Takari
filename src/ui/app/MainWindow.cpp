@@ -373,9 +373,15 @@ void MainWindow::setupDockWorkspace() {
     connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
     connect(m_rawAssEditor, &RawAssEditorPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
 
-    // Karaoke Studio zoomed audio & Fansub FX hooks
+    // Karaoke Studio zoomed audio, timeline framing & Fansub FX hooks
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::seekRequested, this, &MainWindow::setPlayheadMs);
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::boundaryDragged, this, &MainWindow::handleKaraokeBoundaryDragged);
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::frameLyricOnTimelineRequested, this, [this]() {
+        const int row = (m_karaokeTargetRow >= 0) ? m_karaokeTargetRow : currentGridSourceRow();
+        if (const auto* ev = m_model ? m_model->eventAt(row) : nullptr; ev && m_timeline) {
+            m_timeline->zoomToTimeRange(ev->start.milliseconds(), ev->end.milliseconds());
+        }
+    });
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToCurrentLineRequested, this,
             [this](const core::KaraokeFxConfig& cfg) { applyKaraokeFx(false, cfg); });
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToAllLinesRequested, this,
@@ -508,7 +514,8 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::liveSplitAtPlayheadRequested, this, &MainWindow::liveSplitAtPlayhead);
     connect(m_timeline, &TimelinePanel::liveTrimStartRequested, this, &MainWindow::liveTrimStartAtPlayhead);
     connect(m_timeline, &TimelinePanel::liveTrimEndRequested, this, &MainWindow::liveTrimEndAtPlayhead);
-    connect(m_timeline, &TimelinePanel::addMarkerOrTapRequested, this, &MainWindow::addMarkerOrTapKaraoke);
+    connect(m_timeline, &TimelinePanel::addMarkerOrTapRequested, this, &MainWindow::addTimelineMarker);
+    connect(m_timeline, &TimelinePanel::karaokeTapRequested, this, &MainWindow::tapKaraokeSyllable);
     connect(m_timeline, &TimelinePanel::splitAtMarkersRequested, this, &MainWindow::splitSelectedAtMarkers);
     connect(m_timeline, &TimelinePanel::karaokeTapModeToggled, this, [this](bool enabled) {
         if (enabled) {
@@ -520,6 +527,7 @@ void MainWindow::setupDockWorkspace() {
         } else {
             m_karaokeSession.reset();
             m_karaokeTargetRow = -1;
+            m_timeline->updateKaraokeHud(m_karaokeSession);
         }
     });
     connect(m_timeline, &TimelinePanel::karaokeTagTypeChanged, this, &MainWindow::changeKaraokeTagType);

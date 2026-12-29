@@ -71,6 +71,7 @@ public:
     void zoomIn();
     void zoomOut();
     void zoomToFit();
+    void zoomToTimeRange(int64_t startMs, int64_t endMs);
     void cancelActiveDrag();
     [[nodiscard]] bool isDragging() const noexcept;
     [[nodiscard]] bool isDraggingClipsOrMarquee() const noexcept;
@@ -90,6 +91,7 @@ signals:
     void liveTrimStartRequested();
     void liveTrimEndRequested();
     void addMarkerOrTapRequested();
+    void karaokeTapRequested();
     void splitAtMarkersRequested();
     void selectionFollowsPlayheadToggled(bool enabled);
     void karaokeTapModeToggled(bool enabled);

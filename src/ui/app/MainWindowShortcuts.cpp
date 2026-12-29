@@ -77,6 +77,24 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         return QMainWindow::eventFilter(watched, event);
     }
 
+    // Intercept ShortcutOverride for Ctrl+Z during active Karaoke Tap Mode BEFORE undoAct fires
+    if (event->type() == QEvent::ShortcutOverride) {
+        const auto* ke = static_cast<const QKeyEvent*>(event);
+        const Qt::KeyboardModifiers mods = ke->modifiers();
+        if (!isTextInputFocused() &&
+            (mods & Qt::ControlModifier) != 0 &&
+            (mods & (Qt::AltModifier | Qt::ShiftModifier)) == 0 &&
+            ke->key() == Qt::Key_Z &&
+            m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
+            const size_t minTaps = m_karaokeSession.isStartAnchored() ? 1u : 0u;
+            if (m_karaokeSession.tapCount() > minTaps) {
+                event->accept();
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+
     if (event->type() != QEvent::KeyPress) {
         return QMainWindow::eventFilter(watched, event);
     }
@@ -340,8 +358,14 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
         case ShortcutAction::SelectClipAtPlayhead:
             selectClipAtPlayhead();
             break;
-        case ShortcutAction::AddMarkerOrTap:
-            addMarkerOrTapKaraoke();
+        case ShortcutAction::AddMarker:
+            addTimelineMarker();
+            break;
+        case ShortcutAction::KaraokeTap:
+            tapKaraokeSyllable();
+            break;
+        case ShortcutAction::KaraokeFinalize:
+            finalizeKaraokeTap();
             break;
         case ShortcutAction::NextMarker:
             jumpToAdjacentMarker(1);
@@ -350,11 +374,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             liveTrimStartAtPlayhead();
             break;
         case ShortcutAction::TrimEnd:
-            if (m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
-                finalizeKaraokeTap();
-            } else {
-                liveTrimEndAtPlayhead();
-            }
+            liveTrimEndAtPlayhead();
             break;
         case ShortcutAction::ToggleComment:
             toggleSelectedComment();

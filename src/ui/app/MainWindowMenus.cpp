@@ -237,6 +237,8 @@ void MainWindow::setupMenusAndToolbar() {
         openTimingToolsDialog(TimingToolsDialog::ModeTab::PostProcessor);
     });
     subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("&Tap Karaoke Syllable\tT"), this, &MainWindow::tapKaraokeSyllable);
+    subtitleMenu->addAction(QStringLiteral("&Finalize Karaoke Line\tShift+T"), this, &MainWindow::finalizeKaraokeTap);
     subtitleMenu->addAction(QStringLiteral("Remove &Karaoke Tags (\\k/\\kf/\\ko)"), this, &MainWindow::stripKaraokeFromSelected);
 
     // 4. &Sequence (Premiere Pro Sequence menu equivalent)
@@ -272,7 +274,7 @@ void MainWindow::setupMenusAndToolbar() {
 
     // 5. &Markers (Premiere Pro Markers menu)
     auto* markersMenu = menuBar()->addMenu(QStringLiteral("&Markers"));
-    markersMenu->addAction(QStringLiteral("&Add Marker / Karaoke Tap\tM"), this, &MainWindow::addMarkerOrTapKaraoke);
+    markersMenu->addAction(QStringLiteral("&Add Marker at Playhead\tM"), this, &MainWindow::addTimelineMarker);
     markersMenu->addAction(QStringLiteral("Go to &Next Marker\tShift+M"), this, [this]() { jumpToAdjacentMarker(1); });
     markersMenu->addAction(QStringLiteral("Go to &Previous Marker"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M),
                            this, [this]() { jumpToAdjacentMarker(-1); });

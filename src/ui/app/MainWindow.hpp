@@ -150,6 +150,8 @@ public:
     void liveSplitAllTracksAtTime(int64_t ms);
     void liveTrimStartAtPlayhead();
     void liveTrimEndAtPlayhead();
+    void addTimelineMarker();
+    void tapKaraokeSyllable();
     void addMarkerOrTapKaraoke();
     void jumpToAdjacentMarker(int direction);
     void splitSelectedAtMarkers();

@@ -11,41 +11,52 @@
 
 namespace aegicut::ui {
 
-void MainWindow::addMarkerOrTapKaraoke() {
-    if (m_timeline->isKaraokeTapMode()) {
-        if (!m_karaokeSession.isActive()) {
-            startKaraokeAutoSyllabify(false);
-        }
-        if (!m_karaokeSession.isActive()) {
-            return;
-        }
-        m_karaokeSession.setTagType(m_timeline->selectedKaraokeTagType());
-
-        // High-precision playhead timestamp + human latency compensation during live playback
-        const int64_t rawMs = (m_programMonitor && m_programMonitor->isMediaLoaded())
-                                  ? m_programMonitor->precisePositionMs()
-                                  : m_playheadMs;
-        const int64_t latencyOffset = (m_programMonitor && !m_programMonitor->isPaused())
-                                          ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
-                                          : 0;
-        const int64_t tapMs = std::max<int64_t>(0, rawMs + latencyOffset);
-
-        if (m_karaokeSession.tap(core::AssTime(tapMs))) {
-            m_timeline->updateKaraokeHud(m_karaokeSession);
-            const bool completed = m_karaokeSession.isComplete();
-            syncKaraokeSessionToModel(QStringLiteral("Karaoke Beat Tap"), completed);
-            if (completed) {
-                advanceKaraokeToNextLine();
-            }
-        }
-        return;
-    }
-
+void MainWindow::addTimelineMarker() {
     m_timeline->addMarkerAt(m_playheadMs);
     statusBar()->showMessage(
         QStringLiteral("Marker added at %1").arg(QString::fromStdString(core::AssTime(m_playheadMs).toString())),
         1500
     );
+}
+
+void MainWindow::tapKaraokeSyllable() {
+    if (!m_timeline->isKaraokeTapMode()) {
+        // Arm Karaoke Tap Mode seamlessly when pressing [T] in Karaoke workspace or on a selected lyric
+        setKaraokeTapMode(true);
+    }
+    if (!m_karaokeSession.isActive()) {
+        startKaraokeAutoSyllabify(false);
+    }
+    if (!m_karaokeSession.isActive()) {
+        return;
+    }
+    m_karaokeSession.setTagType(m_timeline->selectedKaraokeTagType());
+
+    // High-precision playhead timestamp + human latency compensation during live playback
+    const int64_t rawMs = (m_programMonitor && m_programMonitor->isMediaLoaded())
+                              ? m_programMonitor->precisePositionMs()
+                              : m_playheadMs;
+    const int64_t latencyOffset = (m_programMonitor && !m_programMonitor->isPaused())
+                                      ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
+                                      : 0;
+    const int64_t tapMs = std::max<int64_t>(0, rawMs + latencyOffset);
+
+    if (m_karaokeSession.tap(core::AssTime(tapMs))) {
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+        const bool completed = m_karaokeSession.isComplete();
+        syncKaraokeSessionToModel(QStringLiteral("Karaoke Beat Tap"), completed);
+        if (completed) {
+            advanceKaraokeToNextLine();
+        }
+    }
+}
+
+void MainWindow::addMarkerOrTapKaraoke() {
+    if (m_timeline->isKaraokeTapMode()) {
+        tapKaraokeSyllable();
+        return;
+    }
+    addTimelineMarker();
 }
 
 void MainWindow::splitSelectedAtMarkers() {
@@ -81,6 +92,7 @@ void MainWindow::setKaraokeTapMode(bool enabled) {
     } else {
         m_karaokeSession.reset();
         m_karaokeTargetRow = -1;
+        m_timeline->updateKaraokeHud(m_karaokeSession);
     }
 }
 
@@ -128,7 +140,7 @@ void MainWindow::loadKaraokeRow(int row, bool forceAutoSplit) {
     m_karaokeSession.start(ev->text, syllables, ev->start, ev->end, m_timeline->selectedKaraokeTagType(), anchorStart);
     m_timeline->updateKaraokeHud(m_karaokeSession);
     statusBar()->showMessage(
-        QStringLiteral("Karaoke Tap Ready (Row %1): %2 syllables. Press Space to play & tap [M] per syllable.")
+        QStringLiteral("Karaoke Tap Ready (Row %1): %2 syllables. Press Space to play & tap [T] per syllable (Shift+T Finish, M Marker).")
             .arg(row + 1)
             .arg(syllables.size()),
         4000
@@ -287,7 +299,7 @@ void MainWindow::syncKaraokeSessionToModel(const QString& undoDescription, bool 
         *cur,
         updated,
         undoDescription,
-        EditMergeGroup::RawText
+        EditMergeGroup::KaraokeTap
     ));
 }
 

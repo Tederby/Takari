@@ -120,7 +120,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_karaokeModeBtn->setCheckable(true);
     m_karaokeModeBtn->setProperty("compact", true);
     m_karaokeModeBtn->setIcon(QIcon(QStringLiteral(":/icons/karaoke.svg")));
-    m_karaokeModeBtn->setToolTip(QStringLiteral("<b>Karaoke Tap Mode</b><br>Activate live 1-button syllable timing in the Karaoke Workbench dock (Esc to exit)."));
+    m_karaokeModeBtn->setToolTip(QStringLiteral("<b>Karaoke Timing Mode</b><br>Show draggable syllable dividers on A1 and tap beats with [T] (Shift+T Finish, Esc Exit)."));
 
     auto* zoomOutBtn = new QPushButton(QStringLiteral("-"), this);
     zoomOutBtn->setProperty("compact", true);
@@ -143,13 +143,11 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(markerToolBtn);
     headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(m_audioModeBtn);
+    headerBar->addWidget(m_karaokeModeBtn);
     headerBar->addStretch();
     headerBar->addWidget(zoomOutBtn);
     headerBar->addWidget(zoomInBtn);
     headerBar->addWidget(zoomFitBtn);
-
-    // Keep m_karaokeModeBtn hidden (Karaoke Studio lives cleanly in the dedicated Karaoke workspace)
-    m_karaokeModeBtn->setVisible(false);
 
     // Body: Left Premiere Vertical Tools Palette + Right (Canvas + Zoom Scroll Bar)
     auto* bodyRow = new QHBoxLayout();
@@ -565,7 +563,7 @@ void TimelinePanel::setKaraokeWorkbench(KaraokeWorkbenchPanel* workbench) {
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::autoSyllabifyRequested, this, &TimelinePanel::karaokeAutoSyllabifyRequested);
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::customSplitApplied, this, &TimelinePanel::karaokeCustomSplitApplied);
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::syllableChipClicked, this, &TimelinePanel::karaokeSyllableChipClicked);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::tapNowRequested, this, &TimelinePanel::addMarkerOrTapRequested);
+    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::tapNowRequested, this, &TimelinePanel::karaokeTapRequested);
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::undoTapRequested, this, &TimelinePanel::karaokeUndoTapRequested);
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::clearTapsRequested, this, &TimelinePanel::karaokeClearTapsRequested);
     connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::stripTagsRequested, this, &TimelinePanel::karaokeStripTagsRequested);
@@ -650,6 +648,18 @@ void TimelinePanel::zoomOut() {
 
 void TimelinePanel::zoomToFit() {
     if (m_canvas) m_canvas->zoomToFit();
+}
+
+void TimelinePanel::zoomToTimeRange(int64_t startMs, int64_t endMs) {
+    if (!m_canvas) {
+        return;
+    }
+    const int64_t s = std::max<int64_t>(0, startMs);
+    const int64_t e = std::max<int64_t>(s + 400, endMs);
+    const double padSec = std::max(0.35, static_cast<double>(e - s) / 1000.0 * 0.18);
+    const double viewStart = std::max(0.0, static_cast<double>(s) / 1000.0 - padSec);
+    const double visSec = std::max(1.0, static_cast<double>(e - s) / 1000.0 + padSec * 2.0);
+    m_canvas->setViewRange(viewStart, visSec);
 }
 
 void TimelinePanel::cancelActiveDrag() {

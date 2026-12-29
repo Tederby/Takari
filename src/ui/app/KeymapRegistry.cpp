@@ -168,6 +168,8 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
                 return ShortcutAction::StepForward5;
             case Qt::Key_M:
                 return ShortcutAction::NextMarker;
+            case Qt::Key_T:
+                return ShortcutAction::KaraokeFinalize;
             case Qt::Key_E:
                 return ShortcutAction::ToggleComment;
             case Qt::Key_Delete:
@@ -275,7 +277,9 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
         case Qt::Key_D:
             return ShortcutAction::SelectClipAtPlayhead;
         case Qt::Key_M:
-            return ShortcutAction::AddMarkerOrTap;
+            return ShortcutAction::AddMarker;
+        case Qt::Key_T:
+            return ShortcutAction::KaraokeTap;
         case Qt::Key_BracketLeft:
             return ShortcutAction::TrimStart;
         case Qt::Key_BracketRight:
