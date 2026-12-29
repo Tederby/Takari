@@ -49,6 +49,7 @@ public:
     [[nodiscard]] LuaCodeEditor* codeEditor() const noexcept { return m_codeEditor; }
     [[nodiscard]] VisualLuaBuilderWidget* visualBuilder() const noexcept { return m_visualBuilder; }
     [[nodiscard]] QPlainTextEdit* consoleEdit() const noexcept { return m_consoleEdit; }
+    [[nodiscard]] QSize minimumSizeHint() const override { return QSize(280, 180); }
 
 signals:
     void sourceEdited(const QString& sourceCode, const QString& scriptId);

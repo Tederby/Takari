@@ -239,6 +239,7 @@ private:
     void applyWorkspaceLayout(WorkspacePreset preset);
     void saveWorkspaceState() const;
     bool restoreWorkspaceState(WorkspacePreset preset);
+    void clampWindowToAvailableScreen();
     void loadSessionSettings();
     void saveSessionSettings() const;
     void addRecentFile(const QString& filePath);

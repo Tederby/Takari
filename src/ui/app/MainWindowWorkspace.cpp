@@ -3,8 +3,11 @@
 #include <QApplication>
 #include <QCursor>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QSettings>
 #include <QStatusBar>
+
+#include <algorithm>
 
 namespace aegicut::ui {
 
@@ -78,6 +81,7 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
             m_programMonitor->setVisualToolbarVisible(false);
         }
     }
+    clampWindowToAvailableScreen();
     statusBar()->showMessage(QStringLiteral("Workspace: %1").arg(workspacePresetName(preset)), 2000);
 }
 
@@ -285,6 +289,55 @@ bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
     return restoreState(state);
 }
 
+void MainWindow::clampWindowToAvailableScreen() {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen") ||
+        isMaximized() || isFullScreen()) {
+        return;
+    }
+    QScreen* scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    if (!scr) {
+        return;
+    }
+    const QRect avail = scr->availableGeometry();
+    if (!avail.isValid()) {
+        return;
+    }
+
+    // Reserve approximate native frame chrome so window bottom never overflows beneath screen edge
+    // (including setups with Windows taskbar docked at top/left/right).
+    const QRect fg = frameGeometry();
+    const QRect g = geometry();
+    const int frameExtraW = std::max(0, fg.width() - g.width());
+    const int frameExtraH = std::max(32, fg.height() - g.height());
+    const int maxClientW = std::max(640, avail.width() - frameExtraW);
+    const int maxClientH = std::max(480, avail.height() - frameExtraH);
+
+    const int nextW = std::min(width(), maxClientW);
+    const int nextH = std::min(height(), maxClientH);
+    if (nextW != width() || nextH != height()) {
+        resize(nextW, nextH);
+    }
+
+    QRect nextFrame = frameGeometry();
+    int dx = 0;
+    int dy = 0;
+    if (nextFrame.bottom() > avail.bottom()) {
+        dy = avail.bottom() - nextFrame.bottom();
+    }
+    if (nextFrame.top() + dy < avail.top()) {
+        dy = avail.top() - nextFrame.top();
+    }
+    if (nextFrame.right() > avail.right()) {
+        dx = avail.right() - nextFrame.right();
+    }
+    if (nextFrame.left() + dx < avail.left()) {
+        dx = avail.left() - nextFrame.left();
+    }
+    if (dx != 0 || dy != 0) {
+        move(pos() + QPoint(dx, dy));
+    }
+}
+
 void MainWindow::loadSessionSettings() {
     if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
         applyWorkspaceLayout(WorkspacePreset::Subtitling);
@@ -310,6 +363,7 @@ void MainWindow::loadSessionSettings() {
             ? core::ClipCollisionMode::OverwriteTrim
             : core::ClipCollisionMode::MoveToOtherTrack
     );
+    clampWindowToAvailableScreen();
 }
 
 void MainWindow::saveSessionSettings() const {

@@ -29,6 +29,7 @@ public:
 
     [[nodiscard]] LuaParamsWidget* paramsWidget() const noexcept { return m_paramsWidget; }
     [[nodiscard]] QTreeWidget* libraryTree() const noexcept { return m_tree; }
+    [[nodiscard]] QSize minimumSizeHint() const override { return QSize(200, 160); }
 
 signals:
     void scriptSelected(const QString& scriptId, const QString& filePath);

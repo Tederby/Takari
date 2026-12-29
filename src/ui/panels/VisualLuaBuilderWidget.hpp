@@ -32,6 +32,7 @@ public:
 
     [[nodiscard]] QTreeWidget* pipelineTree() const noexcept { return m_tree; }
     [[nodiscard]] QPlainTextEdit* liveLuaPreview() const noexcept { return m_luaPreview; }
+    [[nodiscard]] QSize minimumSizeHint() const override { return QSize(240, 160); }
 
 signals:
     void recipeCompiled(const QString& luaSource, const QString& scriptId);

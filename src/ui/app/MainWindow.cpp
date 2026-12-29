@@ -120,7 +120,8 @@ MainWindow::MainWindow(QWidget* parent)
     setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
     setAcceptDrops(true);
     setWindowIcon(QIcon(QStringLiteral(":/icons/takari.svg")));
-    resize(1440, 900);
+    setMinimumSize(860, 520);
+    resize(1360, 820);
 
     m_model = new SubtitleTableModel(this);
     m_undoStack = new QUndoStack(this);
@@ -409,7 +410,7 @@ void MainWindow::setupDockWorkspace() {
     m_luaLibraryTitleBar = new TakariDockTitleBar(QStringLiteral("Lua Library & Params"), m_luaLibraryDock);
     m_luaLibraryDock->setTitleBarWidget(m_luaLibraryTitleBar);
     m_luaLibraryDock->setWidget(m_luaLibraryPanel);
-    configureDock(m_luaLibraryDock, 250, 140);
+    configureDock(m_luaLibraryDock, 220, 100);
 
     m_luaStudioPanel = new LuaStudioPanel(this);
     m_luaStudioDock = new QDockWidget(QStringLiteral("Lua Studio"), this);
@@ -417,7 +418,7 @@ void MainWindow::setupDockWorkspace() {
     m_luaStudioTitleBar = new TakariDockTitleBar(QStringLiteral("Lua Studio"), m_luaStudioDock);
     m_luaStudioDock->setTitleBarWidget(m_luaStudioTitleBar);
     m_luaStudioDock->setWidget(m_luaStudioPanel);
-    configureDock(m_luaStudioDock, 380, 180);
+    configureDock(m_luaStudioDock, 300, 120);
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
@@ -427,7 +428,7 @@ void MainWindow::setupDockWorkspace() {
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
     m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
     m_timelineDock->setWidget(m_timeline);
-    configureDock(m_timelineDock, 320, 160);
+    configureDock(m_timelineDock, 300, 120);
 
     // Style Manager hooks from Properties & Subtitle Editor
     connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);

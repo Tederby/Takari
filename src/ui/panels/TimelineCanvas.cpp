@@ -262,7 +262,7 @@ TimelineCanvasWidget::TimelineCanvasWidget(
     QWidget* parent
 )
     : QWidget(parent), m_model(model), m_undoStack(undoStack) {
-    setMinimumHeight(165);
+    setMinimumHeight(110);
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
 

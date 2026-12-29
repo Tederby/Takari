@@ -1074,6 +1074,24 @@ private slots:
         // Undo restores exact pre-script row count
         win.undoStack()->undo();
         QCOMPARE(win.model()->rowCount(), rowsBeforePreview);
+
+        // 10. Regression guard: window minimumSizeHint height must stay compact across ALL 5 workspaces
+        //     (prevents QMainWindow vertical overflow past screen bottom on 1080p@125% DPI / top-taskbar setups)
+        win.luaStudioPanel()->visualBuilder()->liveLuaPreview()->setVisible(true);
+        for (const WorkspacePreset ws : {
+                 WorkspacePreset::Subtitling,
+                 WorkspacePreset::Typesetting,
+                 WorkspacePreset::Karaoke,
+                 WorkspacePreset::Lua,
+                 WorkspacePreset::Review}) {
+            win.setWorkspacePreset(ws, false);
+            QVERIFY2(
+                win.minimumSizeHint().height() <= 680,
+                qPrintable(QStringLiteral("Workspace %1 minimumSizeHint().height() too tall: %2")
+                               .arg(workspacePresetName(ws))
+                               .arg(win.minimumSizeHint().height()))
+            );
+        }
     }
 };
 

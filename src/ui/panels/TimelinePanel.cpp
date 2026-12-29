@@ -2,6 +2,7 @@
 
 #include <QButtonGroup>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
@@ -36,7 +37,7 @@ QPushButton* makeToolPaletteButton(
     auto* btn = new QPushButton(parent);
     btn->setProperty("toolPalette", true);
     btn->setCheckable(true);
-    btn->setFixedSize(28, 28);
+    btn->setFixedSize(24, 24);
     btn->setToolTip(tooltipHtml);
     btn->setFocusPolicy(Qt::NoFocus);
     const QIcon icon(iconPath);
@@ -168,10 +169,14 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
 
     auto* toolsFrame = new QFrame(this);
     toolsFrame->setObjectName(QStringLiteral("toolsPalette"));
-    toolsFrame->setFixedWidth(36);
-    auto* toolsLayout = new QVBoxLayout(toolsFrame);
-    toolsLayout->setContentsMargins(4, 4, 4, 4);
-    toolsLayout->setSpacing(4);
+    toolsFrame->setFixedWidth(58);
+    auto* toolsOuter = new QVBoxLayout(toolsFrame);
+    toolsOuter->setContentsMargins(3, 4, 3, 4);
+    toolsOuter->setSpacing(0);
+    auto* toolsLayout = new QGridLayout();
+    toolsLayout->setContentsMargins(0, 0, 0, 0);
+    toolsLayout->setHorizontalSpacing(3);
+    toolsLayout->setVerticalSpacing(3);
 
     auto* toolGroup = new QButtonGroup(this);
     toolGroup->setExclusive(true);
@@ -241,16 +246,18 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     toolGroup->addButton(m_handBtn);
     toolGroup->addButton(m_zoomToolBtn);
 
-    toolsLayout->addWidget(m_selectBtn);
-    toolsLayout->addWidget(m_trackSelectBtn);
-    toolsLayout->addWidget(m_trackSelectBackBtn);
-    toolsLayout->addWidget(m_rippleBtn);
-    toolsLayout->addWidget(m_rollingBtn);
-    toolsLayout->addWidget(m_razorBtn);
-    toolsLayout->addWidget(m_slideBtn);
-    toolsLayout->addWidget(m_handBtn);
-    toolsLayout->addWidget(m_zoomToolBtn);
-    toolsLayout->addStretch();
+    // Compact 2-column Premiere-style grid (5 rows x 2 cols = ~136px min height instead of 292px)
+    toolsLayout->addWidget(m_selectBtn,          0, 0);
+    toolsLayout->addWidget(m_trackSelectBtn,     0, 1);
+    toolsLayout->addWidget(m_trackSelectBackBtn, 1, 0);
+    toolsLayout->addWidget(m_rippleBtn,          1, 1);
+    toolsLayout->addWidget(m_rollingBtn,         2, 0);
+    toolsLayout->addWidget(m_razorBtn,           2, 1);
+    toolsLayout->addWidget(m_slideBtn,           3, 0);
+    toolsLayout->addWidget(m_handBtn,            3, 1);
+    toolsLayout->addWidget(m_zoomToolBtn,        4, 0);
+    toolsOuter->addLayout(toolsLayout);
+    toolsOuter->addStretch();
 
     auto* canvasCol = new QVBoxLayout();
     canvasCol->setContentsMargins(0, 0, 0, 0);

@@ -311,7 +311,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     // Dark 16:9 viewport stack + transparent Visual Typesetting overlay in the same QGridLayout cell
     m_viewportFrame = new QFrame(this);
     m_viewportFrame->setObjectName(QStringLiteral("programViewport"));
-    m_viewportFrame->setMinimumHeight(200);
+    m_viewportFrame->setMinimumHeight(120);
     auto* frameLayout = new QGridLayout(m_viewportFrame);
     frameLayout->setContentsMargins(0, 0, 0, 0);
     frameLayout->setSpacing(0);

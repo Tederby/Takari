@@ -183,13 +183,19 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     metaRow->addWidget(m_skipCommentsCheck);
     root->addLayout(metaRow);
 
-    // 3. Collapsible User Parameters Section (auto-compiles to takari.params + Aegisub fallback)
+    // 3. Collapsible User Parameters Section (scrollable so expanding N params never stretches QMainWindow)
     auto* paramsSec = new CollapsibleSection(QStringLiteral("USER PARAMETERS (takari.params)"), false, this);
-    m_paramsHost = new QWidget(paramsSec);
+    auto* paramsScroll = new QScrollArea(paramsSec);
+    paramsScroll->setWidgetResizable(true);
+    paramsScroll->setFrameShape(QFrame::NoFrame);
+    paramsScroll->setMinimumHeight(54);
+    paramsScroll->setMaximumHeight(125);
+    m_paramsHost = new QWidget(paramsScroll);
     m_paramsLayout = new QVBoxLayout(m_paramsHost);
     m_paramsLayout->setContentsMargins(2, 2, 2, 2);
     m_paramsLayout->setSpacing(4);
-    paramsSec->setContentWidget(m_paramsHost);
+    paramsScroll->setWidget(m_paramsHost);
+    paramsSec->setContentWidget(paramsScroll);
     root->addWidget(paramsSec);
 
     // 4. Main Pipeline Tree (left) + Active Block Inspector (right)
@@ -230,7 +236,7 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     m_tree = new QTreeWidget(treePanel);
     m_tree->setHeaderHidden(true);
     m_tree->setIndentation(16);
-    m_tree->setMinimumHeight(110);
+    m_tree->setMinimumHeight(64);
     treeLayout->addWidget(m_tree, 1);
 
     auto* inspPanel = new QWidget(splitter);
@@ -245,6 +251,7 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     m_inspectorScroll = new QScrollArea(inspPanel);
     m_inspectorScroll->setWidgetResizable(true);
     m_inspectorScroll->setFrameShape(QFrame::NoFrame);
+    m_inspectorScroll->setMinimumHeight(64);
     m_inspectorContent = new QWidget(m_inspectorScroll);
     m_inspectorLayout = new QVBoxLayout(m_inspectorContent);
     m_inspectorLayout->setContentsMargins(2, 2, 2, 2);
@@ -271,7 +278,8 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     mono.setStyleHint(QFont::Monospace);
     mono.setPointSize(9);
     m_luaPreview->setFont(mono);
-    m_luaPreview->setMaximumHeight(130);
+    m_luaPreview->setMinimumHeight(48);
+    m_luaPreview->setMaximumHeight(120);
     m_luaPreview->setVisible(false);
     root->addWidget(m_luaPreview);
 

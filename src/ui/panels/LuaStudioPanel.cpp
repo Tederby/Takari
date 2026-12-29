@@ -19,6 +19,8 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
 
     m_titleLabel = new QLabel(QStringLiteral("Untitled.lua"), this);
     m_titleLabel->setProperty("sectionHeader", true);
+    m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_titleLabel->setMinimumWidth(64);
 
     m_livePreviewCheck = new QCheckBox(QStringLiteral("Live Preview"), this);
     m_livePreviewCheck->setChecked(true);
@@ -48,8 +50,7 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     m_cancelBtn->setProperty("compact", true);
     m_cancelBtn->setVisible(false);
 
-    topRow->addWidget(m_titleLabel);
-    topRow->addStretch();
+    topRow->addWidget(m_titleLabel, 1);
     topRow->addWidget(m_livePreviewCheck);
     topRow->addWidget(m_bypassBtn);
     topRow->addWidget(runPrevBtn);
@@ -96,6 +97,7 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     codeLayout->addLayout(snippetRow);
 
     m_codeEditor = new LuaCodeEditor(codePage);
+    m_codeEditor->setMinimumHeight(64);
     codeLayout->addWidget(m_codeEditor, 1);
 
     // Tab 2: Power Visual Pipeline Builder
@@ -115,6 +117,7 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     consHdr->setProperty("sectionHeader", true);
     m_metricsLabel = new QLabel(QStringLiteral("Ready"), consolePanel);
     m_metricsLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_metricsLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     auto* jumpErrBtn = new QPushButton(QStringLiteral("Jump to Error"), consolePanel);
     jumpErrBtn->setProperty("compact", true);
     auto* clearConsBtn = new QPushButton(QStringLiteral("Clear"), consolePanel);
@@ -133,7 +136,8 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     mono.setStyleHint(QFont::Monospace);
     mono.setPointSize(9);
     m_consoleEdit->setFont(mono);
-    m_consoleEdit->setMaximumHeight(115);
+    m_consoleEdit->setMinimumHeight(44);
+    m_consoleEdit->setMaximumHeight(110);
     m_consoleEdit->setPlaceholderText(QStringLiteral("Lua print()/aegisub.debug.out() logs, timing, diff summary, and errors appear here."));
     consoleLayout->addWidget(m_consoleEdit, 1);
 
