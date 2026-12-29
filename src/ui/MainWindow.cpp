@@ -4,9 +4,11 @@
 #include "core/SubtitleFormats.hpp"
 #include "core/TimelineOps.hpp"
 #include "core/TimingProcessor.hpp"
+#include "media/MkvSubtitleExtractor.hpp"
 #include "ui/ScriptPropertiesDialog.hpp"
 #include "ui/StyleManagerDialog.hpp"
 #include "ui/UndoCommands.hpp"
+#include "ui/VideoExportDialog.hpp"
 
 #include <QAbstractSpinBox>
 #include <QAction>
@@ -21,6 +23,7 @@
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QIcon>
+#include <QInputDialog>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
@@ -338,8 +341,14 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::setupDockWorkspace() {
-    // Central: Program Monitor
+    // Central: Program Monitor (with embedded Visual Typesetting overlay)
     m_programMonitor = new ProgramMonitorPanel(this);
+    m_programMonitor->bindVisualOverlay(m_model, m_undoStack);
+    syncScriptResolutionToOverlay();
+    if (m_programMonitor->visualOverlay()) {
+        connect(m_programMonitor->visualOverlay(), &VideoOverlayWidget::statusMessage, this,
+                [this](const QString& msg) { statusBar()->showMessage(msg, 3000); });
+    }
     setCentralWidget(m_programMonitor);
 
     // Properties / Effect Controls (Collapsible NLE Inspector)
@@ -447,8 +456,10 @@ void MainWindow::setupDockWorkspace() {
     connect(m_exportPanel, &ExportHubPanel::exportVttRequested, this, &MainWindow::exportVttFileDialog);
     connect(m_exportPanel, &ExportHubPanel::exportYttRequested, this, &MainWindow::exportYttFileDialog);
     connect(m_exportPanel, &ExportHubPanel::exportTxtRequested, this, &MainWindow::exportTxtFileDialog);
+    connect(m_exportPanel, &ExportHubPanel::videoExportRequested, this, &MainWindow::openVideoExportDialog);
     connect(m_exportPanel, &ExportHubPanel::importSrtRequested, this, &MainWindow::importSrtFileDialog);
     connect(m_exportPanel, &ExportHubPanel::importTxtRequested, this, &MainWindow::importPlainTextDialog);
+    connect(m_exportPanel, &ExportHubPanel::extractMkvSubRequested, this, &MainWindow::extractSubtitleFromMediaDialog);
     connect(m_exportPanel, &ExportHubPanel::scriptPropertiesRequested, this, &MainWindow::openScriptPropertiesDialog);
     connect(m_exportPanel, &ExportHubPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
 
@@ -638,6 +649,15 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
     if (preset == WorkspacePreset::Review) {
         if (m_qcPanel) m_qcPanel->refreshAudit();
         if (m_exportPanel) m_exportPanel->refreshSummary();
+    }
+    if (m_programMonitor) {
+        if (preset == WorkspacePreset::Typesetting) {
+            m_programMonitor->setVisualToolbarVisible(true);
+            m_programMonitor->setVisualToolMode(VisualToolMode::PositionMove);
+        } else {
+            m_programMonitor->setVisualToolMode(VisualToolMode::Off);
+            m_programMonitor->setVisualToolbarVisible(false);
+        }
     }
     statusBar()->showMessage(QStringLiteral("Workspace: %1").arg(workspacePresetName(preset)), 2000);
 }
@@ -951,10 +971,13 @@ void MainWindow::setupMenusAndToolbar() {
     });
     fileMenu->addSeparator();
     auto* importMenu = fileMenu->addMenu(QStringLiteral("&Import"));
+    importMenu->addAction(QStringLiteral("Extract Subtitle from Video (.mkv / .mp4)..."), this, &MainWindow::extractSubtitleFromMediaDialog);
     importMenu->addAction(QStringLiteral("SubRip Subtitle (.srt)..."), this, &MainWindow::importSrtFileDialog);
     importMenu->addAction(QStringLiteral("Plain Text Lyrics / Transcript (.txt)..."), this, &MainWindow::importPlainTextDialog);
 
     auto* exportMenu = fileMenu->addMenu(QStringLiteral("&Export"));
+    exportMenu->addAction(QStringLiteral("Render Hardsub / Mux MKV Video (FFmpeg)..."), this, &MainWindow::openVideoExportDialog);
+    exportMenu->addSeparator();
     exportMenu->addAction(QStringLiteral("YouTube Stylish (.ytt / .srv3)..."), this, &MainWindow::exportYttFileDialog);
     exportMenu->addAction(QStringLiteral("SubRip (.srt)..."), this, &MainWindow::exportSrtFileDialog);
     exportMenu->addAction(QStringLiteral("WebVTT (.vtt)..."), this, &MainWindow::exportVttFileDialog);
@@ -1326,6 +1349,7 @@ bool MainWindow::restoreRecoveryFile() {
     m_undoStack->clear();
     m_currentFilePath = originalPath;
     m_recoveredUnsaved = true;
+    syncScriptResolutionToOverlay();
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
     updateWindowTitle();
     scheduleLiveAssSync();
@@ -1616,6 +1640,29 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                 m_rawAssEditor->focusTextEditor(false);
                 return true;
             }
+        }
+    }
+
+    // 4c. Visual Typesetting keyboard position nudge (Ctrl+Shift+Arrows = 5px, Ctrl+Up/Down = 1px) when overlay tool active
+    if (!isTextInputFocused() && hasCtrl && !hasAlt &&
+        m_programMonitor && m_programMonitor->visualOverlay() &&
+        m_programMonitor->visualOverlay()->toolMode() != VisualToolMode::Off) {
+        const double step = hasShift ? 5.0 : 1.0;
+        if (hasShift && ke->key() == Qt::Key_Left) {
+            m_programMonitor->visualOverlay()->nudgeActivePosition(-step, 0.0);
+            return true;
+        }
+        if (hasShift && ke->key() == Qt::Key_Right) {
+            m_programMonitor->visualOverlay()->nudgeActivePosition(step, 0.0);
+            return true;
+        }
+        if (ke->key() == Qt::Key_Up) {
+            m_programMonitor->visualOverlay()->nudgeActivePosition(0.0, -step);
+            return true;
+        }
+        if (ke->key() == Qt::Key_Down) {
+            m_programMonitor->visualOverlay()->nudgeActivePosition(0.0, step);
+            return true;
         }
     }
 
@@ -2130,6 +2177,7 @@ void MainWindow::newDocument() {
     m_timeline->clearMarkers();
     m_karaokeSession.reset();
     clearRecoveryFiles();
+    syncScriptResolutionToOverlay();
     selectRow(0);
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("New ASS document created"), 3000);
@@ -2148,12 +2196,7 @@ bool MainWindow::openFile(const QString& filePath) {
     m_currentFilePath = filePath;
     m_recoveredUnsaved = false;
     clearRecoveryFiles();
-
-    if (const auto rx = m_model->document().scriptInfo("PlayResX")) {
-        if (const auto ry = m_model->document().scriptInfo("PlayResY")) {
-            m_programMonitor->setResolution(std::atoi(rx->c_str()), std::atoi(ry->c_str()));
-        }
-    }
+    syncScriptResolutionToOverlay();
 
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
     addRecentFile(filePath);
@@ -3374,6 +3417,9 @@ void MainWindow::onActiveRowChanged(int row) {
         m_effectControls->setSelectedRows(sel, row);
     }
     m_rawAssEditor->setActiveRow(row);
+    if (m_programMonitor) {
+        m_programMonitor->setVisualActiveRow(row);
+    }
 
     if (((m_timeline && m_timeline->isKaraokeTapMode()) || m_workspace == WorkspacePreset::Karaoke) &&
         row >= 0 && row != m_karaokeTargetRow) {
@@ -3456,6 +3502,26 @@ void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
     }
     if (m_programMonitor) {
         m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));
+    }
+}
+
+void MainWindow::syncScriptResolutionToOverlay() {
+    if (!m_model || !m_programMonitor) {
+        return;
+    }
+    int rx = 1920;
+    int ry = 1080;
+    if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+        const int parsed = std::atoi(sx->c_str());
+        if (parsed > 0) rx = parsed;
+    }
+    if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+        const int parsed = std::atoi(sy->c_str());
+        if (parsed > 0) ry = parsed;
+    }
+    m_programMonitor->setScriptResolution(rx, ry);
+    if (!m_programMonitor->isMediaLoaded()) {
+        m_programMonitor->setResolution(rx, ry);
     }
 }
 
@@ -3691,11 +3757,7 @@ void MainWindow::openScriptPropertiesDialog() {
         m_undoStack->push(new DocumentSnapshotCommand(
             m_model, std::move(before), std::move(after), QStringLiteral("Script Properties / Resample")
         ));
-        if (const auto rx = m_model->document().scriptInfo("PlayResX")) {
-            if (const auto ry = m_model->document().scriptInfo("PlayResY")) {
-                m_programMonitor->setResolution(std::atoi(rx->c_str()), std::atoi(ry->c_str()));
-            }
-        }
+        syncScriptResolutionToOverlay();
         statusBar()->showMessage(QStringLiteral("Updated Script Properties & Resolution"), 3000);
     }
 }
@@ -3784,6 +3846,7 @@ void MainWindow::importSrtFileDialog() {
     m_undoStack->clear();
     m_currentFilePath.clear();
     m_recoveredUnsaved = true;
+    syncScriptResolutionToOverlay();
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
     updateWindowTitle();
     scheduleLiveAssSync();
@@ -3807,6 +3870,7 @@ void MainWindow::importPlainTextDialog() {
     m_undoStack->clear();
     m_currentFilePath.clear();
     m_recoveredUnsaved = true;
+    syncScriptResolutionToOverlay();
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
     updateWindowTitle();
     scheduleLiveAssSync();
@@ -3853,6 +3917,135 @@ void MainWindow::exportYttFileDialog() {
     } else {
         QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
     }
+}
+
+void MainWindow::extractSubtitleFromMediaDialog() {
+    if (!maybeSaveBeforeDiscard()) {
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("Extract Embedded Subtitle Track from Video"),
+        m_currentMediaPath,
+        QStringLiteral("Video Containers (*.mkv *.mp4 *.webm *.mov *.ts *.m2ts);;All Files (*)")
+    );
+    if (path.isEmpty()) {
+        return;
+    }
+    extractSubtitleFromMedia(path);
+}
+
+bool MainWindow::extractSubtitleFromMedia(const QString& mediaPath) {
+    QString err;
+    const auto tracks = media::probeEmbeddedSubtitles(mediaPath, &err);
+    if (tracks.isEmpty()) {
+        QMessageBox::information(
+            this,
+            QStringLiteral("No Embedded Subtitles Found"),
+            err.isEmpty()
+                ? QStringLiteral("No embedded subtitle tracks were found inside %1.").arg(QFileInfo(mediaPath).fileName())
+                : err
+        );
+        return false;
+    }
+
+    QVector<media::EmbeddedSubtitleTrackInfo> textTracks;
+    for (const auto& t : tracks) {
+        if (t.isTextBased) {
+            textTracks.push_back(t);
+        }
+    }
+    if (textTracks.isEmpty()) {
+        QMessageBox::warning(
+            this,
+            QStringLiteral("Bitmap Subtitles Only"),
+            QStringLiteral("Found %1 embedded subtitle track(s), but all are image/bitmap-based (e.g. PGS/VobSub) and require OCR before editing as ASS text.")
+                .arg(tracks.size())
+        );
+        return false;
+    }
+
+    media::EmbeddedSubtitleTrackInfo chosen = textTracks.front();
+    if (textTracks.size() > 1) {
+        QStringList labels;
+        labels.reserve(textTracks.size());
+        for (const auto& t : textTracks) {
+            QString desc = QStringLiteral("Track #%1 [%2]").arg(t.subtitleOrder).arg(t.codecName.toUpper());
+            if (!t.language.isEmpty()) {
+                desc += QStringLiteral(" (%1)").arg(t.language);
+            }
+            if (!t.title.isEmpty()) {
+                desc += QStringLiteral(" — %1").arg(t.title);
+            }
+            if (t.isDefault) {
+                desc += QStringLiteral(" [Default]");
+            }
+            labels.push_back(desc);
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(
+            this,
+            QStringLiteral("Select Embedded Subtitle Track"),
+            QStringLiteral("Multiple text subtitle tracks found in %1:").arg(QFileInfo(mediaPath).fileName()),
+            labels,
+            0,
+            false,
+            &ok
+        );
+        if (!ok) {
+            return false;
+        }
+        const int idx = labels.indexOf(picked);
+        if (idx >= 0 && idx < textTracks.size()) {
+            chosen = textTracks[idx];
+        }
+    }
+
+    statusBar()->showMessage(QStringLiteral("Extracting subtitle track #%1 from %2...")
+                                 .arg(chosen.subtitleOrder)
+                                 .arg(QFileInfo(mediaPath).fileName()));
+    auto extracted = media::extractSubtitleTrackToAss(mediaPath, chosen.ffStreamIndex, &err);
+    if (!extracted) {
+        QMessageBox::warning(
+            this,
+            QStringLiteral("Subtitle Extraction Failed"),
+            err.isEmpty() ? QStringLiteral("Could not extract subtitle track.") : err
+        );
+        return false;
+    }
+
+    m_model->setDocument(std::move(*extracted));
+    m_undoStack->clear();
+    m_currentFilePath.clear();
+    m_recoveredUnsaved = true;
+    syncScriptResolutionToOverlay();
+    selectRow(m_model->rowCount() > 0 ? 0 : -1);
+    updateWindowTitle();
+    scheduleLiveAssSync();
+
+    if (m_currentMediaPath.isEmpty()) {
+        openMediaFile(mediaPath);
+    }
+
+    statusBar()->showMessage(
+        QStringLiteral("Extracted %1 lines (%2) from %3")
+            .arg(m_model->rowCount())
+            .arg(chosen.codecName.toUpper(), QFileInfo(mediaPath).fileName()),
+        5000
+    );
+    return true;
+}
+
+void MainWindow::openVideoExportDialog() {
+    int64_t durMs = 0;
+    if (m_programMonitor && m_programMonitor->scrubBar()) {
+        durMs = m_programMonitor->scrubBar()->durationMs();
+    }
+    if (durMs <= 0 && m_timeline && m_timeline->canvas()) {
+        durMs = static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0));
+    }
+    VideoExportDialog dlg(m_model->document(), m_currentMediaPath, durMs, this);
+    dlg.exec();
 }
 
 void MainWindow::exportTxtFileDialog() {

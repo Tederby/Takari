@@ -586,6 +586,23 @@ QHeaderView::section {
     font-weight: 600;
 }
 
+/* Progress Bar (Flat Broadcast NLE) */
+QProgressBar {
+    background-color: #121318;
+    border: 1px solid #292c36;
+    border-radius: 2px;
+    color: #e4e6ec;
+    text-align: center;
+    font-size: 11px;
+    min-height: 16px;
+    max-height: 18px;
+}
+
+QProgressBar::chunk {
+    background-color: #3b8eea;
+    border-radius: 1px;
+}
+
 /* Status Bar */
 QStatusBar {
     background-color: #131419;

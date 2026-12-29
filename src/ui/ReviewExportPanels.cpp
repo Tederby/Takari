@@ -206,6 +206,10 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
         QStringLiteral("Export Plain Transcript (.txt)"),
         QStringLiteral("Clean dialogue lines without markup for proofreading or lyrics sharing")
     );
+    auto* exportVideoBtn = makeDeliverBtn(
+        QStringLiteral("Render Hardsub / Mux MKV Video (FFmpeg)..."),
+        QStringLiteral("Burn styled ASS/karaoke into MP4/MKV or mux lossless softsub MKV via FFmpeg")
+    );
 
     auto* div2 = new QFrame(this);
     div2->setObjectName(QStringLiteral("sectionDivider"));
@@ -220,11 +224,16 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
     impRow->setSpacing(4);
     auto* impSrtBtn = new QPushButton(QStringLiteral("Import .srt..."), this);
     impSrtBtn->setProperty("compact", true);
-    auto* impTxtBtn = new QPushButton(QStringLiteral("Import Lyrics (.txt)..."), this);
+    auto* impTxtBtn = new QPushButton(QStringLiteral("Import .txt..."), this);
     impTxtBtn->setProperty("compact", true);
     impRow->addWidget(impSrtBtn, 1);
     impRow->addWidget(impTxtBtn, 1);
     root->addLayout(impRow);
+
+    auto* impMkvBtn = new QPushButton(QStringLiteral("Extract Subtitle Track from MKV / MP4..."), this);
+    impMkvBtn->setProperty("compact", true);
+    impMkvBtn->setToolTip(QStringLiteral("Probe and extract embedded ASS/SSA/SRT/WebVTT tracks directly from MKV or MP4 files"));
+    root->addWidget(impMkvBtn);
 
     root->addStretch();
 
@@ -235,8 +244,10 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
     connect(exportSrtBtn, &QPushButton::clicked, this, &ExportHubPanel::exportSrtRequested);
     connect(exportVttBtn, &QPushButton::clicked, this, &ExportHubPanel::exportVttRequested);
     connect(exportTxtBtn, &QPushButton::clicked, this, &ExportHubPanel::exportTxtRequested);
+    connect(exportVideoBtn, &QPushButton::clicked, this, &ExportHubPanel::videoExportRequested);
     connect(impSrtBtn, &QPushButton::clicked, this, &ExportHubPanel::importSrtRequested);
     connect(impTxtBtn, &QPushButton::clicked, this, &ExportHubPanel::importTxtRequested);
+    connect(impMkvBtn, &QPushButton::clicked, this, &ExportHubPanel::extractMkvSubRequested);
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::documentReset, this, &ExportHubPanel::refreshSummary);

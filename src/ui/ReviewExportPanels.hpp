@@ -57,8 +57,10 @@ signals:
     void exportVttRequested();
     void exportYttRequested();
     void exportTxtRequested();
+    void videoExportRequested();
     void importSrtRequested();
     void importTxtRequested();
+    void extractMkvSubRequested();
     void scriptPropertiesRequested();
     void styleManagerRequested();
 

@@ -94,6 +94,7 @@ target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
 add_library(aegicut_media STATIC
     src/media/MediaEnginePlaceholder.cpp
     src/media/AudioWaveformExtractor.cpp
+    src/media/MkvSubtitleExtractor.cpp
     src/media/MpvVideoWidget.cpp
 )
 target_include_directories(aegicut_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -116,6 +117,7 @@ add_library(aegicut_ui STATIC
     src/ui/SubtitleGridPanel.cpp
     src/ui/UndoCommands.cpp
     src/ui/ProgramMonitorPanel.cpp
+    src/ui/VideoOverlayWidget.cpp
     src/ui/KaraokeWorkbenchPanel.cpp
     src/ui/TimelinePanel.cpp
     src/ui/EffectControlsPanel.cpp
@@ -124,6 +126,7 @@ add_library(aegicut_ui STATIC
     src/ui/TimingToolsDialog.cpp
     src/ui/FindReplaceDialog.cpp
     src/ui/ScriptPropertiesDialog.cpp
+    src/ui/VideoExportDialog.cpp
     src/ui/ReviewExportPanels.cpp
     src/ui/MainWindow.cpp
     resources/resources.qrc

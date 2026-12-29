@@ -3,9 +3,11 @@
 #include "core/AssTime.hpp"
 
 #include <QFrame>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QImage>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -210,12 +212,77 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_resolutionBadge->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_resolutionBadge->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
+    m_visualToggleBtn = new QPushButton(QStringLiteral("Visual"), this);
+    m_visualToggleBtn->setCheckable(true);
+    m_visualToggleBtn->setProperty("compact", true);
+    m_visualToggleBtn->setToolTip(QStringLiteral("Toggle on-video Visual Typesetting gizmos (\\pos, \\move, \\scale, \\rot, \\clip, Eyedropper)"));
+
     topBar->addWidget(titleLabel);
     topBar->addWidget(m_speedBadge);
     topBar->addWidget(m_frameBadge);
     topBar->addWidget(m_fontsBadge);
     topBar->addWidget(m_loopBadge);
     topBar->addWidget(m_resolutionBadge, 1);
+    topBar->addWidget(m_visualToggleBtn);
+
+    // Compact On-Video Visual Typesetting Bar (hidden by default in Subtitling; auto-shown in Typesetting)
+    m_visualToolBar = new QWidget(this);
+    m_visualToolBar->setFixedHeight(26);
+    auto* vtLayout = new QHBoxLayout(m_visualToolBar);
+    vtLayout->setContentsMargins(2, 0, 2, 0);
+    vtLayout->setSpacing(3);
+
+    m_visualToolGroup = new QButtonGroup(this);
+    m_visualToolGroup->setExclusive(true);
+    auto makeVtBtn = [&](const QString& label, VisualToolMode mode, const QString& tip) {
+        auto* b = new QPushButton(label, m_visualToolBar);
+        b->setCheckable(true);
+        b->setProperty("compact", true);
+        b->setToolTip(tip);
+        m_visualToolGroup->addButton(b, static_cast<int>(mode));
+        vtLayout->addWidget(b);
+        return b;
+    };
+    auto* vtOff = makeVtBtn(QStringLiteral("Off"), VisualToolMode::Off, QStringLiteral("Clean preview (no gizmos)"));
+    vtOff->setChecked(true);
+    makeVtBtn(QStringLiteral("Pos / Move"), VisualToolMode::PositionMove, QStringLiteral("Drag \\pos or \\move path directly on video (Shift = lock axis)"));
+    makeVtBtn(QStringLiteral("Scale"), VisualToolMode::Scale, QStringLiteral("Drag X/Y/Uniform scale handles (\\fscx / \\fscy)"));
+    makeVtBtn(QStringLiteral("Rot / Org"), VisualToolMode::RotateOrigin, QStringLiteral("Drag rotation ring (\\frz) or triangle pivot (\\org)"));
+    makeVtBtn(QStringLiteral("Clip"), VisualToolMode::RectClip, QStringLiteral("Drag 4-corner rectangular \\clip / \\iclip mask"));
+    makeVtBtn(QStringLiteral("Pick Color"), VisualToolMode::Eyedropper, QStringLiteral("Click anywhere on video to sample RGB pixel color"));
+
+    vtLayout->addSpacing(6);
+    m_posMoveToggleBtn = new QPushButton(QStringLiteral("\\pos ↔ \\move"), m_visualToolBar);
+    m_posMoveToggleBtn->setProperty("compact", true);
+    m_posMoveToggleBtn->setVisible(false);
+
+    m_clipInvBtn = new QPushButton(QStringLiteral("Invert"), m_visualToolBar);
+    m_clipInvBtn->setProperty("compact", true);
+    m_clipInvBtn->setVisible(false);
+
+    m_clipClearBtn = new QPushButton(QStringLiteral("Clear Clip"), m_visualToolBar);
+    m_clipClearBtn->setProperty("compact", true);
+    m_clipClearBtn->setVisible(false);
+
+    m_eyedropperChannelCombo = new QComboBox(m_visualToolBar);
+    m_eyedropperChannelCombo->addItem(QStringLiteral("→ Fill (\\1c)"), 1);
+    m_eyedropperChannelCombo->addItem(QStringLiteral("→ Outline (\\3c)"), 3);
+    m_eyedropperChannelCombo->addItem(QStringLiteral("→ Shadow (\\4c)"), 4);
+    m_eyedropperChannelCombo->setFixedWidth(112);
+    m_eyedropperChannelCombo->setVisible(false);
+
+    auto* safeBtn = new QPushButton(QStringLiteral("Safe"), m_visualToolBar);
+    safeBtn->setCheckable(true);
+    safeBtn->setProperty("compact", true);
+    safeBtn->setToolTip(QStringLiteral("Toggle Action Safe (90%) and Title Safe (80%) broadcast margins"));
+
+    vtLayout->addWidget(m_posMoveToggleBtn);
+    vtLayout->addWidget(m_clipInvBtn);
+    vtLayout->addWidget(m_clipClearBtn);
+    vtLayout->addWidget(m_eyedropperChannelCombo);
+    vtLayout->addStretch();
+    vtLayout->addWidget(safeBtn);
+    m_visualToolBar->setVisible(false);
 
     // Zero-reflow 2px focus indicator strip (avoids QStyle::unpolish/polish layout jitter)
     m_focusBar = new QWidget(this);
@@ -224,6 +291,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     setPanelFocused(false);
     rootLayout->addWidget(m_focusBar);
     rootLayout->addLayout(topBar);
+    rootLayout->addWidget(m_visualToolBar);
 
     // Fatal media/OpenGL error banner (hidden unless a fatal playback/init error occurs)
     m_errorBanner = new QLabel(QString(), this);
@@ -232,12 +300,13 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_errorBanner->setVisible(false);
     rootLayout->addWidget(m_errorBanner);
 
-    // Dark 16:9 viewport stack: page 0 = No-Media Placeholder, page 1 = libmpv OpenGL surface
+    // Dark 16:9 viewport stack + transparent Visual Typesetting overlay in the same QGridLayout cell
     m_viewportFrame = new QFrame(this);
     m_viewportFrame->setObjectName(QStringLiteral("programViewport"));
     m_viewportFrame->setMinimumHeight(200);
-    auto* frameLayout = new QVBoxLayout(m_viewportFrame);
+    auto* frameLayout = new QGridLayout(m_viewportFrame);
     frameLayout->setContentsMargins(0, 0, 0, 0);
+    frameLayout->setSpacing(0);
 
     m_viewportStack = new QStackedWidget(m_viewportFrame);
 
@@ -301,8 +370,43 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     }
     m_viewportStack->setCurrentIndex(0);
 
-    frameLayout->addWidget(m_viewportStack);
+    m_visualOverlay = new VideoOverlayWidget(m_viewportFrame);
+    m_visualOverlay->setPixelSampler([this, isOffscreen](const QPoint& pt) -> QColor {
+        if (!isOffscreen && m_videoWidget && m_videoWidget->isMediaLoaded()) {
+            const QImage frame = m_videoWidget->grabFramebuffer();
+            if (!frame.isNull()) {
+                const qreal dpr = m_videoWidget->devicePixelRatioF();
+                const int px = std::clamp(static_cast<int>(std::lround(static_cast<double>(pt.x()) * dpr)), 0, frame.width() - 1);
+                const int py = std::clamp(static_cast<int>(std::lround(static_cast<double>(pt.y()) * dpr)), 0, frame.height() - 1);
+                return frame.pixelColor(px, py);
+            }
+        }
+        return QColor(255, 255, 255);
+    });
+
+    frameLayout->addWidget(m_viewportStack, 0, 0);
+    frameLayout->addWidget(m_visualOverlay, 0, 0);
+    m_visualOverlay->raise();
     rootLayout->addWidget(m_viewportFrame, 1);
+
+    connect(m_visualToggleBtn, &QPushButton::toggled, this, [this](bool checked) {
+        m_visualToolBar->setVisible(checked);
+        if (!checked) {
+            setVisualToolMode(VisualToolMode::Off);
+        }
+    });
+    connect(m_visualToolGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        setVisualToolMode(static_cast<VisualToolMode>(id));
+    });
+    connect(m_posMoveToggleBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::togglePosMoveOnActiveLine);
+    connect(m_clipInvBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::toggleClipInverseOnActiveLine);
+    connect(m_clipClearBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::clearClipOnActiveLine);
+    connect(m_eyedropperChannelCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (m_visualOverlay) {
+            m_visualOverlay->setEyedropperChannel(m_eyedropperChannelCombo->currentData().toInt());
+        }
+    });
+    connect(safeBtn, &QPushButton::toggled, m_visualOverlay, &VideoOverlayWidget::setSafeMarginsVisible);
 
     // Independent Program Monitor mini timeline scrubber (Premiere Pro style)
     m_scrubBar = new MonitorScrubBar(this);
@@ -367,8 +471,14 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     zoomCombo->addItem(QStringLiteral("200%"), 1.0);
     zoomCombo->setToolTip(QStringLiteral("Viewport video zoom level"));
     connect(zoomCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, zoomCombo](int idx) {
-        if (m_videoWidget && idx >= 0) {
-            m_videoWidget->setVideoZoom(zoomCombo->itemData(idx).toDouble());
+        if (idx >= 0) {
+            const double log2Z = zoomCombo->itemData(idx).toDouble();
+            if (m_videoWidget) {
+                m_videoWidget->setVideoZoom(log2Z);
+            }
+            if (m_visualOverlay) {
+                m_visualOverlay->setZoomFactor(std::pow(2.0, log2Z));
+            }
         }
     });
 
@@ -444,7 +554,12 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
         }
         emit pausedChanged(paused);
     });
-    connect(m_videoWidget, &media::MpvVideoWidget::videoResolutionChanged, this, &ProgramMonitorPanel::setResolution);
+    connect(m_videoWidget, &media::MpvVideoWidget::videoResolutionChanged, this, [this](int w, int h) {
+        setResolution(w, h);
+        if (m_visualOverlay) {
+            m_visualOverlay->setVideoResolution(w, h);
+        }
+    });
     connect(m_videoWidget, &media::MpvVideoWidget::playbackSpeedChanged, this, &ProgramMonitorPanel::setPlaybackSpeedBadge);
     connect(m_videoWidget, &media::MpvVideoWidget::audioTracksChanged, this, &ProgramMonitorPanel::setAudioTracks);
     connect(m_videoWidget, &media::MpvVideoWidget::activeAudioTrackChanged, this, &ProgramMonitorPanel::setActiveAudioTrack);
@@ -458,6 +573,53 @@ ProgramMonitorPanel::~ProgramMonitorPanel() {
         delete m_videoWidget;
         m_videoWidget = nullptr;
     }
+}
+
+void ProgramMonitorPanel::setScriptResolution(int playResX, int playResY) {
+    if (m_visualOverlay) {
+        m_visualOverlay->setScriptResolution(playResX, playResY);
+    }
+}
+
+void ProgramMonitorPanel::bindVisualOverlay(SubtitleTableModel* model, QUndoStack* undoStack) {
+    if (m_visualOverlay) {
+        m_visualOverlay->bindDocument(model, undoStack);
+    }
+}
+
+void ProgramMonitorPanel::setVisualActiveRow(int row) {
+    if (m_visualOverlay) {
+        m_visualOverlay->setActiveRow(row);
+    }
+}
+
+void ProgramMonitorPanel::setVisualToolbarVisible(bool visible) {
+    if (m_visualToggleBtn) {
+        const QSignalBlocker b(m_visualToggleBtn);
+        m_visualToggleBtn->setChecked(visible);
+    }
+    if (m_visualToolBar) {
+        m_visualToolBar->setVisible(visible);
+    }
+    if (!visible) {
+        setVisualToolMode(VisualToolMode::Off);
+    }
+}
+
+void ProgramMonitorPanel::setVisualToolMode(VisualToolMode mode) {
+    if (m_visualToolGroup) {
+        if (auto* btn = m_visualToolGroup->button(static_cast<int>(mode))) {
+            const QSignalBlocker b(m_visualToolGroup);
+            btn->setChecked(true);
+        }
+    }
+    if (m_visualOverlay) {
+        m_visualOverlay->setToolMode(mode);
+    }
+    if (m_posMoveToggleBtn) m_posMoveToggleBtn->setVisible(mode == VisualToolMode::PositionMove);
+    if (m_clipInvBtn) m_clipInvBtn->setVisible(mode == VisualToolMode::RectClip);
+    if (m_clipClearBtn) m_clipClearBtn->setVisible(mode == VisualToolMode::RectClip);
+    if (m_eyedropperChannelCombo) m_eyedropperChannelCombo->setVisible(mode == VisualToolMode::Eyedropper);
 }
 
 void ProgramMonitorPanel::setPreviewSubtitleText(const QString& text) {

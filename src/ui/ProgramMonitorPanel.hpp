@@ -2,7 +2,9 @@
 
 #include "core/FrameTimeIndex.hpp"
 #include "media/MpvVideoWidget.hpp"
+#include "ui/VideoOverlayWidget.hpp"
 
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QFrame>
 #include <QLabel>
@@ -61,6 +63,11 @@ public:
     void setTimecode(const QString& timecode);
     void setTimelineDurationMs(int64_t durationMs);
     void setResolution(int width, int height);
+    void setScriptResolution(int playResX, int playResY);
+    void bindVisualOverlay(SubtitleTableModel* model, QUndoStack* undoStack);
+    void setVisualActiveRow(int row);
+    void setVisualToolbarVisible(bool visible);
+    void setVisualToolMode(VisualToolMode mode);
     void setPlaybackSpeedBadge(double speed);
     void setLoopRangeBadge(int64_t inMs, int64_t outMs);
     void setEmbeddedFontCount(int count);
@@ -86,6 +93,7 @@ public:
     void setPlaybackSpeed(double speed);
 
     [[nodiscard]] media::MpvVideoWidget* videoWidget() const noexcept { return m_videoWidget; }
+    [[nodiscard]] VideoOverlayWidget* visualOverlay() const noexcept { return m_visualOverlay; }
     [[nodiscard]] QLabel* errorBanner() const noexcept { return m_errorBanner; }
     [[nodiscard]] QComboBox* audioTrackCombo() const noexcept { return m_audioTrackCombo; }
     [[nodiscard]] QLabel* frameBadge() const noexcept { return m_frameBadge; }
@@ -124,6 +132,14 @@ private:
     QString m_lastDiagnostic;
     int64_t m_lastDisplayedMs{0};
     QStackedWidget* m_viewportStack{nullptr};
+    VideoOverlayWidget* m_visualOverlay{nullptr};
+    QWidget* m_visualToolBar{nullptr};
+    QPushButton* m_visualToggleBtn{nullptr};
+    QButtonGroup* m_visualToolGroup{nullptr};
+    QPushButton* m_posMoveToggleBtn{nullptr};
+    QPushButton* m_clipInvBtn{nullptr};
+    QPushButton* m_clipClearBtn{nullptr};
+    QComboBox* m_eyedropperChannelCombo{nullptr};
     QLabel* m_viewportLabel{nullptr};
     QLabel* m_subtitleOverlayLabel{nullptr};
     media::MpvVideoWidget* m_videoWidget{nullptr};

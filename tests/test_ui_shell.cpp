@@ -1,9 +1,12 @@
 #include "core/AssDocument.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/VideoExportDialog.hpp"
 
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+
+#include <cmath>
 
 using namespace aegicut::ui;
 using namespace aegicut::core;
@@ -849,6 +852,69 @@ private slots:
         QCOMPARE(win.model()->rowCount(), 3);
         QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Dialogue);
         QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("{\\kf30}Fu{\\kf30}ke{\\kf40}ba"));
+    }
+
+    void testPhaseCVisualOverlayAndVideoExportArgs() {
+        MainWindow win;
+        win.resize(1440, 900);
+        win.show();
+        QCoreApplication::processEvents();
+
+        auto* overlay = win.programMonitor()->visualOverlay();
+        QVERIFY(overlay != nullptr);
+        QCOMPARE(overlay->toolMode(), VisualToolMode::Off);
+
+        // Switching to Typesetting activates Visual Position/Move gizmo; switching back disables it
+        win.setWorkspacePreset(WorkspacePreset::Typesetting, false);
+        QCOMPARE(overlay->toolMode(), VisualToolMode::PositionMove);
+
+        // Coordinate round-trip verification (1920x1080 script over 1280x720 video at 1.0x and 2.0x zoom)
+        overlay->setVideoResolution(1280, 720);
+        overlay->setScriptResolution(1920, 1080);
+        for (const double z : {1.0, 2.0}) {
+            overlay->setZoomFactor(z);
+            const QPointF wPt = overlay->scriptToWidget(960.0, 540.0);
+            const QPointF sPt = overlay->widgetToScript(wPt);
+            QVERIFY(std::abs(sPt.x() - 960.0) < 0.5);
+            QVERIFY(std::abs(sPt.y() - 540.0) < 0.5);
+        }
+        overlay->setZoomFactor(1.0);
+
+        // Position nudge + Undo + \pos <-> \move toggle + \clip <-> \iclip + clearClip
+        win.selectRow(0);
+        overlay->nudgeActivePosition(12.0, -8.0);
+        QVERIFY(win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("\\pos(")));
+        const QString afterNudge = QString::fromStdString(win.model()->eventAt(0)->text);
+        win.undoStack()->undo();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text) != afterNudge);
+        win.undoStack()->redo();
+        QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), afterNudge);
+
+        overlay->togglePosMoveOnActiveLine();
+        QVERIFY(win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("\\move(")));
+        overlay->togglePosMoveOnActiveLine();
+        QVERIFY(win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("\\pos(")));
+
+        overlay->toggleClipInverseOnActiveLine();
+        QVERIFY(win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("\\iclip(")));
+        overlay->toggleClipInverseOnActiveLine();
+        QVERIFY(win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("\\clip(")));
+        overlay->clearClipOnActiveLine();
+        QVERIFY(!win.rawAssEditor()->textEdit()->toPlainText().contains(QStringLiteral("clip(")));
+
+        win.setWorkspacePreset(WorkspacePreset::Subtitling, false);
+        QCOMPARE(overlay->toolMode(), VisualToolMode::Off);
+
+        // FFmpeg filter path escaping (Windows drive letter, spaces, brackets, apostrophe)
+        const QString escaped = VideoExportDialog::escapePathForFfmpegFilter(
+            QStringLiteral("C:\\Users\\My User\\clip[1]'s.ass")
+        );
+        QCOMPARE(escaped, QStringLiteral("C\\:/Users/My\\ User/clip\\[1\\]\\'s.ass"));
+
+        VideoExportDialog dlg(win.model()->document(), QStringLiteral("C:/media/sample.mkv"), 60000);
+        const QStringList args = dlg.buildFfmpegArguments(QStringLiteral("C:/tmp/test.ass"));
+        QVERIFY(args.contains(QStringLiteral("-vf")));
+        QVERIFY(args.contains(QStringLiteral("ass=filename=C\\:/tmp/test.ass")));
     }
 };
 

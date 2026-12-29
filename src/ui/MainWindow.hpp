@@ -120,10 +120,13 @@ public:
     void revertKaraokeFx();
     void importSrtFileDialog();
     void importPlainTextDialog();
+    void extractSubtitleFromMediaDialog();
+    bool extractSubtitleFromMedia(const QString& mediaPath);
     void exportSrtFileDialog();
     void exportVttFileDialog();
     void exportYttFileDialog();
     void exportTxtFileDialog();
+    void openVideoExportDialog();
 
     // Workspace management
     void setWorkspacePreset(WorkspacePreset preset, bool restoreSavedState = true);
@@ -203,6 +206,7 @@ private:
     void handleReplaceAll(const FindReplaceRequest& req);
     [[nodiscard]] int currentGridSourceRow() const;
     void updateWindowTitle();
+    void syncScriptResolutionToOverlay();
     void updateActivePanelFocus(QWidget* newFocusWidget);
     void onActiveRowChanged(int row);
     void onGridSelectionChanged();
