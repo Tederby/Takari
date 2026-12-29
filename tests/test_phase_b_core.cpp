@@ -200,3 +200,39 @@ TEST(KaraokeFxEngineTest, NonDestructiveGenerationRevertAndSignAnimations) {
     EXPECT_NE(signEv.text.find("\\fscx108"), std::string::npos);
     EXPECT_NE(signEv.text.find("\\fad("), std::string::npos);
 }
+
+TEST(OverrideTagVisualTest, MoveOriginRectClipAndDefaultAnchor) {
+    auto rt = AssRichText::parse("{\\pos(100,200)}Visual Sign");
+    rt.setMove(AssMove{100.0, 200.0, 300.0, 400.0, 50, 500});
+    EXPECT_FALSE(rt.pos().has_value());
+    const auto m = rt.move();
+    ASSERT_TRUE(m.has_value());
+    EXPECT_DOUBLE_EQ(m->x1, 100.0);
+    EXPECT_DOUBLE_EQ(m->y2, 400.0);
+    ASSERT_TRUE(m->t1.has_value());
+    EXPECT_EQ(*m->t1, 50);
+    EXPECT_EQ(*m->t2, 500);
+
+    rt.setOrigin(640.0, 360.0);
+    const auto org = rt.origin();
+    ASSERT_TRUE(org.has_value());
+    EXPECT_DOUBLE_EQ(org->first, 640.0);
+    EXPECT_DOUBLE_EQ(org->second, 360.0);
+
+    rt.setRectClip(500.0, 400.0, 100.0, 50.0, true);
+    const auto clip = rt.rectClip();
+    ASSERT_TRUE(clip.has_value());
+    EXPECT_TRUE(clip->inverse);
+    EXPECT_DOUBLE_EQ(clip->x1, 100.0);
+    EXPECT_DOUBLE_EQ(clip->y1, 50.0);
+    EXPECT_DOUBLE_EQ(clip->x2, 500.0);
+    EXPECT_DOUBLE_EQ(clip->y2, 400.0);
+    EXPECT_NE(rt.serialize().find("\\iclip(100,50,500,400)"), std::string::npos);
+
+    rt.clearRectClip();
+    EXPECT_FALSE(rt.rectClip().has_value());
+
+    const auto anchorTopCenter = defaultAnchorPosition(8, 1920, 1080, 20, 20, 30);
+    EXPECT_DOUBLE_EQ(anchorTopCenter.first, 960.0);
+    EXPECT_DOUBLE_EQ(anchorTopCenter.second, 30.0);
+}

@@ -10,6 +10,33 @@
 
 namespace aegicut::core {
 
+struct AssMove {
+    double x1{0.0};
+    double y1{0.0};
+    double x2{0.0};
+    double y2{0.0};
+    std::optional<int> t1;
+    std::optional<int> t2;
+};
+
+struct AssRectClip {
+    double x1{0.0};
+    double y1{0.0};
+    double x2{0.0};
+    double y2{0.0};
+    bool inverse{false};
+};
+
+// Computes exact ASS default text anchor point in PlayRes coordinates when neither \pos nor \move is set.
+[[nodiscard]] std::pair<double, double> defaultAnchorPosition(
+    int alignment,
+    int playResX,
+    int playResY,
+    int marginL = 10,
+    int marginR = 10,
+    int marginV = 10
+) noexcept;
+
 struct OverrideTag {
     bool isComment{false};   // Free comment text inside {...} before any backslash
     std::string name;        // Tag name without leading '\' (e.g. "pos", "fn", "1c", "fscx")
@@ -47,6 +74,18 @@ public:
     [[nodiscard]] std::optional<std::pair<double, double>> pos() const;
     void setPos(double x, double y);
     void clearPos();
+
+    [[nodiscard]] std::optional<AssMove> move() const;
+    void setMove(const AssMove& m);
+    void clearMove();
+
+    [[nodiscard]] std::optional<std::pair<double, double>> origin() const;
+    void setOrigin(double x, double y);
+    void clearOrigin();
+
+    [[nodiscard]] std::optional<AssRectClip> rectClip() const;
+    void setRectClip(double x1, double y1, double x2, double y2, bool inverse = false);
+    void clearRectClip();
 
     [[nodiscard]] std::optional<double> scaleX() const;
     [[nodiscard]] std::optional<double> scaleY() const;

@@ -39,6 +39,8 @@ std::string formatNumber(double value) {
 }
 
 std::optional<double> parseDouble(std::string_view sv) {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
     if (sv.empty()) {
         return std::nullopt;
     }
@@ -49,6 +51,29 @@ std::optional<double> parseDouble(std::string_view sv) {
         return std::nullopt;
     }
     return val;
+}
+
+bool parseParenDoubles(std::string_view val, std::vector<double>& out) {
+    out.clear();
+    if (val.size() < 2 || val.front() != '(' || val.back() != ')') {
+        return false;
+    }
+    std::string_view inner = val.substr(1, val.size() - 2);
+    size_t pos = 0;
+    while (pos <= inner.size()) {
+        const size_t comma = inner.find(',', pos);
+        const std::string_view tok = (comma == std::string_view::npos) ? inner.substr(pos) : inner.substr(pos, comma - pos);
+        const auto parsed = parseDouble(tok);
+        if (!parsed) {
+            return false;
+        }
+        out.push_back(*parsed);
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1;
+    }
+    return !out.empty();
 }
 
 std::vector<OverrideTag> parseOverrideBlockContents(std::string_view content) {
@@ -318,6 +343,7 @@ std::optional<std::pair<double, double>> AssRichText::pos() const {
 }
 
 void AssRichText::setPos(double x, double y) {
+    removeTag("move");
     setTag("pos", "(" + formatNumber(x) + "," + formatNumber(y) + ")");
 }
 
@@ -617,6 +643,127 @@ void AssRichText::setOverallAlpha(uint8_t alpha) {
     char buf[16];
     const int len = std::snprintf(buf, sizeof(buf), "&H%02X&", static_cast<unsigned int>(alpha));
     setTag("alpha", std::string_view(buf, static_cast<size_t>(len > 0 ? len : 0)));
+}
+
+std::pair<double, double> defaultAnchorPosition(
+    int alignment,
+    int playResX,
+    int playResY,
+    int marginL,
+    int marginR,
+    int marginV
+) noexcept {
+    const int an = (alignment >= 1 && alignment <= 9) ? alignment : 2;
+    const double w = static_cast<double>(playResX > 0 ? playResX : 1920);
+    const double h = static_cast<double>(playResY > 0 ? playResY : 1080);
+    const double ml = static_cast<double>(marginL >= 0 ? marginL : 10);
+    const double mr = static_cast<double>(marginR >= 0 ? marginR : 10);
+    const double mv = static_cast<double>(marginV >= 0 ? marginV : 10);
+
+    double x = w * 0.5;
+    if (an == 1 || an == 4 || an == 7) x = ml;
+    else if (an == 3 || an == 6 || an == 9) x = w - mr;
+
+    double y = h - mv;
+    if (an >= 7) y = mv;
+    else if (an >= 4) y = h * 0.5;
+
+    return {x, y};
+}
+
+std::optional<AssMove> AssRichText::move() const {
+    const auto val = findTagValue("move");
+    if (!val) {
+        return std::nullopt;
+    }
+    std::vector<double> nums;
+    if (!parseParenDoubles(*val, nums) || (nums.size() != 4 && nums.size() != 6)) {
+        return std::nullopt;
+    }
+    AssMove m;
+    m.x1 = nums[0];
+    m.y1 = nums[1];
+    m.x2 = nums[2];
+    m.y2 = nums[3];
+    if (nums.size() == 6) {
+        m.t1 = static_cast<int>(std::lround(std::max(0.0, nums[4])));
+        m.t2 = static_cast<int>(std::lround(std::max(0.0, nums[5])));
+    }
+    return m;
+}
+
+void AssRichText::setMove(const AssMove& m) {
+    removeTag("pos");
+    std::string val = "(" + formatNumber(m.x1) + "," + formatNumber(m.y1) + "," +
+                      formatNumber(m.x2) + "," + formatNumber(m.y2);
+    if (m.t1.has_value() && m.t2.has_value()) {
+        val += "," + std::to_string(std::max(0, *m.t1)) + "," + std::to_string(std::max(0, *m.t2));
+    }
+    val += ")";
+    setTag("move", val);
+}
+
+void AssRichText::clearMove() {
+    removeTag("move");
+}
+
+std::optional<std::pair<double, double>> AssRichText::origin() const {
+    const auto val = findTagValue("org");
+    if (!val) {
+        return std::nullopt;
+    }
+    std::vector<double> nums;
+    if (!parseParenDoubles(*val, nums) || nums.size() != 2) {
+        return std::nullopt;
+    }
+    return std::make_pair(nums[0], nums[1]);
+}
+
+void AssRichText::setOrigin(double x, double y) {
+    setTag("org", "(" + formatNumber(x) + "," + formatNumber(y) + ")");
+}
+
+void AssRichText::clearOrigin() {
+    removeTag("org");
+}
+
+std::optional<AssRectClip> AssRichText::rectClip() const {
+    bool inv = false;
+    auto val = findTagValue("clip");
+    if (!val) {
+        val = findTagValue("iclip");
+        inv = val.has_value();
+    }
+    if (!val) {
+        return std::nullopt;
+    }
+    std::vector<double> nums;
+    if (!parseParenDoubles(*val, nums) || nums.size() != 4) {
+        return std::nullopt;
+    }
+    AssRectClip c;
+    c.x1 = std::min(nums[0], nums[2]);
+    c.y1 = std::min(nums[1], nums[3]);
+    c.x2 = std::max(nums[0], nums[2]);
+    c.y2 = std::max(nums[1], nums[3]);
+    c.inverse = inv;
+    return c;
+}
+
+void AssRichText::setRectClip(double x1, double y1, double x2, double y2, bool inverse) {
+    removeTag(inverse ? "clip" : "iclip");
+    const double minX = std::min(x1, x2);
+    const double minY = std::min(y1, y2);
+    const double maxX = std::max(x1, x2);
+    const double maxY = std::max(y1, y2);
+    const std::string val = "(" + formatNumber(minX) + "," + formatNumber(minY) + "," +
+                            formatNumber(maxX) + "," + formatNumber(maxY) + ")";
+    setTag(inverse ? "iclip" : "clip", val);
+}
+
+void AssRichText::clearRectClip() {
+    removeTag("clip");
+    removeTag("iclip");
 }
 
 bool AssRichText::clearLeadingStyleOverrides() {
