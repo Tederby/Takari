@@ -1,9 +1,11 @@
 #include "ui/panels/QcReviewPanel.hpp"
 
 #include "core/AssTime.hpp"
+#include "ui/widgets/NleWidgets.hpp"
 
 #include <QColor>
 #include <QHBoxLayout>
+#include <QStyle>
 #include <QVBoxLayout>
 
 namespace aegicut::ui {
@@ -25,6 +27,7 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     m_severityFilter->addItem(QStringLiteral("Errors Only"), static_cast<int>(core::QcSeverity::Error));
     m_severityFilter->addItem(QStringLiteral("Warnings"), static_cast<int>(core::QcSeverity::Warning));
     m_severityFilter->setFixedWidth(104);
+    installWheelScrollGuard(m_severityFilter);
 
     auto* rescanBtn = new QPushButton(QStringLiteral("Scan"), this);
     rescanBtn->setProperty("compact", true);
@@ -78,6 +81,12 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::documentReset, this, &QcAuditorPanel::refreshAudit);
+        connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() {
+            if (isVisible()) refreshAudit();
+        });
+        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
+            if (isVisible()) refreshAudit();
+        });
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
             if (isVisible()) refreshAudit();
         });
@@ -96,6 +105,16 @@ void QcAuditorPanel::refreshAudit() {
             .arg(m_report.warningCount)
             .arg(m_report.averageCps, 0, 'f', 1)
     );
+    const QString nextBadge = (m_report.errorCount > 0)
+                                  ? QStringLiteral("error")
+                                  : ((m_report.warningCount > 0) ? QStringLiteral("warn") : QStringLiteral("ok"));
+    if (m_summaryLabel->property("badge").toString() != nextBadge) {
+        m_summaryLabel->setProperty("badge", nextBadge);
+        if (m_summaryLabel->style()) {
+            m_summaryLabel->style()->unpolish(m_summaryLabel);
+            m_summaryLabel->style()->polish(m_summaryLabel);
+        }
+    }
     rebuildListView();
 }
 

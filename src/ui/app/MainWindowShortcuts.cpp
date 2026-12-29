@@ -18,7 +18,10 @@
 namespace aegicut::ui {
 
 bool MainWindow::isTextInputFocused() const {
-    QWidget* fw = focusWidget();
+    QWidget* fw = QApplication::focusWidget();
+    if (!fw) {
+        fw = focusWidget();
+    }
     if (!fw) {
         return false;
     }
@@ -31,6 +34,14 @@ bool MainWindow::isTextInputFocused() const {
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     auto* targetWidget = qobject_cast<QWidget*>(watched);
     if (!targetWidget || (targetWidget != this && !isAncestorOf(targetWidget))) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+
+    // Never hijack keystrokes inside modal/modeless QDialogs, floating docks, or active QComboBox/QMenu popups!
+    if (QApplication::activePopupWidget() != nullptr) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+    if (targetWidget->window() != this) {
         return QMainWindow::eventFilter(watched, event);
     }
 
@@ -75,8 +86,17 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         m_altConsumedByShortcutOrWheel = false;
         return QMainWindow::eventFilter(watched, event);
     }
-    if (ke->key() == Qt::Key_K && !ke->isAutoRepeat() && !isTextInputFocused()) {
-        m_keyKHeld = true;
+    if (ke->key() == Qt::Key_K && !isTextInputFocused()) {
+        if (!ke->isAutoRepeat()) {
+            m_keyKHeld = true;
+        } else {
+            // Swallow OS auto-repeat on held K so K+L / K+J slow shuttle is never interrupted!
+            return true;
+        }
+    }
+    if (ke->isAutoRepeat() && !isTextInputFocused() &&
+        (ke->key() == Qt::Key_Space || ke->key() == Qt::Key_J || ke->key() == Qt::Key_L)) {
+        return true;
     }
 
     const Qt::KeyboardModifiers mods = ke->modifiers();
@@ -402,7 +422,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             snapLineBoundaryToPlayhead(true);
             break;
         case ShortcutAction::AegisubPlaySelection: {
-            const int row = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+            const int row = currentGridSourceRow();
             if (const auto* ev = m_model->eventAt(row)) {
                 stopReverseShuttle();
                 m_loopInMs = ev->start.milliseconds();
@@ -416,7 +436,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             break;
         }
         case ShortcutAction::AegisubPlayBeforeStart: {
-            const int row = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+            const int row = currentGridSourceRow();
             if (const auto* ev = m_model->eventAt(row)) {
                 stopReverseShuttle();
                 setPlayheadMs(std::max<int64_t>(0, ev->start.milliseconds() - 500));
@@ -425,7 +445,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             break;
         }
         case ShortcutAction::AegisubPlayAfterEnd: {
-            const int row = m_subtitleGrid ? m_subtitleGrid->currentIndex().row() : -1;
+            const int row = currentGridSourceRow();
             if (const auto* ev = m_model->eventAt(row)) {
                 stopReverseShuttle();
                 setPlayheadMs(ev->end.milliseconds());

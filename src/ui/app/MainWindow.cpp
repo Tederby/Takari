@@ -53,7 +53,15 @@ QString loadPremiereDarkStyleSheet() {
 TakariDockTitleBar::TakariDockTitleBar(const QString& title, QWidget* parent)
     : QWidget(parent), m_title(title) {
     setFixedHeight(26);
-    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+QSize TakariDockTitleBar::sizeHint() const {
+    return QSize(96, 26);
+}
+
+QSize TakariDockTitleBar::minimumSizeHint() const {
+    return QSize(48, 26);
 }
 
 void TakariDockTitleBar::setFocused(bool focused) {

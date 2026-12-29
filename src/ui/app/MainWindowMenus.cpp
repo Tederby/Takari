@@ -245,7 +245,7 @@ void MainWindow::setupMenusAndToolbar() {
                                                this, &MainWindow::liveSplitAtPlayhead);
     sequenceMenu->addAction(QStringLiteral("Add Edit to All &Tracks"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
                             this, &MainWindow::liveSplitAllTracksAtPlayhead);
-    sequenceMenu->addAction(QStringLiteral("Trim &Start & Cut Previous Overlap\tQ / ["), this, &MainWindow::liveTrimStartAtPlayhead);
+    sequenceMenu->addAction(QStringLiteral("Trim &Start && Cut Previous Overlap\tQ / ["), this, &MainWindow::liveTrimStartAtPlayhead);
     sequenceMenu->addAction(QStringLiteral("Trim &End (Discard Right Tail)\tW / ]"), this, &MainWindow::liveTrimEndAtPlayhead);
     sequenceMenu->addSeparator();
 
@@ -353,7 +353,7 @@ void MainWindow::setupMenusAndToolbar() {
     wsMenu->addAction(QStringLiteral("&Subtitling (Default)"), this, [this]() { setWorkspacePreset(WorkspacePreset::Subtitling); });
     wsMenu->addAction(QStringLiteral("&Typesetting"), this, [this]() { setWorkspacePreset(WorkspacePreset::Typesetting); });
     wsMenu->addAction(QStringLiteral("&Karaoke"), this, [this]() { setWorkspacePreset(WorkspacePreset::Karaoke); });
-    wsMenu->addAction(QStringLiteral("&Review && Translation"), this, [this]() { setWorkspacePreset(WorkspacePreset::Review); });
+    wsMenu->addAction(QStringLiteral("&Review && Export"), this, [this]() { setWorkspacePreset(WorkspacePreset::Review); });
     windowMenu->addSeparator();
     windowMenu->addAction(m_effectDock->toggleViewAction());
     windowMenu->addAction(m_rawEditorDock->toggleViewAction());

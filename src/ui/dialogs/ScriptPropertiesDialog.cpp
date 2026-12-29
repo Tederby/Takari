@@ -37,14 +37,19 @@ ScriptPropertiesDialog::ScriptPropertiesDialog(
 
     int curW = 1920;
     int curH = 1080;
+    bool hasX = false;
+    bool hasY = false;
     if (const auto rx = m_doc.scriptInfo("PlayResX")) {
         const int v = std::atoi(rx->c_str());
-        if (v > 0) curW = v;
+        if (v > 0) { curW = v; hasX = true; }
     }
     if (const auto ry = m_doc.scriptInfo("PlayResY")) {
         const int v = std::atoi(ry->c_str());
-        if (v > 0) curH = v;
+        if (v > 0) { curH = v; hasY = true; }
     }
+    m_origW = curW;
+    m_origH = curH;
+    m_hadExplicitPlayRes = hasX && hasY;
 
     auto* resRow = new QHBoxLayout();
     resRow->setSpacing(5);
@@ -116,7 +121,8 @@ void ScriptPropertiesDialog::applyPropertiesAndAccept() {
 
     const int targetW = m_resXSpin->value();
     const int targetH = m_resYSpin->value();
-    if (m_resampleCheck->isChecked()) {
+    const bool resChanged = (targetW != m_origW || targetH != m_origH);
+    if (m_resampleCheck->isChecked() && m_hadExplicitPlayRes && resChanged) {
         core::ResampleOptions opt;
         opt.targetWidth = targetW;
         opt.targetHeight = targetH;

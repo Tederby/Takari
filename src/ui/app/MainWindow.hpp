@@ -50,6 +50,8 @@ public:
     void setFocused(bool focused);
     [[nodiscard]] bool isFocused() const noexcept { return m_focused; }
     void setTitle(const QString& title);
+    [[nodiscard]] QSize sizeHint() const override;
+    [[nodiscard]] QSize minimumSizeHint() const override;
 
 protected:
     void paintEvent(QPaintEvent* event) override;

@@ -286,6 +286,8 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
     else if (underCursor(m_rawEditorDock)) target = m_rawEditorDock;
     else if (underCursor(m_karaokeDock)) target = m_karaokeDock;
     else if (underCursor(m_effectDock)) target = m_effectDock;
+    else if (underCursor(m_qcDock)) target = m_qcDock;
+    else if (underCursor(m_exportDock)) target = m_exportDock;
     else if (underCursor(m_programMonitor)) target = m_programMonitor;
     else {
         // Fallback to focused panel when cursor is outside or in headless tests
@@ -295,6 +297,8 @@ void MainWindow::toggleMaximizePanelUnderCursor() {
         else if (fw && m_rawEditorDock && (fw == m_rawEditorDock || m_rawEditorDock->isAncestorOf(fw))) target = m_rawEditorDock;
         else if (fw && m_karaokeDock && (fw == m_karaokeDock || m_karaokeDock->isAncestorOf(fw))) target = m_karaokeDock;
         else if (fw && m_effectDock && (fw == m_effectDock || m_effectDock->isAncestorOf(fw))) target = m_effectDock;
+        else if (fw && m_qcDock && (fw == m_qcDock || m_qcDock->isAncestorOf(fw))) target = m_qcDock;
+        else if (fw && m_exportDock && (fw == m_exportDock || m_exportDock->isAncestorOf(fw))) target = m_exportDock;
         else target = m_programMonitor;
     }
 

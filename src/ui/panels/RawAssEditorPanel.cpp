@@ -4,6 +4,7 @@
 #include "core/KaraokeFxEngine.hpp"
 #include "core/OverrideTag.hpp"
 #include "ui/models/UndoCommands.hpp"
+#include "ui/widgets/NleWidgets.hpp"
 
 #include <QColor>
 #include <QHBoxLayout>
@@ -190,6 +191,8 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_layerSpin->setPrefix(QStringLiteral("L"));
     m_layerSpin->setFixedWidth(48);
     m_layerSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_layerSpin->setKeyboardTracking(false);
+    installWheelScrollGuard(m_layerSpin);
     m_layerSpin->setToolTip(QStringLiteral("ASS Layer (higher layers render on top)"));
 
     m_startEdit = new QLineEdit(this);
@@ -230,6 +233,7 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_styleCombo->setEditable(true);
     m_styleCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_styleCombo->setMinimumContentsLength(6);
+    installWheelScrollGuard(m_styleCombo);
     if (m_styleCombo->lineEdit()) {
         m_styleCombo->lineEdit()->setPlaceholderText(QStringLiteral("Style"));
     }
@@ -310,7 +314,7 @@ RawAssEditorPanel::RawAssEditorPanel(
     connect(m_layerSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int) { commitMetadataChange(); });
     connect(m_startEdit, &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
     connect(m_endEdit, &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
-    connect(m_styleCombo, &QComboBox::currentTextChanged, this, [this](const QString&) { commitMetadataChange(); });
+    connect(m_styleCombo, qOverload<int>(&QComboBox::activated), this, [this](int) { commitMetadataChange(); });
     if (m_styleCombo->lineEdit()) {
         connect(m_styleCombo->lineEdit(), &QLineEdit::editingFinished, this, &RawAssEditorPanel::commitMetadataChange);
     }
@@ -442,6 +446,7 @@ void RawAssEditorPanel::refreshFromModel() {
         m_textEdit->clear();
         m_cleanTextEdit->clear();
         if (m_durationLabel) m_durationLabel->setText(QStringLiteral("0.00s"));
+        if (m_karaokeGuardLabel) m_karaokeGuardLabel->setVisible(false);
         updateTranslationReference();
         m_syncing = false;
         return;
@@ -474,13 +479,33 @@ void RawAssEditorPanel::refreshFromModel() {
     }
 
     // Clean text view displays visible dialogue (converts \N to real line breaks for natural editing).
-    // Protect timed \k lines from accidental tag wiping in Clean Text mode!
+    // Protect timed \k lines AND mid-line inline override blocks from accidental tag wiping in Clean Text mode!
     const bool hasKaraoke = core::eventHasKaraokeTags(ev->text);
+    const auto rtCheck = ev->richText();
+    bool hasMidlineOverrides = false;
+    for (size_t si = 1; si < rtCheck.segments().size(); ++si) {
+        if (rtCheck.segments()[si].isOverrideBlock) {
+            hasMidlineOverrides = true;
+            break;
+        }
+    }
     if (m_cleanTextEdit) {
         m_cleanTextEdit->setReadOnly(hasKaraoke);
     }
     if (m_karaokeGuardLabel) {
-        m_karaokeGuardLabel->setVisible(hasKaraoke && m_mode == SubtitleEditorMode::CleanText);
+        if (hasKaraoke) {
+            m_karaokeGuardLabel->setText(QStringLiteral(
+                "Karaoke \\k timing active — edit syllables in Karaoke Studio or switch to Raw ASS."
+            ));
+            m_karaokeGuardLabel->setVisible(m_mode == SubtitleEditorMode::CleanText);
+        } else if (hasMidlineOverrides) {
+            m_karaokeGuardLabel->setText(QStringLiteral(
+                "Mid-line {\\tags} present — switch to Raw ASS to edit inline formatting safely."
+            ));
+            m_karaokeGuardLabel->setVisible(m_mode == SubtitleEditorMode::CleanText);
+        } else {
+            m_karaokeGuardLabel->setVisible(false);
+        }
     }
 
     QString newClean = QString::fromStdString(ev->visibleText());
@@ -512,16 +537,85 @@ void RawAssEditorPanel::commitCleanTextChange() {
     clean.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
     clean.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
 
-    // Preserve leading non-karaoke override tags (e.g. {\an8\pos(960,100)\fs64}) cleanly
-    // while stripping stale leading \k tags if the user replaced the spoken dialogue text.
-    std::string leadingBlock;
+    // Preserve leading non-karaoke override tags AND any mid-line inline override blocks
+    // (never silently wipe mid-sentence {\i1}...{\i0} or color blocks in Clean Text mode!).
     const auto rt = current->richText();
-    if (!rt.segments().empty() && rt.segments().front().isOverrideBlock) {
-        leadingBlock = core::stripKaraokeTags(rt.segments().front().serialize());
+    bool hasMidlineOverrides = false;
+    for (size_t si = 1; si < rt.segments().size(); ++si) {
+        if (rt.segments()[si].isOverrideBlock) {
+            hasMidlineOverrides = true;
+            break;
+        }
+    }
+    std::string rebuilt;
+    if (!hasMidlineOverrides) {
+        std::string leadingBlock;
+        if (!rt.segments().empty() && rt.segments().front().isOverrideBlock) {
+            leadingBlock = core::stripKaraokeTags(rt.segments().front().serialize());
+        }
+        rebuilt = leadingBlock + clean.toStdString();
+    } else {
+        // Re-splice clean text across existing non-override text spans while keeping all {...} blocks intact
+        const std::string newPlain = clean.toStdString();
+        const std::string oldPlain = current->visibleText();
+        if (newPlain == oldPlain) {
+            return;
+        }
+        // Keep leading override block + append trailing/mid-line blocks preserved around edited text
+        // by preserving common prefix/suffix segments around inline override blocks.
+        size_t prefixLen = 0;
+        while (prefixLen < oldPlain.size() && prefixLen < newPlain.size() && oldPlain[prefixLen] == newPlain[prefixLen]) {
+            ++prefixLen;
+        }
+        size_t suffixLen = 0;
+        while (suffixLen < (oldPlain.size() - prefixLen) &&
+               suffixLen < (newPlain.size() - prefixLen) &&
+               oldPlain[oldPlain.size() - 1 - suffixLen] == newPlain[newPlain.size() - 1 - suffixLen]) {
+            ++suffixLen;
+        }
+        const size_t editOldStart = prefixLen;
+        const size_t editOldEnd = oldPlain.size() - suffixLen;
+        const std::string inserted = newPlain.substr(prefixLen, newPlain.size() - prefixLen - suffixLen);
+
+        size_t plainCursor = 0;
+        bool insertedEmitted = false;
+        for (const auto& seg : rt.segments()) {
+            if (seg.isOverrideBlock) {
+                rebuilt += seg.serialize();
+                continue;
+            }
+            const size_t segStart = plainCursor;
+            const size_t segEnd = plainCursor + seg.text.size();
+            plainCursor = segEnd;
+
+            if (segEnd <= editOldStart) {
+                rebuilt += seg.text;
+            } else if (segStart >= editOldEnd) {
+                if (!insertedEmitted) {
+                    rebuilt += inserted;
+                    insertedEmitted = true;
+                }
+                rebuilt += seg.text;
+            } else {
+                if (segStart < editOldStart) {
+                    rebuilt += seg.text.substr(0, editOldStart - segStart);
+                }
+                if (!insertedEmitted) {
+                    rebuilt += inserted;
+                    insertedEmitted = true;
+                }
+                if (segEnd > editOldEnd) {
+                    rebuilt += seg.text.substr(editOldEnd - segStart);
+                }
+            }
+        }
+        if (!insertedEmitted) {
+            rebuilt += inserted;
+        }
     }
 
     core::AssEvent updated = *current;
-    updated.text = leadingBlock + clean.toStdString();
+    updated.text = std::move(rebuilt);
     if (updated.text == current->text) {
         return;
     }
@@ -542,7 +636,7 @@ void RawAssEditorPanel::commitTextChange() {
         return;
     }
     const auto* current = m_model->eventAt(m_activeRow);
-    if (!current || core::eventHasKaraokeTags(current->text)) {
+    if (!current) {
         return;
     }
 
@@ -602,7 +696,7 @@ void RawAssEditorPanel::commitMetadataChange() {
         return;
     }
     const auto* current = m_model->eventAt(m_activeRow);
-    if (!current || core::eventHasKaraokeTags(current->text)) {
+    if (!current) {
         return;
     }
 

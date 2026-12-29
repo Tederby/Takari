@@ -1,5 +1,6 @@
 #include "ui/app/KeymapRegistry.hpp"
 
+#include <QGuiApplication>
 #include <QSettings>
 
 namespace aegicut::ui {
@@ -23,7 +24,11 @@ QString KeymapRegistry::profileDisplayName() const {
 }
 
 void KeymapRegistry::loadFromSettings() {
-    QSettings settings;
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        rebuildBindings();
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
     const QString saved = settings.value(QStringLiteral("keymap/profile"), QStringLiteral("premiere")).toString();
     m_profile = (saved == QLatin1String("aegisub"))
                     ? KeymapProfile::AegisubClassic
@@ -32,7 +37,10 @@ void KeymapRegistry::loadFromSettings() {
 }
 
 void KeymapRegistry::saveToSettings() const {
-    QSettings settings;
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
     settings.setValue(
         QStringLiteral("keymap/profile"),
         m_profile == KeymapProfile::AegisubClassic ? QStringLiteral("aegisub") : QStringLiteral("premiere")
@@ -141,7 +149,11 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
         return std::nullopt;
     }
 
-    if (hasCtrl) {
+    // Support Windows AltGr (Ctrl+Alt) keys like [, ], \, ` on non-US keyboards
+    const bool isAltGr = hasCtrl && hasAlt &&
+                         (key == Qt::Key_BracketLeft || key == Qt::Key_BracketRight ||
+                          key == Qt::Key_Backslash || key == Qt::Key_QuoteLeft || key == Qt::Key_AsciiTilde);
+    if (hasCtrl && !isAltGr) {
         return std::nullopt;
     }
 

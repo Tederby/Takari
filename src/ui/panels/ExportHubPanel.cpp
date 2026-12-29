@@ -4,6 +4,7 @@
 
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QStyle>
 #include <QVBoxLayout>
 
 namespace aegicut::ui {
@@ -119,6 +120,12 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::documentReset, this, &ExportHubPanel::refreshSummary);
+        connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() {
+            if (isVisible()) refreshSummary();
+        });
+        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
+            if (isVisible()) refreshSummary();
+        });
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
             if (isVisible()) refreshSummary();
         });
@@ -135,12 +142,23 @@ void ExportHubPanel::refreshSummary() {
     const QString rx = QString::fromStdString(doc.scriptInfo("PlayResX").value_or("1920"));
     const QString ry = QString::fromStdString(doc.scriptInfo("PlayResY").value_or("1080"));
 
+    QString nextBadge = QStringLiteral("ok");
     if (report.errorCount > 0) {
         m_readinessLabel->setText(QStringLiteral("%1 Error(s) — Fix Before Export").arg(report.errorCount));
+        nextBadge = QStringLiteral("error");
     } else if (report.warningCount > 0) {
         m_readinessLabel->setText(QStringLiteral("Passable (%1 Warning(s))").arg(report.warningCount));
+        nextBadge = QStringLiteral("warn");
     } else {
         m_readinessLabel->setText(QStringLiteral("QC Clean — Ready to Deliver"));
+        nextBadge = QStringLiteral("ok");
+    }
+    if (m_readinessLabel->property("badge").toString() != nextBadge) {
+        m_readinessLabel->setProperty("badge", nextBadge);
+        if (m_readinessLabel->style()) {
+            m_readinessLabel->style()->unpolish(m_readinessLabel);
+            m_readinessLabel->style()->polish(m_readinessLabel);
+        }
     }
 
     m_statsLabel->setText(

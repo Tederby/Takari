@@ -30,6 +30,9 @@ private:
     core::AssDocument m_doc;
     int m_videoW{1920};
     int m_videoH{1080};
+    int m_origW{1920};
+    int m_origH{1080};
+    bool m_hadExplicitPlayRes{false};
     bool m_changed{false};
 
     QLineEdit* m_titleEdit{nullptr};

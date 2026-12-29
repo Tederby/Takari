@@ -66,12 +66,16 @@ QMenuBar::item:selected {
 QMenu {
     background-color: #1c1e24;
     border: 1px solid #303440;
-    padding: 3px 0px;
+    padding: 4px 0px;
 }
 
 QMenu::item {
-    padding: 4px 22px 4px 12px;
+    padding: 5px 26px 5px 30px;
     color: #e4e6ec;
+}
+
+QMenu::icon {
+    padding-left: 10px;
 }
 
 QMenu::item:selected {
@@ -498,6 +502,12 @@ QPushButton:disabled {
 QPushButton[compact="true"] {
     padding: 2px 7px;
     font-size: 11px;
+}
+
+QPushButton[mixed="true"] {
+    background-color: #2e2618;
+    border-color: #b58732;
+    color: #ffd37a;
 }
 
 QPushButton[toolPalette="true"] {

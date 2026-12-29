@@ -1,4 +1,5 @@
 #include "ui/panels/SubtitleGridPanel.hpp"
+#include "ui/widgets/NleWidgets.hpp"
 
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -133,29 +134,35 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     m_searchEdit->setPlaceholderText(QStringLiteral("Filter dialogue, actor, style... (Ctrl+F)"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setFixedHeight(22);
+    m_searchEdit->setMinimumWidth(84);
 
     m_styleFilter = new QComboBox(filterBar);
     m_styleFilter->setFixedHeight(22);
-    m_styleFilter->setMinimumWidth(96);
-    m_styleFilter->setMaximumWidth(150);
+    m_styleFilter->setMinimumWidth(82);
+    m_styleFilter->setMaximumWidth(140);
     m_styleFilter->setToolTip(QStringLiteral("Filter rows by ASS Style"));
+    installWheelScrollGuard(m_styleFilter);
 
     m_kindFilter = new QComboBox(filterBar);
     m_kindFilter->setFixedHeight(22);
-    m_kindFilter->setFixedWidth(112);
+    m_kindFilter->setMinimumWidth(96);
+    m_kindFilter->setMaximumWidth(124);
     m_kindFilter->addItem(QStringLiteral("All Lines"), static_cast<int>(GridFilterKind::All));
     m_kindFilter->addItem(QStringLiteral("Dialogue"), static_cast<int>(GridFilterKind::DialogueOnly));
     m_kindFilter->addItem(QStringLiteral("Comments"), static_cast<int>(GridFilterKind::CommentsOnly));
     m_kindFilter->addItem(QStringLiteral("High CPS (>18)"), static_cast<int>(GridFilterKind::HighCps));
     m_kindFilter->setToolTip(QStringLiteral("Filter rows by line type or reading speed"));
+    installWheelScrollGuard(m_kindFilter);
 
     auto* tagModeCombo = new QComboBox(filterBar);
     tagModeCombo->setFixedHeight(22);
-    tagModeCombo->setFixedWidth(92);
+    tagModeCombo->setMinimumWidth(106);
+    tagModeCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     tagModeCombo->addItem(QStringLiteral("Tags: Hide"), static_cast<int>(GridTagDisplayMode::Clean));
     tagModeCombo->addItem(QStringLiteral("Tags: ◆"), static_cast<int>(GridTagDisplayMode::Icon));
     tagModeCombo->addItem(QStringLiteral("Tags: Raw"), static_cast<int>(GridTagDisplayMode::Raw));
     tagModeCombo->setToolTip(QStringLiteral("Control how {\\override} and {\\k} tags display in the Grid Text column (editing always preserves raw tags)"));
+    installWheelScrollGuard(tagModeCombo);
     connect(tagModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, tagModeCombo](int idx) {
         if (m_model && idx >= 0) {
             m_model->setTagDisplayMode(static_cast<GridTagDisplayMode>(tagModeCombo->itemData(idx).toInt()));
@@ -164,7 +171,7 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
 
     m_countLabel = new QLabel(QStringLiteral("0 lines"), filterBar);
     m_countLabel->setObjectName(QStringLiteral("subtleLabel"));
-    m_countLabel->setFixedWidth(74);
+    m_countLabel->setMinimumWidth(52);
     m_countLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     barLayout->addWidget(m_searchEdit, 1);
