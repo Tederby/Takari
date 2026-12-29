@@ -45,14 +45,106 @@ std::string formatSrtTime(int64_t ms, char decimalSep) {
 std::optional<int64_t> parseSrtTimestamp(std::string_view sv) {
     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+    // Strip optional trailing VTT cue settings after whitespace
+    if (const size_t sp = sv.find_first_of(" \t"); sp != std::string_view::npos) {
+        sv = sv.substr(0, sp);
+    }
     int h = 0, m = 0, s = 0, ms = 0;
     std::string copy(sv);
     for (char& c : copy) {
         if (c == ',') c = '.';
     }
     if (std::sscanf(copy.c_str(), "%d:%d:%d.%d", &h, &m, &s, &ms) == 4) {
+        if (ms < 10) ms *= 100;
+        else if (ms < 100 && copy.size() - copy.rfind('.') == 3) ms *= 10;
         return static_cast<int64_t>(h) * 3600000 + static_cast<int64_t>(m) * 60000 +
                static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
+    }
+    if (std::sscanf(copy.c_str(), "%d:%d.%d", &m, &s, &ms) == 3) {
+        if (ms < 10) ms *= 100;
+        else if (ms < 100 && copy.size() - copy.rfind('.') == 3) ms *= 10;
+        return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
+    }
+    if (std::sscanf(copy.c_str(), "%d:%d:%d", &h, &m, &s) == 3) {
+        return static_cast<int64_t>(h) * 3600000 + static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000;
+    }
+    if (!copy.empty() && copy.back() == 's') {
+        double secs = 0.0;
+        if (std::sscanf(copy.c_str(), "%lf", &secs) == 1 && secs >= 0.0) {
+            return static_cast<int64_t>(std::llround(secs * 1000.0));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string stripBom(std::string_view content) {
+    if (content.size() >= 3 &&
+        static_cast<unsigned char>(content[0]) == 0xEF &&
+        static_cast<unsigned char>(content[1]) == 0xBB &&
+        static_cast<unsigned char>(content[2]) == 0xBF) {
+        content.remove_prefix(3);
+    }
+    return std::string(content);
+}
+
+std::vector<std::string> splitLinesCrLf(std::string_view content) {
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= content.size()) {
+        const size_t eol = content.find('\n', pos);
+        std::string_view ln = (eol == std::string_view::npos) ? content.substr(pos) : content.substr(pos, eol - pos);
+        if (!ln.empty() && ln.back() == '\r') ln.remove_suffix(1);
+        lines.emplace_back(ln);
+        if (eol == std::string_view::npos) break;
+        pos = eol + 1;
+    }
+    return lines;
+}
+
+std::string xmlUnescape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '&') {
+            if (s.substr(i, 5) == "&amp;") { out.push_back('&'); i += 4; continue; }
+            if (s.substr(i, 4) == "&lt;") { out.push_back('<'); i += 3; continue; }
+            if (s.substr(i, 4) == "&gt;") { out.push_back('>'); i += 3; continue; }
+            if (s.substr(i, 6) == "&quot;") { out.push_back('"'); i += 5; continue; }
+            if (s.substr(i, 6) == "&apos;") { out.push_back('\''); i += 5; continue; }
+        }
+        out.push_back(s[i]);
+    }
+    return out;
+}
+
+std::string formatLrcTime(int64_t ms) {
+    ms = std::max<int64_t>(0, ms);
+    const int64_t mins = ms / 60000;
+    const int64_t secs = (ms / 1000) % 60;
+    const int64_t cs = (ms % 1000) / 10;
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%02lld:%02lld.%02lld",
+                  static_cast<long long>(mins),
+                  static_cast<long long>(secs),
+                  static_cast<long long>(cs));
+    return std::string(buf);
+}
+
+std::optional<int64_t> parseLrcBracketTime(std::string_view token) {
+    int m = 0, s = 0, frac = 0;
+    if (std::sscanf(std::string(token).c_str(), "%d:%d.%d", &m, &s, &frac) == 3) {
+        const size_t dot = token.find('.');
+        const size_t digits = (dot != std::string_view::npos) ? (token.size() - dot - 1) : 2;
+        int ms = frac;
+        if (digits == 1) ms = frac * 100;
+        else if (digits == 2) ms = frac * 10;
+        else if (digits > 3) {
+            while (ms >= 1000) ms /= 10;
+        }
+        return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
+    }
+    if (std::sscanf(std::string(token).c_str(), "%d:%d", &m, &s) == 2) {
+        return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000;
     }
     return std::nullopt;
 }
@@ -412,6 +504,455 @@ std::string exportToPlainText(const AssDocument& doc, bool includeTimestamps) {
         oss << visible << "\n";
     }
     return oss.str();
+}
+
+AssDocument importFromVtt(std::string_view vttContent) {
+    AssDocument doc = AssDocument::createDefault();
+    while (doc.eventCount() > 0) doc.removeEvent(0);
+
+    const std::string clean = stripBom(vttContent);
+    const auto lines = splitLinesCrLf(clean);
+    size_t idx = 0;
+    while (idx < lines.size()) {
+        const std::string& ln = lines[idx];
+        if (ln.rfind("NOTE", 0) == 0 || ln.rfind("STYLE", 0) == 0 || ln.rfind("REGION", 0) == 0) {
+            ++idx;
+            while (idx < lines.size() && !lines[idx].empty()) ++idx;
+            continue;
+        }
+        const size_t arrow = ln.find("-->");
+        if (arrow == std::string::npos) {
+            ++idx;
+            continue;
+        }
+        const auto startOpt = parseSrtTimestamp(std::string_view(ln).substr(0, arrow));
+        const auto endOpt = parseSrtTimestamp(std::string_view(ln).substr(arrow + 3));
+        ++idx;
+        if (!startOpt || !endOpt) {
+            continue;
+        }
+        std::string text;
+        while (idx < lines.size() && !lines[idx].empty()) {
+            if (!text.empty()) text += "\\N";
+            text += stripHtmlTagsForSrtImport(lines[idx]);
+            ++idx;
+        }
+        AssEvent ev;
+        ev.type = AssEventType::Dialogue;
+        ev.start = AssTime(*startOpt);
+        ev.end = AssTime(std::max(*startOpt, *endOpt));
+        ev.style = "Default";
+        ev.text = std::move(text);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    if (doc.eventCount() == 0) {
+        doc.insertEvent(0, AssEvent{});
+    }
+    return doc;
+}
+
+AssDocument importFromSbv(std::string_view sbvContent) {
+    AssDocument doc = AssDocument::createDefault();
+    while (doc.eventCount() > 0) doc.removeEvent(0);
+
+    const std::string clean = stripBom(sbvContent);
+    const auto lines = splitLinesCrLf(clean);
+    size_t idx = 0;
+    while (idx < lines.size()) {
+        const size_t comma = lines[idx].find(',');
+        if (comma == std::string::npos) {
+            ++idx;
+            continue;
+        }
+        const auto startOpt = parseSrtTimestamp(std::string_view(lines[idx]).substr(0, comma));
+        const auto endOpt = parseSrtTimestamp(std::string_view(lines[idx]).substr(comma + 1));
+        if (!startOpt || !endOpt) {
+            ++idx;
+            continue;
+        }
+        ++idx;
+        std::string text;
+        while (idx < lines.size() && !lines[idx].empty()) {
+            if (!text.empty()) text += "\\N";
+            text += stripHtmlTagsForSrtImport(lines[idx]);
+            ++idx;
+        }
+        AssEvent ev;
+        ev.type = AssEventType::Dialogue;
+        ev.start = AssTime(*startOpt);
+        ev.end = AssTime(std::max(*startOpt, *endOpt));
+        ev.style = "Default";
+        ev.text = std::move(text);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    if (doc.eventCount() == 0) {
+        doc.insertEvent(0, AssEvent{});
+    }
+    return doc;
+}
+
+std::string exportToSbv(const AssDocument& doc) {
+    std::ostringstream oss;
+    for (const auto& ev : doc.events()) {
+        if (ev.type != AssEventType::Dialogue) continue;
+        const std::string visible = replaceAssLineBreaks(ev.visibleText());
+        if (visible.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+        oss << formatSrtTime(ev.start.milliseconds(), '.') << ","
+            << formatSrtTime(ev.end.milliseconds(), '.') << "\n"
+            << visible << "\n\n";
+    }
+    return oss.str();
+}
+
+AssDocument importFromMicroDvdSub(std::string_view subContent, double defaultFps) {
+    AssDocument doc = AssDocument::createDefault();
+    while (doc.eventCount() > 0) doc.removeEvent(0);
+
+    double fps = (defaultFps > 1.0) ? defaultFps : 23.976;
+    const std::string clean = stripBom(subContent);
+    const auto lines = splitLinesCrLf(clean);
+    for (const auto& ln : lines) {
+        if (ln.empty() || ln[0] != '{') continue;
+        const size_t c1 = ln.find('}', 1);
+        if (c1 == std::string::npos || c1 + 1 >= ln.size() || ln[c1 + 1] != '{') continue;
+        const size_t c2 = ln.find('}', c1 + 2);
+        if (c2 == std::string::npos) continue;
+
+        long long startFrame = 0;
+        long long endFrame = 0;
+        if (std::sscanf(ln.substr(1, c1 - 1).c_str(), "%lld", &startFrame) != 1 ||
+            std::sscanf(ln.substr(c1 + 2, c2 - c1 - 2).c_str(), "%lld", &endFrame) != 1) {
+            continue;
+        }
+        std::string body = ln.substr(c2 + 1);
+        // Optional MicroDVD FPS declaration line: {1}{1}25.000
+        if (startFrame == 1 && endFrame == 1) {
+            double parsedFps = 0.0;
+            if (std::sscanf(body.c_str(), "%lf", &parsedFps) == 1 && parsedFps > 5.0 && parsedFps < 240.0) {
+                fps = parsedFps;
+                continue;
+            }
+        }
+        std::string assText;
+        assText.reserve(body.size() + 8);
+        for (const char ch : body) {
+            if (ch == '|') assText += "\\N";
+            else assText.push_back(ch);
+        }
+        const int64_t sMs = std::max<int64_t>(0, static_cast<int64_t>(std::llround(static_cast<double>(startFrame) * 1000.0 / fps)));
+        const int64_t eMs = std::max<int64_t>(sMs + 10, static_cast<int64_t>(std::llround(static_cast<double>(endFrame) * 1000.0 / fps)));
+        AssEvent ev;
+        ev.type = AssEventType::Dialogue;
+        ev.start = AssTime(sMs);
+        ev.end = AssTime(eMs);
+        ev.style = "Default";
+        ev.text = std::move(assText);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    if (doc.eventCount() == 0) {
+        doc.insertEvent(0, AssEvent{});
+    }
+    return doc;
+}
+
+AssDocument importFromLrc(std::string_view lrcContent) {
+    AssDocument doc = AssDocument::createDefault();
+    while (doc.eventCount() > 0) doc.removeEvent(0);
+
+    struct LrcEntry {
+        int64_t startMs{0};
+        std::string rawText;
+    };
+    std::vector<LrcEntry> entries;
+
+    const std::string clean = stripBom(lrcContent);
+    const auto lines = splitLinesCrLf(clean);
+    for (const auto& ln : lines) {
+        size_t pos = 0;
+        std::vector<int64_t> lineTimestamps;
+        while (pos < ln.size() && ln[pos] == '[') {
+            const size_t close = ln.find(']', pos + 1);
+            if (close == std::string::npos) break;
+            const auto ts = parseLrcBracketTime(std::string_view(ln).substr(pos + 1, close - pos - 1));
+            if (!ts) {
+                // Metadata tag like [ti:...], [ar:...], skip line if no timestamps yet
+                break;
+            }
+            lineTimestamps.push_back(*ts);
+            pos = close + 1;
+        }
+        if (lineTimestamps.empty()) continue;
+        std::string text = ln.substr(pos);
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.erase(text.begin());
+        if (text.empty()) continue;
+        for (const int64_t t : lineTimestamps) {
+            entries.push_back(LrcEntry{t, text});
+        }
+    }
+
+    std::stable_sort(entries.begin(), entries.end(), [](const LrcEntry& a, const LrcEntry& b) {
+        return a.startMs < b.startMs;
+    });
+
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const int64_t sMs = entries[i].startMs;
+        int64_t eMs = (i + 1 < entries.size() && entries[i + 1].startMs > sMs)
+                          ? entries[i + 1].startMs
+                          : (sMs + 4000);
+        if (eMs - sMs > 12000) {
+            eMs = sMs + 6000;
+        }
+
+        // Convert Enhanced LRC inline <mm:ss.xx> tags to ASS {\kf...} karaoke tags when present
+        std::string assText;
+        const std::string& raw = entries[i].rawText;
+        if (raw.find('<') != std::string::npos && raw.find('>') != std::string::npos) {
+            struct WordSpan {
+                int64_t tMs{0};
+                std::string text;
+            };
+            std::vector<WordSpan> spans;
+            size_t p = 0;
+            int64_t curT = sMs;
+            while (p < raw.size()) {
+                const size_t lt = raw.find('<', p);
+                if (lt == std::string::npos) {
+                    if (p < raw.size()) spans.push_back(WordSpan{curT, raw.substr(p)});
+                    break;
+                }
+                if (lt > p) {
+                    spans.push_back(WordSpan{curT, raw.substr(p, lt - p)});
+                }
+                const size_t gt = raw.find('>', lt + 1);
+                if (gt == std::string::npos) {
+                    spans.push_back(WordSpan{curT, raw.substr(lt)});
+                    break;
+                }
+                if (const auto wt = parseLrcBracketTime(std::string_view(raw).substr(lt + 1, gt - lt - 1))) {
+                    curT = *wt;
+                }
+                p = gt + 1;
+            }
+            if (!spans.empty()) {
+                for (size_t k = 0; k < spans.size(); ++k) {
+                    const int64_t nextT = (k + 1 < spans.size()) ? spans[k + 1].tMs : std::max(eMs, spans[k].tMs + 200);
+                    const int durCs = static_cast<int>(std::max<int64_t>(1, (nextT - spans[k].tMs + 5) / 10));
+                    assText += "{\\kf" + std::to_string(durCs) + "}" + spans[k].text;
+                    if (k + 1 == spans.size() && nextT > eMs) {
+                        eMs = nextT;
+                    }
+                }
+            }
+        }
+        if (assText.empty()) {
+            assText = raw;
+        }
+
+        AssEvent ev;
+        ev.type = AssEventType::Dialogue;
+        ev.start = AssTime(sMs);
+        ev.end = AssTime(std::max(sMs + 10, eMs));
+        ev.style = "Default";
+        ev.text = std::move(assText);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    if (doc.eventCount() == 0) {
+        doc.insertEvent(0, AssEvent{});
+    }
+    return doc;
+}
+
+std::string exportToLrc(const AssDocument& doc, bool enhancedKaraoke) {
+    std::ostringstream oss;
+    for (const auto& ev : doc.events()) {
+        if (ev.type != AssEventType::Dialogue) continue;
+        const std::string visible = replaceAssLineBreaks(ev.visibleText());
+        if (visible.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+
+        oss << "[" << formatLrcTime(ev.start.milliseconds()) << "]";
+        const auto syls = enhancedKaraoke ? parseKaraokeSyllables(ev.text) : std::vector<KaraokeSyllable>{};
+        if (enhancedKaraoke && !syls.empty()) {
+            int64_t cursorMs = ev.start.milliseconds();
+            for (const auto& s : syls) {
+                oss << "<" << formatLrcTime(cursorMs) << ">" << s.text;
+                cursorMs += static_cast<int64_t>(std::max(1, s.durationCs)) * 10;
+            }
+            oss << "\n";
+        } else {
+            std::string singleLine = visible;
+            std::replace(singleLine.begin(), singleLine.end(), '\n', ' ');
+            oss << singleLine << "\n";
+        }
+    }
+    return oss.str();
+}
+
+AssDocument importFromTtml(std::string_view ttmlContent) {
+    AssDocument doc = AssDocument::createDefault();
+    while (doc.eventCount() > 0) doc.removeEvent(0);
+
+    const std::string clean = stripBom(ttmlContent);
+    auto extractAttr = [](std::string_view attrs, std::string_view name) -> std::optional<std::string> {
+        const std::string needle = std::string(name) + "=";
+        size_t p = attrs.find(needle);
+        while (p != std::string_view::npos) {
+            if (p == 0 || std::isspace(static_cast<unsigned char>(attrs[p - 1]))) {
+                size_t vStart = p + needle.size();
+                if (vStart < attrs.size() && (attrs[vStart] == '"' || attrs[vStart] == '\'')) {
+                    const char q = attrs[vStart++];
+                    const size_t vEnd = attrs.find(q, vStart);
+                    if (vEnd != std::string_view::npos) {
+                        return std::string(attrs.substr(vStart, vEnd - vStart));
+                    }
+                }
+            }
+            p = attrs.find(needle, p + 1);
+        }
+        return std::nullopt;
+    };
+
+    size_t pos = 0;
+    while (pos < clean.size()) {
+        const size_t open = clean.find("<p", pos);
+        if (open == std::string::npos) break;
+        if (open + 2 >= clean.size() || !(std::isspace(static_cast<unsigned char>(clean[open + 2])) || clean[open + 2] == '>')) {
+            pos = open + 2;
+            continue;
+        }
+        const size_t tagEnd = clean.find('>', open + 2);
+        if (tagEnd == std::string::npos) break;
+        const size_t close = clean.find("</p>", tagEnd + 1);
+        if (close == std::string::npos) break;
+
+        const std::string_view attrs(clean.data() + open + 2, tagEnd - (open + 2));
+        const auto beginStr = extractAttr(attrs, "begin");
+        const auto endStr = extractAttr(attrs, "end");
+        const auto durStr = extractAttr(attrs, "dur");
+        pos = close + 4;
+
+        if (!beginStr) continue;
+        const auto startOpt = parseSrtTimestamp(*beginStr);
+        if (!startOpt) continue;
+        int64_t endMs = *startOpt + 3000;
+        if (endStr) {
+            if (const auto e = parseSrtTimestamp(*endStr)) endMs = std::max(*startOpt + 10, *e);
+        } else if (durStr) {
+            if (const auto d = parseSrtTimestamp(*durStr)) endMs = *startOpt + std::max<int64_t>(10, *d);
+        }
+
+        // Strip inner XML tags while turning <br/> into \N
+        const std::string_view body(clean.data() + tagEnd + 1, close - (tagEnd + 1));
+        std::string text;
+        text.reserve(body.size());
+        for (size_t i = 0; i < body.size(); ++i) {
+            if (body[i] == '<') {
+                const size_t gt = body.find('>', i + 1);
+                if (gt != std::string_view::npos) {
+                    std::string tag(body.substr(i + 1, gt - i - 1));
+                    std::transform(tag.begin(), tag.end(), tag.begin(), [](unsigned char c) {
+                        return static_cast<char>(std::tolower(c));
+                    });
+                    if (tag.rfind("br", 0) == 0) text += "\\N";
+                    i = gt;
+                    continue;
+                }
+            }
+            if (body[i] == '\r' || body[i] == '\n') {
+                if (!text.empty() && text.back() != ' ') text.push_back(' ');
+            } else {
+                text.push_back(body[i]);
+            }
+        }
+        text = xmlUnescape(text);
+        while (!text.empty() && text.front() == ' ') text.erase(text.begin());
+        while (!text.empty() && text.back() == ' ') text.pop_back();
+
+        AssEvent ev;
+        ev.type = AssEventType::Dialogue;
+        ev.start = AssTime(*startOpt);
+        ev.end = AssTime(endMs);
+        ev.style = "Default";
+        ev.text = std::move(text);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    if (doc.eventCount() == 0) {
+        doc.insertEvent(0, AssEvent{});
+    }
+    return doc;
+}
+
+std::string exportToTtml(const AssDocument& doc) {
+    std::ostringstream oss;
+    oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        << "<tt xml:lang=\"en\" xmlns=\"http://www.w3.org/ns/ttml\">\n"
+        << "  <body>\n"
+        << "    <div>\n";
+    for (const auto& ev : doc.events()) {
+        if (ev.type != AssEventType::Dialogue) continue;
+        const std::string visible = replaceAssLineBreaks(ev.visibleText());
+        if (visible.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+        std::string escaped = xmlEscape(visible);
+        std::string withBr;
+        withBr.reserve(escaped.size() + 16);
+        for (const char c : escaped) {
+            if (c == '\n') withBr += "<br/>";
+            else withBr.push_back(c);
+        }
+        oss << "      <p begin=\"" << formatSrtTime(ev.start.milliseconds(), '.')
+            << "\" end=\"" << formatSrtTime(ev.end.milliseconds(), '.') << "\">"
+            << withBr << "</p>\n";
+    }
+    oss << "    </div>\n"
+        << "  </body>\n"
+        << "</tt>\n";
+    return oss.str();
+}
+
+AssDocument importSubtitleByExtension(
+    std::string_view content,
+    std::string_view extensionLower,
+    double defaultFps
+) {
+    if (extensionLower == "ass" || extensionLower == "ssa") {
+        return AssDocument::parse(content);
+    }
+    if (extensionLower == "vtt") {
+        return importFromVtt(content);
+    }
+    if (extensionLower == "sbv") {
+        return importFromSbv(content);
+    }
+    if (extensionLower == "sub") {
+        return importFromMicroDvdSub(content, defaultFps);
+    }
+    if (extensionLower == "lrc") {
+        return importFromLrc(content);
+    }
+    if (extensionLower == "ttml" || extensionLower == "dfxp" || extensionLower == "xml") {
+        return importFromTtml(content);
+    }
+    if (extensionLower == "txt") {
+        return importFromPlainText(content);
+    }
+    if (extensionLower == "srt") {
+        return importFromSrt(content);
+    }
+    // Auto-detect fallback
+    if (content.find("[Script Info]") != std::string_view::npos || content.find("[Events]") != std::string_view::npos) {
+        return AssDocument::parse(content);
+    }
+    if (content.find("WEBVTT") != std::string_view::npos) {
+        return importFromVtt(content);
+    }
+    if (content.find("<tt") != std::string_view::npos && content.find("<p") != std::string_view::npos) {
+        return importFromTtml(content);
+    }
+    return importFromSrt(content);
 }
 
 bool writeUtf8TextFile(const std::string& path, std::string_view content, std::string* errorOut) {

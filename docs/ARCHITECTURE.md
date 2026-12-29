@@ -39,7 +39,7 @@ Takari (src/main.cpp)
 - `TimingProcessor.{hpp,cpp}` — Shift Times (ms/frames) and 3-stage Timing Post-Processor (lead-in/out, close short gaps, keyframe snapping).
 - `ResampleEngine.{hpp,cpp}` — Resolution resampling for PlayResX/PlayResY changes.
 - `QcAnalyzer.{hpp,cpp}` — Automated script QC auditor (CPS, overlaps, invalid durations, missing styles, whitespace) and safe auto-cleanups.
-- `SubtitleFormats.{hpp,cpp}` — Import/export converters for `.srt`, `.vtt`, YouTube `.ytt`/`.srv3`, and plain `.txt`.
+- `SubtitleFormats.{hpp,cpp}` — Import/export converters for `.srt`, `.vtt`, `.sbv`, `.sub` (MicroDVD), `.lrc` (standard & enhanced karaoke), `.ttml`/`.dfxp`, YouTube `.ytt`/`.srv3`, and plain `.txt`, plus unified extension dispatcher.
 - `FrameTimeIndex.{hpp,cpp}` — CFR/VFR frame index and keyframe time lookup.
 
 ### `src/automation/` (LuaJIT Scripting Engine)
@@ -47,8 +47,9 @@ Takari (src/main.cpp)
 - `AutomationPlaceholder.cpp` — `luajitVersion()` version helper.
 
 ### `src/media/` (Playback & Extraction)
-- `MpvVideoWidget.{hpp,cpp}` — `QOpenGLWidget` hosting `libmpv` render API (`mpv_render_context`), live memory-loaded ASS subtitle reloading, hardware decode mode switching (`AutoCopy`, `AutoSafe`, `Software`), audio track enumeration, and burst-audio scrubbing (`previewAudioScrubMs`).
-- `AudioWaveformExtractor.{hpp,cpp}` — Threaded FFmpeg decoder producing PCM peaks, 64-bin FFT spectrogram data, audio stream metadata, and video keyframe timestamps.
+- `MpvVideoWidget.{hpp,cpp}` — `QOpenGLWidget` hosting `libmpv` render API (`mpv_render_context`), live memory-loaded ASS subtitle reloading, hardware decode mode switching (`AutoCopy`, `AutoSafe`, `Software`), deterministic CFR/VFR frame stepping, audio track enumeration, and non-Windows fallback audio scrub.
+- `AudioScrubEngine.{hpp,cpp}` — Low-latency PCM grain audio scrubber (zero Qt dependency; native Win32 `waveOut`/`winmm` ring buffer on Windows) playing Hann-windowed mono PCM grains without conflicting with `libmpv` seeks.
+- `AudioWaveformExtractor.{hpp,cpp}` — Threaded FFmpeg decoder producing clamped PCM peaks, compact 16kHz mono `int16_t` scrub PCM buffer, 64-bin FFT spectrogram data, audio stream metadata, and video keyframe timestamps.
 - `MkvSubtitleExtractor.{hpp,cpp}` — FFmpeg stream prober and extractor converting embedded MKV/MP4 ASS/SSA/SRT/WebVTT subtitle tracks directly into `core::AssDocument`.
 
 ### `src/ui/` (Scoped Qt 6 NLE Shell)
@@ -75,7 +76,7 @@ Takari (src/main.cpp)
   - `ProgramMonitorPanel.{hpp,cpp}` — Central video viewport (`QStackedWidget` + `MpvVideoWidget` + `VideoOverlayWidget`), independent `MonitorScrubBar`, transport controls, audio scrub forwarding, and visual typesetting toolbar.
   - `TimelineCanvas.{hpp,cpp}` — `TimelineZoomScrollBar` and `TimelineCanvasWidget` (ruler, overlap sub-lanes, clip boxes, integrated karaoke A1 syllable dividers, floating drag HUD, playhead, markers, PCM waveform / FFT spectrogram rendering).
   - `TimelineInteraction.cpp` — 2D `HoverZone` wheel/mouse routing, magnetic snapping, drag/multi-trim/ripple-edit/rolling-edit/slide/razor/zoom-marquee/pan, clip/empty-lane/A1 context menus, and `cancelActiveDrag()`.
-  - `TimelinePanel.{hpp,cpp}` — Timeline header controls (Snap, Follow, Cut, Marker, Spectrum, Audio Scrub, Karaoke, Zoom), vertical 9-tool Premiere palette (`V/A/Shift+A/B/N/C/U/H/Z`), zoom scrollbar sync, and Karaoke Workbench coordination.
+  - `TimelinePanel.{hpp,cpp}` — Timeline header controls (Snap, track-targeted Follow, Cut, Marker, Spectrum, Audio Scrub, Zoom), vertical 9-tool Premiere palette (`V/A/Shift+A/B/N/C/U/H/Z`), full-span dynamic zoom scrollbar sync, collision mode control, and Karaoke Workbench coordination.
   - `SubtitleGridPanel.{hpp,cpp}` — Filterable/sortable subtitle table panel with quick-filter bar and context actions.
   - `EffectControlsPanel.{hpp,cpp}` + `EffectControlsSections.cpp` — Collapsible multi-clip inspector (`Typography`, `Appearance`, `Transform & Anchor`, `Animation, Fade & 3D`, `Keyframes & Interpolation` with `KeyframeTrackStrip` & `KeyframeCurvePreview`) with full mixed-value handling and persistent multi-selection.
   - `KaraokeWorkbenchPanel.{hpp,cpp}` — Dockable Karaoke Studio (`Timing` tab with `KaraokeSyllableStripWidget`, `KaraokeZoomedAudioWidget`, and `Frame Lyric` timeline sync; `Fansub FX` tab with `Lua FX...` launcher).

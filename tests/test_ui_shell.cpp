@@ -1000,6 +1000,46 @@ private slots:
         QVERIFY(luaRes.changed);
         QVERIFY(luaDoc.findStyle("Dialogue_Anime") != nullptr);
         QCOMPARE(QString::fromStdString(luaDoc.eventAt(0).style), QStringLiteral("Dialogue_Anime"));
+
+        // 8. Issues Overhaul checks:
+        //    - Subtitling workspace tabifies Timeline & Subtitle Grid together
+        //    - Karaoke button removed from Timeline header
+        //    - Dynamic minPixelsPerSecond() scales below 8.0 for long sequences
+        //    - Track-targeted Follow & Premiere-style Ctrl+K track targeting
+        //    - Collision mode toggle & ProgramMonitor media filename badge
+        win.setWorkspacePreset(WorkspacePreset::Subtitling, false);
+        auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+        auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+        QVERIFY(gridDock != nullptr);
+        QVERIFY(timelineDock != nullptr);
+        QVERIFY(win.tabifiedDockWidgets(timelineDock).contains(gridDock));
+        QVERIFY(win.timeline()->findChild<QPushButton*>(QStringLiteral("karaokeToggleBtn")) == nullptr);
+
+        // Long sequence -> zoomToFit can scale below 8.0 px/s
+        win.selectRow(0);
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:10:00.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.timeline()->zoomToFit();
+        QVERIFY(win.timeline()->canvas()->minPixelsPerSecond() < 8.0);
+        QVERIFY(win.timeline()->canvas()->pixelsPerSecond() < 8.0);
+
+        // Track-targeted Follow pinning
+        win.timeline()->setFollowTargetLayer(1);
+        QCOMPARE(win.timeline()->followTargetLayer(), 1);
+        QCOMPARE(win.timeline()->followPlayheadButton()->text(), QStringLiteral("Follow L1"));
+        win.timeline()->setFollowTargetLayer(-1);
+        QCOMPARE(win.timeline()->followTargetLayer(), -1);
+        QCOMPARE(win.timeline()->followPlayheadButton()->text(), QStringLiteral("Follow"));
+
+        // Collision mode toggle syncs to TimelineCanvasWidget
+        win.setClipCollisionMode(ClipCollisionMode::OverwriteTrim);
+        QCOMPARE(win.clipCollisionMode(), ClipCollisionMode::OverwriteTrim);
+        QCOMPARE(win.timeline()->clipCollisionMode(), ClipCollisionMode::OverwriteTrim);
+        win.setClipCollisionMode(ClipCollisionMode::MoveToOtherTrack);
+        QCOMPARE(win.timeline()->clipCollisionMode(), ClipCollisionMode::MoveToOtherTrack);
+
+        // ProgramMonitor media filename badge exists
+        QVERIFY(win.programMonitor()->mediaNameBadge() != nullptr);
     }
 };
 

@@ -7,16 +7,16 @@ Takari is a native subtitle and karaoke editor that combines full Aegisub `.ass`
 ## 1. Quick Start & Workspaces
 
 ### Opening Files
-- **Drag & Drop** any `.ass`/`.ssa` script or video/audio file (`.mkv`, `.mp4`, `.webm`, `.mov`, `.avi`, `.ts`, `.m2ts`, `.flv`, `.wmv`, `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.ac3`) directly onto the main window.
-- Or use **File → Open .ass/.ssa...** (`Ctrl+O`) and **File → Open Video / Audio...** (`Ctrl+Shift+O`).
+- **Drag & Drop** any supported subtitle file (`.ass`, `.ssa`, `.srt`, `.vtt`, `.sbv`, `.sub`, `.lrc`, `.ttml`, `.dfxp`) or video/audio file (`.mkv`, `.mp4`, `.webm`, `.mov`, `.avi`, `.ts`, `.m2ts`, `.flv`, `.wmv`, `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.ac3`) directly onto the main window.
+- Or use **File → Open Subtitle...** (`Ctrl+O`) and **File → Open Video / Audio...** (`Ctrl+Shift+O`). The loaded video filename appears in both the Program Monitor header and window title.
 - Unsaved edits are automatically backed up for crash recovery and offered for restore on next launch.
 
 ### Workspace Presets
 Switch workspaces from the centered **Workspace Switcher** bar in the top toolbar or via **Window → Workspaces**:
-1. **Subtitling** *(Default)* — Balanced layout for film, anime, and YouTube dialogue timing: Program Monitor, Effect Controls, Subtitle Editor (Clean Text + Raw ASS), Subtitle Grid, and Timeline.
-2. **Typesetting** — Enlarged Program Monitor with the **Visual Typesetting** toolbar automatically shown, paired with Effect Controls and Raw ASS Editor for styling and sign positioning.
-3. **Karaoke** — Activates the dockable **Karaoke Workbench** (Timing + Fansub FX tabs) alongside a tall Timeline audio lane for syllable tapping and OP/ED FX.
-4. **Review** *(Review & Export)* — Dedicated finishing workspace combining the **QC Auditor** dock (left), **Export Hub** dock (right), and full-width Subtitle Grid.
+1. **Subtitling** *(Default)* — Balanced layout for film, anime, and YouTube dialogue timing: Properties (left), Program Monitor (center), Subtitle Editor (right), and full-height tabbed **Timeline / Subtitle Grid** across the bottom.
+2. **Typesetting** — Enlarged Program Monitor with the **Visual Typesetting** toolbar automatically shown, paired with Properties + Subtitle Editor on the right and tabbed **Timeline / Subtitle Grid** below.
+3. **Karaoke** — Activates the dockable **Karaoke Studio** (Timing + Fansub FX tabs) alongside tabbed **Timeline / Subtitle Grid** below.
+4. **Review** *(Review & Export)* — Dedicated finishing workspace combining the **QC Auditor** dock (left), **Export Hub** dock (right), and tabbed **Subtitle Grid / Timeline** below.
 
 Each workspace remembers its custom dock sizes and visibility across sessions. Use **Window → Reset Current Workspace Layout** to restore defaults, or press **`` ` `` / `~`** to maximize/restore the panel currently under your mouse cursor.
 
@@ -145,9 +145,9 @@ All visual gizmo drags preview live in `libmpv`/`libass`, support **persistent m
 
 ---
 
-## 5. Integrated Sequence Timeline Karaoke & LuaJIT FX
+## 5. Karaoke Studio & LuaJIT Style/FX Scripts
 
-Click **Karaoke** directly in the Timeline header (or switch to the **Karaoke** workspace) to time syllables right on your active Sequence Timeline:
+Switch to the **Karaoke** workspace (or open **Window → Karaoke Studio**) to access syllable timing tools and non-destructive Karaoke FX without cluttering the main Timeline header:
 
 ### Tab 1: Timing (Integrated Sequence Timeline + Studio)
 1. Select a lyric line and click **Auto** (or edit custom `|` delimiters in the split box and press `Enter`). Click **Frame Lyric** to zoom the main Sequence Timeline cleanly around the active lyric line.
@@ -166,10 +166,16 @@ Generate multi-layer anime OP/ED effects from timed karaoke lines without losing
 
 ## 6. Importing, QC, Tools & Exporting
 
-### Importing
-- **Native ASS/SSA**: Lossless open/save preserving `[Script Info]`, `[V4+ Styles]`, `[Aegisub Project Garbage]`, `[Fonts]`, `[Graphics]`, `[Aegisub Extradata]`, comments, and untouched tags.
+### Importing & Opening Subtitles
+- **Direct Open (`Ctrl+O`) & Drag-and-Drop**: Open `.ass`, `.ssa`, `.srt`, `.vtt` (WebVTT), `.sbv` (YouTube SubViewer), `.sub` (MicroDVD), `.lrc` (Standard & Enhanced Karaoke Lyrics), and `.ttml`/`.dfxp` directly. Native `.ass`/`.ssa` files preserve lossless round-trip serialization; non-ASS formats auto-import safely as unsaved ASS documents so the original source file is never overwritten.
 - **Extract from MKV / MP4**: **File → Import → Extract Subtitle from Video (.mkv / .mp4)...** (or via Export Hub) probes embedded ASS, SSA, SRT, and WebVTT tracks via FFmpeg and loads the chosen track directly into the editor.
-- **SRT & Plain Text**: Import `.srt` or line-by-line `.txt` lyrics/transcripts via **File → Import**.
+- **Plain Text**: Import line-by-line `.txt` lyrics/transcripts via **File → Import**.
+
+### Sequence Track Targeting, Collision Modes & Audio Scrubbing
+- **Track-Targeted Follow**: Click any subtitle track header label (`S1 L0`, `S2 L1`, …) to pin **Follow** exclusively to that track (`Follow L0`). Click the same track header again to return to consistent default Follow (lowest non-hidden active track).
+- **Premiere-Style `Ctrl+K` Track Targeting**: When **Follow** is off, `Ctrl+K` slices clips spanning the playhead across all Targeted (`[T]`) unlocked tracks.
+- **Clip Collision Behavior** (**Sequence → Clip Collision Behavior**): Choose between **Move Colliding Clip to Another Track (Non-Destructive)** or **Overwrite & Trim Colliding Subtitles (Premiere Style)** when dragging clips into other clips.
+- **Full-Duration Zoom & Smooth Audio Scrub (`Shift+S`)**: Zoom out (`Alt+Scroll`, `-`, `\`, or dragging the zoom scrollbar handles) smoothly all the way to 100% of total video/audio duration. Enable **Audio Scrub** for low-latency PCM grain playback while dragging the playhead or stepping frames (`Left`/`Right`).
 
 ### Script Maintenance & QC
 - **Style Manager** (**Subtitle → Style Manager...**): Create, duplicate, edit, and delete `[V4+ Styles]` definitions.
@@ -181,7 +187,7 @@ Generate multi-layer anime OP/ED effects from timed karaoke lines without losing
 Available from **File → Export** or the **Export Hub** panel in the **Review** workspace:
 - **Native `.ass`** (lossless)
 - **YouTube Stylish (`.ytt` / `.srv3`)** — TimedText v3 XML preserving style colors, outlines, alignment, and karaoke timing.
-- **SubRip (`.srt`)**, **WebVTT (`.vtt`)**, and **Plain Text (`.txt`)**.
+- **SubRip (`.srt`)**, **WebVTT (`.vtt`)**, **YouTube SubViewer (`.sbv`)**, **Synchronized/Enhanced Lyrics (`.lrc`)**, **TTML / DFXP (`.ttml`)**, and **Plain Text (`.txt`)**.
 - **Render Hardsub / Mux MKV Video (FFmpeg)**: Opens the built-in Video Export dialog supporting:
   - **Hardsub Burn-In**: Burns styled ASS/karaoke into MP4/MKV via FFmpeg `ass` filter with configurable video codec, CRF quality, encoder preset, and audio mode.
   - **Lossless Softsub MKV Mux**: Muxes your `.ass` script into a `.mkv` container without re-encoding video/audio, with track language, title, default flag, and option to preserve existing subtitle tracks.

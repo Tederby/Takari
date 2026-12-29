@@ -79,7 +79,7 @@ void MainWindow::setupMenusAndToolbar() {
             newDocument();
         }
     });
-    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, &MainWindow::openSubtitleFileDialog);
+    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open Subtitle..."), QKeySequence::Open, this, &MainWindow::openSubtitleFileDialog);
     auto* openMediaAct = fileMenu->addAction(
         QIcon(QStringLiteral(":/icons/open-media.svg")),
         QStringLiteral("Open &Video / Audio..."),
@@ -118,6 +118,7 @@ void MainWindow::setupMenusAndToolbar() {
     fileMenu->addSeparator();
     auto* importMenu = fileMenu->addMenu(QStringLiteral("&Import"));
     importMenu->addAction(QStringLiteral("Extract Subtitle from Video (.mkv / .mp4)..."), this, &MainWindow::extractSubtitleFromMediaDialog);
+    importMenu->addAction(QStringLiteral("Subtitle File (.srt, .vtt, .sbv, .sub, .lrc, .ttml)..."), this, &MainWindow::importAnySubtitleFileDialog);
     importMenu->addAction(QStringLiteral("SubRip Subtitle (.srt)..."), this, &MainWindow::importSrtFileDialog);
     importMenu->addAction(QStringLiteral("Plain Text Lyrics / Transcript (.txt)..."), this, &MainWindow::importPlainTextDialog);
 
@@ -127,6 +128,9 @@ void MainWindow::setupMenusAndToolbar() {
     exportMenu->addAction(QStringLiteral("YouTube Stylish (.ytt / .srv3)..."), this, &MainWindow::exportYttFileDialog);
     exportMenu->addAction(QStringLiteral("SubRip (.srt)..."), this, &MainWindow::exportSrtFileDialog);
     exportMenu->addAction(QStringLiteral("WebVTT (.vtt)..."), this, &MainWindow::exportVttFileDialog);
+    exportMenu->addAction(QStringLiteral("YouTube SubViewer (.sbv)..."), this, &MainWindow::exportSbvFileDialog);
+    exportMenu->addAction(QStringLiteral("Synchronized Lyrics (.lrc)..."), this, &MainWindow::exportLrcFileDialog);
+    exportMenu->addAction(QStringLiteral("TTML / DFXP TimedText (.ttml)..."), this, &MainWindow::exportTtmlFileDialog);
     exportMenu->addAction(QStringLiteral("Plain Text Transcript (.txt)..."), this, &MainWindow::exportTxtFileDialog);
 
     fileMenu->addAction(QStringLiteral("Script &Properties && Resample..."), this, &MainWindow::openScriptPropertiesDialog);

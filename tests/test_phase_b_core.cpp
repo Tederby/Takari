@@ -308,3 +308,56 @@ TEST(KeyframeEngineTest, EasingCompilationRoundTripAndRawTransformImport) {
     EXPECT_EQ(ev.text.find("\\t("), std::string::npos);
     EXPECT_EQ(ev.text.find("takari:kf:"), std::string::npos);
 }
+
+TEST(SubtitleFormatsTest, BroadFormatImportExportVttSbvSubLrcTtml) {
+    // 1. WebVTT import with short MM:SS.mmm & NOTE skip & cue settings
+    const std::string vtt =
+        "WEBVTT\n\n"
+        "NOTE comment block\n\n"
+        "00:01.250 --> 00:03.500 align:middle\n"
+        "<i>Hello</i> VTT\n\n";
+    const auto vttDoc = importFromVtt(vtt);
+    ASSERT_EQ(vttDoc.eventCount(), 1u);
+    EXPECT_EQ(vttDoc.eventAt(0).start.milliseconds(), 1250);
+    EXPECT_EQ(vttDoc.eventAt(0).end.milliseconds(), 3500);
+    EXPECT_EQ(vttDoc.eventAt(0).text, "{\\i1}Hello{\\i0} VTT");
+
+    // 2. YouTube SBV round-trip
+    const std::string sbvOut = exportToSbv(vttDoc);
+    EXPECT_NE(sbvOut.find("00:00:01.250,00:00:03.500"), std::string::npos);
+    const auto sbvDoc = importFromSbv(sbvOut);
+    ASSERT_EQ(sbvDoc.eventCount(), 1u);
+    EXPECT_EQ(sbvDoc.eventAt(0).start.milliseconds(), 1250);
+
+    // 3. MicroDVD .sub import with embedded FPS header
+    const std::string microSub = "{1}{1}25.000\n{25}{75}Line 1|Line 2\n";
+    const auto subDoc = importFromMicroDvdSub(microSub);
+    ASSERT_EQ(subDoc.eventCount(), 1u);
+    EXPECT_EQ(subDoc.eventAt(0).start.milliseconds(), 1000);
+    EXPECT_EQ(subDoc.eventAt(0).end.milliseconds(), 3000);
+    EXPECT_EQ(subDoc.eventAt(0).text, "Line 1\\NLine 2");
+
+    // 4. Enhanced LRC karaoke import -> ASS \kf & export back to LRC
+    const std::string lrc =
+        "[ti:Demo Song]\n"
+        "[00:01.00]<00:01.00>Fu<00:01.30>ke<00:01.60>ba\n"
+        "[00:02.00]Next Line\n";
+    const auto lrcDoc = importFromLrc(lrc);
+    ASSERT_EQ(lrcDoc.eventCount(), 2u);
+    EXPECT_NE(lrcDoc.eventAt(0).text.find("\\kf30}Fu"), std::string::npos);
+    const std::string lrcOut = exportToLrc(lrcDoc, true);
+    EXPECT_NE(lrcOut.find("[00:01.00]<00:01.00>Fu"), std::string::npos);
+
+    // 5. TTML / DFXP round-trip
+    const std::string ttmlOut = exportToTtml(vttDoc);
+    EXPECT_NE(ttmlOut.find("<p begin=\"00:00:01.250\" end=\"00:00:03.500\">"), std::string::npos);
+    const auto ttmlDoc = importFromTtml(ttmlOut);
+    ASSERT_EQ(ttmlDoc.eventCount(), 1u);
+    EXPECT_EQ(ttmlDoc.eventAt(0).start.milliseconds(), 1250);
+    EXPECT_EQ(ttmlDoc.eventAt(0).text, "Hello VTT");
+
+    // 6. Unified extension dispatcher
+    const auto autoDoc = importSubtitleByExtension(vtt, "vtt");
+    ASSERT_EQ(autoDoc.eventCount(), 1u);
+    EXPECT_EQ(autoDoc.eventAt(0).start.milliseconds(), 1250);
+}

@@ -24,7 +24,14 @@
 namespace aegicut::ui {
 
 bool MainWindow::isSubtitleExtension(const QString& suffixLower) {
-    return suffixLower == QLatin1String("ass") || suffixLower == QLatin1String("ssa");
+    static const QStringList kSubExts = {
+        QStringLiteral("ass"), QStringLiteral("ssa"),
+        QStringLiteral("srt"), QStringLiteral("vtt"),
+        QStringLiteral("sbv"), QStringLiteral("sub"),
+        QStringLiteral("lrc"), QStringLiteral("ttml"),
+        QStringLiteral("dfxp")
+    };
+    return kSubExts.contains(suffixLower);
 }
 
 bool MainWindow::isMediaExtension(const QString& suffixLower) {
@@ -45,9 +52,14 @@ void MainWindow::openSubtitleFileDialog() {
     }
     const QString path = QFileDialog::getOpenFileName(
         this,
-        QStringLiteral("Open Subtitle Script"),
+        QStringLiteral("Open Subtitle File"),
         QString(),
-        QStringLiteral("ASS/SSA Subtitles (*.ass *.ssa);;All Files (*)")
+        QStringLiteral(
+            "All Supported Subtitles (*.ass *.ssa *.srt *.vtt *.sbv *.sub *.lrc *.ttml *.dfxp);;"
+            "ASS/SSA Subtitles (*.ass *.ssa);;"
+            "SubRip (*.srt);;WebVTT (*.vtt);;YouTube SubViewer (*.sbv);;"
+            "MicroDVD (*.sub);;Synchronized Lyrics (*.lrc);;TTML/DFXP (*.ttml *.dfxp);;All Files (*)"
+        )
     );
     if (!path.isEmpty() && !openFile(path)) {
         QMessageBox::warning(this, QStringLiteral("Open Failed"), QStringLiteral("Could not open subtitle file."));
@@ -283,27 +295,57 @@ void MainWindow::newDocument() {
 }
 
 bool MainWindow::openFile(const QString& filePath) {
+    const QString ext = QFileInfo(filePath).suffix().toLower();
     std::string err;
-    auto doc = core::AssDocument::loadFromFile(filePath.toStdString(), &err);
-    if (!doc) {
+
+    if (ext == QLatin1String("ass") || ext == QLatin1String("ssa")) {
+        auto doc = core::AssDocument::loadFromFile(filePath.toStdString(), &err);
+        if (!doc) {
+            statusBar()->showMessage(QString::fromStdString(err), 5000);
+            return false;
+        }
+        m_model->setDocument(std::move(*doc));
+        m_undoStack->clear();
+        m_currentFilePath = filePath;
+        m_recoveredUnsaved = false;
+        clearRecoveryFiles();
+        syncScriptResolutionToOverlay();
+        selectRow(m_model->rowCount() > 0 ? 0 : -1);
+        addRecentFile(filePath);
+        updateWindowTitle();
+        scheduleLiveAssSync();
+        statusBar()->showMessage(QStringLiteral("Opened %1 (%2 lines)")
+                                     .arg(QFileInfo(filePath).fileName())
+                                     .arg(m_model->rowCount()), 4000);
+        return true;
+    }
+
+    // Non-ASS subtitle format: auto-convert into an editable ASS script without overwriting original source
+    const auto raw = core::readUtf8TextFile(filePath.toStdString(), &err);
+    if (!raw) {
         statusBar()->showMessage(QString::fromStdString(err), 5000);
         return false;
     }
-
-    m_model->setDocument(std::move(*doc));
+    const double fps = (m_programMonitor && m_programMonitor->videoWidget() &&
+                        m_programMonitor->videoWidget()->fps() > 1.0)
+                           ? m_programMonitor->videoWidget()->fps()
+                           : 23.976;
+    m_model->setDocument(core::importSubtitleByExtension(*raw, ext.toStdString(), fps));
     m_undoStack->clear();
-    m_currentFilePath = filePath;
-    m_recoveredUnsaved = false;
-    clearRecoveryFiles();
+    m_currentFilePath.clear();
+    m_recoveredUnsaved = true;
     syncScriptResolutionToOverlay();
-
     selectRow(m_model->rowCount() > 0 ? 0 : -1);
     addRecentFile(filePath);
     updateWindowTitle();
     scheduleLiveAssSync();
-    statusBar()->showMessage(QStringLiteral("Opened %1 (%2 lines)")
-                                 .arg(QFileInfo(filePath).fileName())
-                                 .arg(m_model->rowCount()), 4000);
+    statusBar()->showMessage(
+        QStringLiteral("Imported %1 (%2 lines, %3) — Save (Ctrl+S) will write .ass")
+            .arg(QFileInfo(filePath).fileName())
+            .arg(m_model->rowCount())
+            .arg(ext.toUpper()),
+        5000
+    );
     return true;
 }
 
@@ -321,6 +363,24 @@ bool MainWindow::saveFile(const QString& filePath) {
     updateWindowTitle();
     statusBar()->showMessage(QStringLiteral("Saved %1").arg(QFileInfo(filePath).fileName()), 3000);
     return true;
+}
+
+void MainWindow::importAnySubtitleFileDialog() {
+    if (!maybeSaveBeforeDiscard()) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("Import Subtitle File"),
+        QString(),
+        QStringLiteral(
+            "Supported Subtitles (*.srt *.vtt *.sbv *.sub *.lrc *.ttml *.dfxp *.xml *.txt);;"
+            "SubRip (*.srt);;WebVTT (*.vtt);;YouTube SubViewer (*.sbv);;"
+            "MicroDVD (*.sub);;Lyrics (*.lrc);;TTML/DFXP (*.ttml *.dfxp *.xml);;Plain Text (*.txt);;All Files (*)"
+        )
+    );
+    if (path.isEmpty()) return;
+    if (!openFile(path)) {
+        QMessageBox::warning(this, QStringLiteral("Import Failed"), QStringLiteral("Could not import subtitle file."));
+    }
 }
 
 void MainWindow::importSrtFileDialog() {
@@ -394,6 +454,48 @@ void MainWindow::exportVttFileDialog() {
     std::string err;
     if (core::writeUtf8TextFile(path.toStdString(), core::exportToVtt(m_model->document()), &err)) {
         statusBar()->showMessage(QStringLiteral("Exported WebVTT: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
+}
+
+void MainWindow::exportSbvFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export YouTube SubViewer (.sbv)"), QStringLiteral("subtitles.sbv"),
+        QStringLiteral("SubViewer Subtitle (*.sbv)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToSbv(m_model->document()), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported SBV: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
+}
+
+void MainWindow::exportLrcFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export Synchronized Lyrics (.lrc)"), QStringLiteral("lyrics.lrc"),
+        QStringLiteral("LRC Lyrics (*.lrc)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToLrc(m_model->document(), true), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported LRC: %1").arg(QFileInfo(path).fileName()), 3500);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
+    }
+}
+
+void MainWindow::exportTtmlFileDialog() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export TTML / DFXP TimedText (.ttml)"), QStringLiteral("subtitles.ttml"),
+        QStringLiteral("TTML TimedText (*.ttml *.dfxp *.xml)")
+    );
+    if (path.isEmpty()) return;
+    std::string err;
+    if (core::writeUtf8TextFile(path.toStdString(), core::exportToTtml(m_model->document()), &err)) {
+        statusBar()->showMessage(QStringLiteral("Exported TTML: %1").arg(QFileInfo(path).fileName()), 3500);
     } else {
         QMessageBox::warning(this, QStringLiteral("Export Failed"), QString::fromStdString(err));
     }

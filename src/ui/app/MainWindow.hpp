@@ -128,11 +128,15 @@ public:
     void applyKaraokeFx(bool allKaraokeLines, const core::KaraokeFxConfig& config);
     void revertKaraokeFx();
     void importSrtFileDialog();
+    void importAnySubtitleFileDialog();
     void importPlainTextDialog();
     void extractSubtitleFromMediaDialog();
     bool extractSubtitleFromMedia(const QString& mediaPath);
     void exportSrtFileDialog();
     void exportVttFileDialog();
+    void exportSbvFileDialog();
+    void exportLrcFileDialog();
+    void exportTtmlFileDialog();
     void exportYttFileDialog();
     void exportTxtFileDialog();
     void openVideoExportDialog();

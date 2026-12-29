@@ -448,3 +448,66 @@ TEST(TimelineOpsTest, RippleEditEdgeSlideEventAndNonContiguousRippleDelete) {
     EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
     EXPECT_EQ(doc.eventAt(0).end, AssTime(2000));
 }
+
+TEST(TimelineOpsTest, ClipCollisionModesMoveToTrackAndOverwriteTrim) {
+    // 1. MoveToOtherTrack: colliding clip shifts to lowest free unlocked layer
+    {
+        auto doc = AssDocument::createDefault();
+        auto e0 = doc.eventAt(0);
+        e0.layer = 0;
+        e0.start = AssTime(1000);
+        e0.end = AssTime(4000);
+        e0.text = "Static";
+        doc.setEvent(0, e0);
+
+        AssEvent moved = e0;
+        moved.layer = 0;
+        moved.start = AssTime(2000);
+        moved.end = AssTime(3000);
+        moved.text = "Moved";
+        doc.insertEvent(1, moved);
+
+        const auto res = resolveClipCollisions(doc, {1}, ClipCollisionMode::MoveToOtherTrack);
+        ASSERT_TRUE(res.changed);
+        EXPECT_EQ(doc.eventAt(0).layer, 0);
+        EXPECT_EQ(doc.eventAt(1).layer, 1);
+    }
+
+    // 2. OverwriteTrim: moved clip splits a spanning clip, trims neighbors, and eats swallowed clips
+    {
+        auto doc = AssDocument::createDefault();
+        auto e0 = doc.eventAt(0);
+        e0.layer = 0;
+        e0.start = AssTime(0);
+        e0.end = AssTime(2000);
+        e0.text = "Left";
+        doc.setEvent(0, e0);
+
+        AssEvent e1 = e0;
+        e1.start = AssTime(2200);
+        e1.end = AssTime(2800);
+        e1.text = "Swallowed";
+        doc.insertEvent(1, e1);
+
+        AssEvent e2 = e0;
+        e2.start = AssTime(3000);
+        e2.end = AssTime(5000);
+        e2.text = "Right";
+        doc.insertEvent(2, e2);
+
+        AssEvent moved = e0;
+        moved.start = AssTime(1500);
+        moved.end = AssTime(3500);
+        moved.text = "Overwrite";
+        doc.insertEvent(3, moved);
+
+        const auto res = resolveClipCollisions(doc, {3}, ClipCollisionMode::OverwriteTrim);
+        ASSERT_TRUE(res.changed);
+        ASSERT_EQ(doc.eventCount(), 3u); // Swallowed removed
+        EXPECT_EQ(doc.eventAt(0).text, "Left");
+        EXPECT_EQ(doc.eventAt(0).end, AssTime(1500));
+        EXPECT_EQ(doc.eventAt(1).text, "Right");
+        EXPECT_EQ(doc.eventAt(1).start, AssTime(3500));
+        EXPECT_EQ(doc.eventAt(2).text, "Overwrite");
+    }
+}
