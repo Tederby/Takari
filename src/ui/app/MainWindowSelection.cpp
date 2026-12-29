@@ -323,13 +323,16 @@ void MainWindow::onActiveRowChanged(int row) {
         m_programMonitor->setVisualSelectedRows(sel, row);
     }
 
-    if (((m_timeline && m_timeline->isKaraokeTapMode()) || m_workspace == WorkspacePreset::Karaoke) &&
-        row >= 0 && row != m_karaokeTargetRow) {
-        loadKaraokeRow(row, false);
+    if (m_workspace == WorkspacePreset::AudioSync || (m_timeline && m_timeline->isKaraokeTapMode())) {
+        refreshAudioSyncActiveLine();
+        if (row >= 0 && row != m_karaokeTargetRow) {
+            loadKaraokeRow(row, false);
+        }
     }
 
     updateLuaTargetSummary();
-    if (m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) {
+    if ((m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) ||
+        (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled())) {
         scheduleLuaLivePreview();
     }
 

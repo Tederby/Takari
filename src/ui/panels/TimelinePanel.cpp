@@ -593,29 +593,31 @@ void TimelinePanel::updateFollowButtonForKaraokeMode() {
     }
 }
 
-void TimelinePanel::setKaraokeWorkbench(KaraokeWorkbenchPanel* workbench) {
-    m_karaokeWorkbench = workbench;
-    if (!m_karaokeWorkbench) {
+void TimelinePanel::setAudioSyncWorkbench(AudioSyncWorkbenchPanel* workbench) {
+    m_audioSyncWorkbench = workbench;
+    if (!m_audioSyncWorkbench) {
         return;
     }
-    m_karaokeWorkbench->setTapModeActive(m_karaokeTapMode);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::tapModeToggled, this, [this](bool enabled) {
+    m_audioSyncWorkbench->setTapModeActive(m_karaokeTapMode);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tapModeToggled, this, [this](bool enabled) {
         if (m_karaokeTapMode != enabled) {
             setKaraokeTapMode(enabled);
             emit karaokeTapModeToggled(enabled);
         }
     });
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::tagTypeChanged, this, &TimelinePanel::karaokeTagTypeChanged);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::anchorStartToggled, this, &TimelinePanel::karaokeAnchorStartToggled);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::autoSyllabifyRequested, this, &TimelinePanel::karaokeAutoSyllabifyRequested);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::customSplitApplied, this, &TimelinePanel::karaokeCustomSplitApplied);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::syllableChipClicked, this, &TimelinePanel::karaokeSyllableChipClicked);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::tapNowRequested, this, &TimelinePanel::karaokeTapRequested);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::undoTapRequested, this, &TimelinePanel::karaokeUndoTapRequested);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::clearTapsRequested, this, &TimelinePanel::karaokeClearTapsRequested);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::stripTagsRequested, this, &TimelinePanel::karaokeStripTagsRequested);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::shiftTimingRequested, this, &TimelinePanel::karaokeShiftTimingRequested);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::finalizeRequested, this, &TimelinePanel::karaokeFinalizeRequested);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tagTypeChanged, this, &TimelinePanel::karaokeTagTypeChanged);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::anchorStartToggled, this, &TimelinePanel::karaokeAnchorStartToggled);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::autoSyllabifyRequested, this, [this](bool) {
+        emit karaokeAutoSyllabifyRequested();
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::customSplitApplied, this, &TimelinePanel::karaokeCustomSplitApplied);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::syllableChipClicked, this, &TimelinePanel::karaokeSyllableChipClicked);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tapNowRequested, this, &TimelinePanel::karaokeTapRequested);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::undoTapRequested, this, &TimelinePanel::karaokeUndoTapRequested);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::clearTapsRequested, this, &TimelinePanel::karaokeClearTapsRequested);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::stripTagsRequested, this, &TimelinePanel::karaokeStripTagsRequested);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::shiftTimingRequested, this, &TimelinePanel::karaokeShiftTimingRequested);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::finalizeRequested, this, &TimelinePanel::karaokeFinalizeRequested);
 }
 
 void TimelinePanel::setKaraokeTapMode(bool enabled) {
@@ -623,8 +625,8 @@ void TimelinePanel::setKaraokeTapMode(bool enabled) {
         return;
     }
     m_karaokeTapMode = enabled;
-    if (m_karaokeWorkbench) {
-        m_karaokeWorkbench->setTapModeActive(enabled);
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->setTapModeActive(enabled);
     }
     updateFollowButtonForKaraokeMode();
     if (!enabled && m_canvas) {
@@ -633,8 +635,8 @@ void TimelinePanel::setKaraokeTapMode(bool enabled) {
 }
 
 void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
-    if (m_karaokeWorkbench) {
-        m_karaokeWorkbench->updateFromSession(session);
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->updateFromSession(session);
     }
     if (!m_canvas) {
         return;
@@ -652,32 +654,32 @@ void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
 }
 
 core::KaraokeTagType TimelinePanel::selectedKaraokeTagType() const {
-    return m_karaokeWorkbench ? m_karaokeWorkbench->selectedTagType() : core::KaraokeTagType::Kf;
+    return m_audioSyncWorkbench ? m_audioSyncWorkbench->selectedTagType() : core::KaraokeTagType::Kf;
 }
 
 void TimelinePanel::setSelectedKaraokeTagType(core::KaraokeTagType type) {
-    if (m_karaokeWorkbench) {
-        m_karaokeWorkbench->setSelectedTagType(type);
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->setSelectedTagType(type);
     }
 }
 
 bool TimelinePanel::isKaraokeAnchorStartEnabled() const noexcept {
-    return !m_karaokeWorkbench || m_karaokeWorkbench->isAnchorStartEnabled();
+    return !m_audioSyncWorkbench || m_audioSyncWorkbench->isAnchorStartEnabled();
 }
 
 void TimelinePanel::setKaraokeAnchorStartEnabled(bool enabled) {
-    if (m_karaokeWorkbench) {
-        m_karaokeWorkbench->setAnchorStartEnabled(enabled);
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->setAnchorStartEnabled(enabled);
     }
 }
 
 int TimelinePanel::karaokeLatencyOffsetMs() const noexcept {
-    return m_karaokeWorkbench ? m_karaokeWorkbench->latencyOffsetMs() : -80;
+    return m_audioSyncWorkbench ? m_audioSyncWorkbench->latencyOffsetMs() : -80;
 }
 
 void TimelinePanel::setKaraokeLatencyOffsetMs(int offsetMs) {
-    if (m_karaokeWorkbench) {
-        m_karaokeWorkbench->setLatencyOffsetMs(offsetMs);
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->setLatencyOffsetMs(offsetMs);
     }
 }
 

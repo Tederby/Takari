@@ -34,11 +34,18 @@ void MainWindow::initAutomationSubsystem() {
     m_luaPreviewTimer->setSingleShot(true);
     m_luaPreviewTimer->setInterval(120);
     connect(m_luaPreviewTimer, &QTimer::timeout, this, [this]() {
-        runLuaStudioScript(true, false);
+        if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
+            m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
+            runQuickFxLua(true, 0);
+        } else {
+            runLuaStudioScript(true, false);
+        }
     });
 
     const QString scriptsDir = userLuaScriptsDir();
     const QString autoloadDir = QDir(scriptsDir).filePath(QStringLiteral("autoload"));
+    const QString karaokeDir = QDir(scriptsDir).filePath(QStringLiteral("karaoke"));
+    const QString fxDir = QDir(scriptsDir).filePath(QStringLiteral("fx"));
     const QString includeDir = QDir(scriptsDir).filePath(QStringLiteral("include"));
     const QString appDir = QCoreApplication::applicationDirPath();
     const QString appAutoload = QDir(appDir).filePath(QStringLiteral("automation/autoload"));
@@ -48,15 +55,20 @@ void MainWindow::initAutomationSubsystem() {
     if (!isOffscreen) {
         QDir().mkpath(scriptsDir);
         QDir().mkpath(autoloadDir);
+        QDir().mkpath(karaokeDir);
+        QDir().mkpath(fxDir);
         QDir().mkpath(includeDir);
     }
 
     m_luaRegistry.setSearchDirectories(
         {autoloadDir.toStdString(), appAutoload.toStdString()},
-        {scriptsDir.toStdString()},
+        {scriptsDir.toStdString(), karaokeDir.toStdString(), fxDir.toStdString()},
         {includeDir.toStdString(), appInclude.toStdString()}
     );
     m_luaRegistry.rescanAll();
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->refreshLuaFxCatalog(m_luaRegistry);
+    }
 
     // Hot-reload watcher for disk scripts (disabled in headless offscreen CTest)
     if (!isOffscreen) {
@@ -314,6 +326,7 @@ QtAutomationSnapshot MainWindow::captureAutomationSnapshot() const {
     if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs) {
         snap.audioSelection = automation::AudioSelection{m_loopInMs, m_loopOutMs};
     }
+    snap.audioFeatures = m_audioFeaturesSnapshot;
     return snap;
 }
 
@@ -321,6 +334,9 @@ void MainWindow::rescanAutomationScripts() {
     m_luaRegistry.rescanAll();
     if (m_luaLibraryPanel) {
         m_luaLibraryPanel->refreshLibrary(m_luaRegistry);
+    }
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->refreshLuaFxCatalog(m_luaRegistry);
     }
     rebuildAutomationMenu();
     statusBar()->showMessage(
@@ -645,8 +661,146 @@ void MainWindow::saveLuaStudioScript(const QString& suggestedPath, const QString
         m_luaWatcher->addPath(targetPath);
     }
     if (m_luaLibraryPanel) m_luaLibraryPanel->refreshLibrary(m_luaRegistry);
+    if (m_audioSyncWorkbench) m_audioSyncWorkbench->refreshLuaFxCatalog(m_luaRegistry);
     rebuildAutomationMenu();
     statusBar()->showMessage(QStringLiteral("Saved Lua script: %1").arg(QFileInfo(targetPath).fileName()), 3000);
+}
+
+void MainWindow::runQuickFxLua(bool isPreview, int scopeMode) {
+    if (!m_audioSyncWorkbench || !m_model) {
+        return;
+    }
+    const QString src = m_audioSyncWorkbench->selectedQuickFxSourceCode();
+    if (src.trimmed().isEmpty()) {
+        return;
+    }
+
+    std::vector<size_t> targetRows;
+    const int n = m_model->rowCount();
+    if (scopeMode == 2) {
+        // Apply to all timed karaoke lines (or all non-comment lines if none have \k)
+        for (int i = 0; i < n; ++i) {
+            if (const auto* ev = m_model->eventAt(i);
+                ev && ev->type == core::AssEventType::Dialogue && core::eventHasKaraokeTags(ev->text)) {
+                targetRows.push_back(static_cast<size_t>(i));
+            }
+        }
+        if (targetRows.empty()) {
+            for (int i = 0; i < n; ++i) {
+                if (const auto* ev = m_model->eventAt(i); ev && ev->type == core::AssEventType::Dialogue) {
+                    targetRows.push_back(static_cast<size_t>(i));
+                }
+            }
+        }
+    } else if (scopeMode == 1) {
+        // Apply to all lines sharing the active row's Style
+        const auto* activeEv = m_model->eventAt(currentGridSourceRow());
+        const std::string targetStyle = activeEv ? activeEv->style : std::string{};
+        for (int i = 0; i < n; ++i) {
+            if (const auto* ev = m_model->eventAt(i);
+                ev && ev->type == core::AssEventType::Dialogue && ev->style == targetStyle) {
+                targetRows.push_back(static_cast<size_t>(i));
+            }
+        }
+    } else {
+        const auto sel = selectedRows();
+        targetRows.reserve(sel.size());
+        for (const int r : sel) {
+            if (r >= 0) targetRows.push_back(static_cast<size_t>(r));
+        }
+    }
+
+    if (targetRows.empty()) {
+        if (!isPreview) {
+            statusBar()->showMessage(QStringLiteral("Select at least one subtitle line to apply Quick FX (Lua)"), 2500);
+        }
+        return;
+    }
+
+    LuaAsyncRequest req;
+    req.isPreview = isPreview;
+    req.document = m_model->document();
+    req.selectedRows = std::move(targetRows);
+    req.activeRow = currentGridSourceRow();
+    req.scriptSource = src.toStdString();
+    req.scriptId = m_audioSyncWorkbench->selectedQuickFxId().toStdString();
+    const QString fp = m_audioSyncWorkbench->selectedQuickFxFilePath();
+    req.chunkName = fp.isEmpty() ? (req.scriptId + ".lua") : QFileInfo(fp).fileName().toStdString();
+    req.includePaths = m_luaRegistry.includeDirs();
+    if (!fp.isEmpty()) {
+        const QString dir = QFileInfo(fp).path();
+        if (!dir.isEmpty()) req.includePaths.insert(req.includePaths.begin(), dir.toStdString());
+    }
+    req.paramValues = m_audioSyncWorkbench->currentQuickFxParams();
+    req.hostSnapshot = captureAutomationSnapshot();
+    req.timeoutMs = isPreview ? 3000 : 20000;
+
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        QtAutomationHost host(this, req.hostSnapshot);
+        automation::LuaRunOptions opt;
+        opt.host = &host;
+        opt.paramValues = req.paramValues;
+        opt.includePaths = req.includePaths;
+        opt.scriptId = req.scriptId;
+        opt.chunkName = req.chunkName;
+        opt.timeoutMs = req.timeoutMs;
+        opt.previewMode = isPreview;
+
+        core::AssDocument working = req.document;
+        const auto res = automation::runLuaScript(working, req.selectedRows, req.activeRow, req.scriptSource, opt);
+        handleLuaWorkerFinished(0, isPreview, working, res);
+        return;
+    }
+
+    if (m_luaWorker) {
+        m_luaWorker->runAsync(std::move(req));
+    }
+}
+
+void MainWindow::runBuiltInKaraTemplater() {
+    if (const auto* s = m_luaRegistry.findById("aegisub_kara_templater")) {
+        const QString macroName = s->metadata.macros.empty()
+                                      ? QString()
+                                      : QString::fromStdString(s->metadata.macros.front().name);
+        runAutomationMacro(QString::fromStdString(s->id), QString::fromStdString(s->filePath), macroName);
+    }
+}
+
+void MainWindow::customizeQuickFxInLuaWorkspace() {
+    if (!m_audioSyncWorkbench || !m_luaStudioPanel) {
+        setWorkspacePreset(WorkspacePreset::Lua, true);
+        return;
+    }
+    const bool isRecipe = m_audioSyncWorkbench->selectedQuickFxIsVisualRecipe();
+    const int recipeIdx = m_audioSyncWorkbench->selectedQuickFxVisualRecipeIndex();
+    const QString id = m_audioSyncWorkbench->selectedQuickFxId();
+    const QString path = m_audioSyncWorkbench->selectedQuickFxFilePath();
+    const QString src = m_audioSyncWorkbench->selectedQuickFxSourceCode();
+    const auto params = m_audioSyncWorkbench->currentQuickFxParams();
+
+    setWorkspacePreset(WorkspacePreset::Lua, true);
+    if (isRecipe && recipeIdx >= 0) {
+        const auto recipes = automation::builtinVisualRecipes();
+        if (static_cast<size_t>(recipeIdx) < recipes.size()) {
+            m_luaStudioPanel->openVisualRecipe(recipes[static_cast<size_t>(recipeIdx)]);
+            if (m_luaLibraryPanel) {
+                m_luaLibraryPanel->setActiveScriptParams(recipes[static_cast<size_t>(recipeIdx)].params, params);
+                m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
+            }
+            return;
+        }
+    }
+    m_luaStudioPanel->openScriptSource(id, id, path, src, true);
+    if (m_luaLibraryPanel) {
+        automation::LuaRunOptions opt;
+        opt.includePaths = m_luaRegistry.includeDirs();
+        opt.scriptId = id.toStdString();
+        const auto meta = automation::inspectLuaScript(src.toStdString(), opt);
+        if (meta.ok) {
+            m_luaLibraryPanel->setActiveScriptParams(meta.params, params);
+            m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
+        }
+    }
 }
 
 } // namespace aegicut::ui

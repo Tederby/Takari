@@ -29,6 +29,7 @@ struct QtAutomationSnapshot {
     std::vector<int64_t> keyframesMs;
     automation::ProjectProperties projectProps;
     std::optional<automation::AudioSelection> audioSelection;
+    std::shared_ptr<const automation::AudioFeaturesSnapshot> audioFeatures;
     std::string fileName;
     std::string scriptDirPath;
     std::string userDataDirPath;
@@ -59,6 +60,7 @@ public:
     [[nodiscard]] std::vector<int64_t> keyframes() override;
     [[nodiscard]] automation::ProjectProperties projectProperties() override;
     [[nodiscard]] std::optional<automation::AudioSelection> audioSelection() override;
+    [[nodiscard]] const automation::AudioFeaturesSnapshot* audioFeatures() const override;
     [[nodiscard]] std::string fileName() override;
     [[nodiscard]] std::string decodePath(std::string_view path) override;
 

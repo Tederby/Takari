@@ -231,8 +231,34 @@ MainWindow::MainWindow(QWidget* parent)
                         m_programMonitor->setTimelineDurationMs(data->durationMs);
                     }
                     m_programMonitor->setAudioScrubData(data->sampleRate, data->scrubPcm16);
-                    if (m_karaokeWorkbench) {
-                        m_karaokeWorkbench->setAudioAnalysis(data);
+                    m_audioAnalysis = data;
+
+                    // Precompute lightweight VAD speech regions, vocal onsets & Lua AudioFeaturesSnapshot
+                    core::AudioFeatureView featView;
+                    featView.durationMs = data->durationMs;
+                    featView.peaksPerSecond = data->peaksPerSecond;
+                    featView.peakMax = data->peakMax;
+                    featView.spectrogramBins = data->spectrogramBins;
+                    featView.spectrogramColsPerSecond = data->spectrogramColumnsPerSecond;
+                    featView.spectrogramData = data->spectrogramData;
+                    m_speechRegions = core::detectSpeechRegions(featView);
+                    m_vocalOnsetsMs = core::detectVocalOnsets(featView, 0, data->durationMs, 0.55, 80);
+
+                    auto snap = std::make_shared<automation::AudioFeaturesSnapshot>();
+                    snap->durationMs = data->durationMs;
+                    snap->peaksPerSecond = data->peaksPerSecond;
+                    snap->peakMax = data->peakMax;
+                    snap->spectrogramBins = data->spectrogramBins;
+                    snap->spectrogramColsPerSecond = data->spectrogramColumnsPerSecond;
+                    snap->spectrogramData = data->spectrogramData;
+                    snap->onsetTimesMs = m_vocalOnsetsMs;
+                    m_audioFeaturesSnapshot = std::move(snap);
+
+                    if (m_audioSyncWorkbench) {
+                        m_audioSyncWorkbench->setAudioAnalysis(data);
+                        m_audioSyncWorkbench->setKeyframesMs(m_keyframeTimesMs);
+                        m_audioSyncWorkbench->setSpeechRegions(m_speechRegions);
+                        m_audioSyncWorkbench->setOnsetTimesMs(m_vocalOnsetsMs);
                     }
                     m_timeline->setAudioAnalysis(std::move(data));
 
@@ -248,9 +274,16 @@ MainWindow::MainWindow(QWidget* parent)
                     statusBar()->showMessage(msg, 5000);
                 } else {
                     m_keyframeTimesMs.clear();
+                    m_audioAnalysis.reset();
+                    m_speechRegions.clear();
+                    m_vocalOnsetsMs.clear();
+                    m_audioFeaturesSnapshot.reset();
                     m_programMonitor->setAudioScrubData(16000, nullptr);
-                    if (m_karaokeWorkbench) {
-                        m_karaokeWorkbench->setAudioAnalysis(nullptr);
+                    if (m_audioSyncWorkbench) {
+                        m_audioSyncWorkbench->setAudioAnalysis(nullptr);
+                        m_audioSyncWorkbench->setKeyframesMs({});
+                        m_audioSyncWorkbench->setSpeechRegions({});
+                        m_audioSyncWorkbench->setOnsetTimesMs({});
                     }
                     m_timeline->setAudioAnalysis(nullptr);
                 }
@@ -377,13 +410,13 @@ void MainWindow::setupDockWorkspace() {
     m_rawEditorDock->setWidget(m_rawAssEditor);
     configureDock(m_rawEditorDock, 280, 120);
 
-    // Dedicated Karaoke Studio Dock (auto-zoomed audio + Fansub FX generator)
-    m_karaokeWorkbench = new KaraokeWorkbenchPanel(this);
-    m_karaokeDock = new QDockWidget(QStringLiteral("Karaoke Studio"), this);
-    m_karaokeDock->setObjectName(QStringLiteral("KaraokeWorkbenchDock"));
-    m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Karaoke Studio"), m_karaokeDock);
+    // Dedicated Audio & Sync Workbench Dock (Dialogue Sync + Word Sync + Syllable/Karaoke + Quick FX Lua)
+    m_audioSyncWorkbench = new AudioSyncWorkbenchPanel(this);
+    m_karaokeDock = new QDockWidget(QStringLiteral("Audio & Sync"), this);
+    m_karaokeDock->setObjectName(QStringLiteral("AudioSyncWorkbenchDock"));
+    m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Audio & Sync"), m_karaokeDock);
     m_karaokeDock->setTitleBarWidget(m_karaokeTitleBar);
-    m_karaokeDock->setWidget(m_karaokeWorkbench);
+    m_karaokeDock->setWidget(m_audioSyncWorkbench);
     configureDock(m_karaokeDock, 340, 140);
 
     // Review & Export Workspace Docks (QC Auditor + Multi-Format Export Hub)
@@ -422,7 +455,7 @@ void MainWindow::setupDockWorkspace() {
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
-    m_timeline->setKaraokeWorkbench(m_karaokeWorkbench);
+    m_timeline->setAudioSyncWorkbench(m_audioSyncWorkbench);
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
     m_timelineDock->setObjectName(QStringLiteral("TimelineDock"));
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
@@ -434,21 +467,82 @@ void MainWindow::setupDockWorkspace() {
     connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
     connect(m_rawAssEditor, &RawAssEditorPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
 
-    // Karaoke Studio zoomed audio, timeline framing & Fansub FX hooks
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::seekRequested, this, &MainWindow::setPlayheadMs);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::boundaryDragged, this, &MainWindow::handleKaraokeBoundaryDragged);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::frameLyricOnTimelineRequested, this, [this]() {
+    // Audio & Sync Workbench hooks (Precision Audio Stage, Dialogue Sync, Word/Syllable, Quick FX Lua)
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::seekRequested, this, &MainWindow::setPlayheadMs);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::lineBoundsDragged, this, &MainWindow::handleAudioLineBoundsDragged);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::boundaryDragged, this, &MainWindow::handleKaraokeBoundaryDraggedExt);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::inlineSplitAtTimeRequested, this, &MainWindow::handleInlineSplitAtTime);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::inlineMergeDividerRequested, this, &MainWindow::handleInlineMergeDivider);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::unitSplitRequested, this, &MainWindow::handleUnitSplitAtIndex);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::unitMergeWithNextRequested, this, &MainWindow::handleUnitMergeWithNext);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::unitAuditionRequested, this, &MainWindow::auditionAudioUnit);
+
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPreRollRequested, this, [this]() { auditionActiveLineSlice(0, false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionHeadRequested, this, [this]() { auditionActiveLineSlice(1, false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionLineRequested, this, [this](bool loop) { auditionActiveLineSlice(2, loop); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionTailRequested, this, [this]() { auditionActiveLineSlice(3, false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPostRollRequested, this, [this]() { auditionActiveLineSlice(4, false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::playbackSpeedRequested, this, [this](double speed) {
+        if (m_programMonitor) m_programMonitor->setPlaybackSpeed(speed);
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::vocalFocusToggled, this, [this](bool enabled) {
+        if (m_programMonitor) m_programMonitor->setVocalFocusEnabled(enabled);
+        statusBar()->showMessage(enabled ? QStringLiteral("Vocal Focus EQ: ON (280Hz–3.6kHz monitoring)")
+                                         : QStringLiteral("Vocal Focus EQ: OFF"), 2000);
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::frameLyricOnTimelineRequested, this, [this]() {
         const int row = (m_karaokeTargetRow >= 0) ? m_karaokeTargetRow : currentGridSourceRow();
         if (const auto* ev = m_model ? m_model->eventAt(row) : nullptr; ev && m_timeline) {
             m_timeline->zoomToTimeRange(ev->start.milliseconds(), ev->end.milliseconds());
         }
     });
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToCurrentLineRequested, this,
-            [this](const core::KaraokeFxConfig& cfg) { applyKaraokeFx(false, cfg); });
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::applyFxToAllLinesRequested, this,
-            [this](const core::KaraokeFxConfig& cfg) { applyKaraokeFx(true, cfg); });
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::revertFxRequested, this, &MainWindow::revertKaraokeFx);
-    connect(m_karaokeWorkbench, &KaraokeWorkbenchPanel::luaScriptsRequested, this, &MainWindow::openLuaScriptsDialog);
+
+    // Dialogue Sync actions
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapStartToKeyframeRequested, this, [this]() { snapActiveLineToKeyframe(false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapEndToKeyframeRequested, this, [this]() { snapActiveLineToKeyframe(true); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::applyLeadInRequested, this, [this](int ms) { applyQuickLeadInOut(false, ms); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::applyLeadOutRequested, this, [this](int ms) { applyQuickLeadInOut(true, ms); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::closeAdjacentGapRequested, this, &MainWindow::closeActiveAdjacentGap);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapLineToSpeechRequested, this, &MainWindow::snapActiveLineToSpeech);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::linearDriftSyncRequested, this, &MainWindow::openLinearDriftSyncDialog);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::commitAndNextLineRequested, this, [this]() { selectNextSubtitle(false); });
+
+    // Word Sync & Syllable / Karaoke actions
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::autoWordSplitRequested, this, &MainWindow::startWordSyncSplit);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::smartOnsetPreSplitRequested, this, &MainWindow::applySmartOnsetPreSplit);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::chorusRhythmCloneRequested, this, &MainWindow::openChorusCloneDialog);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::kanjiTimerRequested, this, &MainWindow::openKanjiTimerDialog);
+
+    // Unified Quick FX (Lua) Rack hooks
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxSelectionChanged, this, [this]() {
+        if (m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled() &&
+            m_workspace == WorkspacePreset::AudioSync) {
+            scheduleLuaLivePreview();
+        }
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxParamsChanged, this, [this](const automation::LuaParamMap&) {
+        if (m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled() &&
+            m_workspace == WorkspacePreset::AudioSync) {
+            scheduleLuaLivePreview();
+        }
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxLivePreviewToggled, this, [this](bool enabled) {
+        if (!enabled) {
+            clearLuaLivePreview();
+        } else {
+            scheduleLuaLivePreview();
+        }
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxBeforeAfterToggled, this, [this](bool bypassed) {
+        m_luaPreviewBypass = bypassed;
+        syncLiveAssToPlayer();
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxApplyRequested, this, [this](int scopeMode) {
+        runQuickFxLua(false, scopeMode);
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxRevertRequested, this, &MainWindow::revertActiveLuaScriptFx);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::runKaraTemplaterRequested, this, &MainWindow::runBuiltInKaraTemplater);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::customizeInLuaWorkspaceRequested, this, &MainWindow::customizeQuickFxInLuaWorkspace);
 
     // Review & Export QC / Deliver hooks
     connect(m_qcPanel, &QcAuditorPanel::issueSelected, this, [this](int row, int64_t ts) {
@@ -525,7 +619,7 @@ void MainWindow::setupDockWorkspace() {
         m_manualScrubClock.restart();
         m_playheadMs = std::max<int64_t>(0, ms);
         m_timeline->setPlayheadMs(m_playheadMs);
-        if (m_karaokeWorkbench) m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+        if (m_audioSyncWorkbench) m_audioSyncWorkbench->setPlayheadMs(m_playheadMs);
         if (m_effectControls) m_effectControls->setPlayheadMs(m_playheadMs);
         m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
         syncSelectionToPlayhead();
@@ -546,8 +640,8 @@ void MainWindow::setupDockWorkspace() {
         }
         m_playheadMs = ms;
         m_timeline->setPlayheadMs(ms);
-        if (m_karaokeWorkbench) {
-            m_karaokeWorkbench->setPlayheadMs(ms);
+        if (m_audioSyncWorkbench) {
+            m_audioSyncWorkbench->setPlayheadMs(ms);
         }
         if (m_effectControls) {
             m_effectControls->setPlayheadMs(ms);
@@ -580,7 +674,7 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::playheadScrubbed, this, [this](int64_t ms) {
         m_manualScrubClock.restart();
         m_playheadMs = std::max<int64_t>(0, ms);
-        if (m_karaokeWorkbench) m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+        if (m_audioSyncWorkbench) m_audioSyncWorkbench->setPlayheadMs(m_playheadMs);
         if (m_effectControls) m_effectControls->setPlayheadMs(m_playheadMs);
         m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
         syncSelectionToPlayhead();

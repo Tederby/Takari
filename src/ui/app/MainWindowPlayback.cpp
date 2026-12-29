@@ -250,8 +250,8 @@ void MainWindow::setClipCollisionMode(core::ClipCollisionMode mode) {
 void MainWindow::setPlayheadMs(int64_t ms) {
     m_playheadMs = std::max<int64_t>(0, ms);
     m_timeline->setPlayheadMs(m_playheadMs);
-    if (m_karaokeWorkbench) {
-        m_karaokeWorkbench->setPlayheadMs(m_playheadMs);
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->setPlayheadMs(m_playheadMs);
     }
     if (m_effectControls) {
         m_effectControls->setPlayheadMs(m_playheadMs);

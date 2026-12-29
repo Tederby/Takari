@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ui/panels/KaraokeWorkbenchPanel.hpp"
+#include "ui/panels/AudioSyncWorkbenchPanel.hpp"
 #include "ui/panels/TimelineCanvas.hpp"
 
 #include <QLineEdit>
@@ -22,8 +22,8 @@ class TimelinePanel : public QWidget {
 public:
     TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
 
-    void setKaraokeWorkbench(KaraokeWorkbenchPanel* workbench);
-    [[nodiscard]] KaraokeWorkbenchPanel* karaokeWorkbench() const noexcept { return m_karaokeWorkbench; }
+    void setAudioSyncWorkbench(AudioSyncWorkbenchPanel* workbench);
+    [[nodiscard]] AudioSyncWorkbenchPanel* audioSyncWorkbench() const noexcept { return m_audioSyncWorkbench; }
 
     void setSelectedRow(int row);
     void setSelectedRows(const std::set<int>& rows, int primaryRow);
@@ -67,10 +67,10 @@ public:
     [[nodiscard]] int karaokeLatencyOffsetMs() const noexcept;
     void setKaraokeLatencyOffsetMs(int offsetMs);
     [[nodiscard]] QLineEdit* karaokeSplitEdit() const noexcept {
-        return m_karaokeWorkbench ? m_karaokeWorkbench->splitEdit() : nullptr;
+        return m_audioSyncWorkbench ? m_audioSyncWorkbench->splitEdit() : nullptr;
     }
-    [[nodiscard]] KaraokeSyllableStripWidget* karaokeStrip() const noexcept {
-        return m_karaokeWorkbench ? m_karaokeWorkbench->syllableStrip() : nullptr;
+    [[nodiscard]] AudioUnitStripWidget* karaokeStrip() const noexcept {
+        return m_audioSyncWorkbench ? m_audioSyncWorkbench->syllableStrip() : nullptr;
     }
     [[nodiscard]] QPushButton* followPlayheadButton() const noexcept { return m_followPlayheadBtn; }
 
@@ -149,8 +149,8 @@ private:
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_audioScrubBtn{nullptr};
 
-    // External Dockable Karaoke Workbench (decoupled from Timeline layout)
-    KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};
+    // External Dockable Audio & Sync Workbench (decoupled from Timeline layout)
+    AudioSyncWorkbenchPanel* m_audioSyncWorkbench{nullptr};
 
     std::vector<TimelineMarker> m_markers;
     bool m_karaokeTapMode{false};

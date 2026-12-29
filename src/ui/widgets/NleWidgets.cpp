@@ -53,10 +53,10 @@ void installWheelScrollGuard(QWidget* widget) {
 QString workspacePresetName(WorkspacePreset preset) {
     switch (preset) {
         case WorkspacePreset::Subtitling:  return QStringLiteral("Subtitling");
+        case WorkspacePreset::AudioSync:   return QStringLiteral("Audio & Sync");
         case WorkspacePreset::Typesetting: return QStringLiteral("Typesetting");
-        case WorkspacePreset::Karaoke:     return QStringLiteral("Karaoke");
-        case WorkspacePreset::Lua:         return QStringLiteral("Lua");
-        case WorkspacePreset::Review:      return QStringLiteral("Review");
+        case WorkspacePreset::Lua:         return QStringLiteral("Lua & FX");
+        case WorkspacePreset::Review:      return QStringLiteral("Review & Export");
     }
     return QStringLiteral("Subtitling");
 }
@@ -64,8 +64,8 @@ QString workspacePresetName(WorkspacePreset preset) {
 QString workspacePresetKey(WorkspacePreset preset) {
     switch (preset) {
         case WorkspacePreset::Subtitling:  return QStringLiteral("subtitling");
+        case WorkspacePreset::AudioSync:   return QStringLiteral("audio_sync");
         case WorkspacePreset::Typesetting: return QStringLiteral("typesetting");
-        case WorkspacePreset::Karaoke:     return QStringLiteral("karaoke");
         case WorkspacePreset::Lua:         return QStringLiteral("lua");
         case WorkspacePreset::Review:      return QStringLiteral("review");
     }
@@ -74,8 +74,8 @@ QString workspacePresetKey(WorkspacePreset preset) {
 
 WorkspacePreset workspacePresetFromKey(const QString& key) {
     const QString lower = key.trimmed().toLower();
+    if (lower == QLatin1String("audio_sync") || lower == QLatin1String("karaoke")) return WorkspacePreset::AudioSync;
     if (lower == QLatin1String("typesetting")) return WorkspacePreset::Typesetting;
-    if (lower == QLatin1String("karaoke")) return WorkspacePreset::Karaoke;
     if (lower == QLatin1String("lua") || lower == QLatin1String("scripting")) return WorkspacePreset::Lua;
     if (lower == QLatin1String("review")) return WorkspacePreset::Review;
     return WorkspacePreset::Subtitling;
@@ -92,9 +92,9 @@ WorkspaceSwitcherBar::WorkspaceSwitcherBar(QWidget* parent)
 
     m_tabs = {{
         {WorkspacePreset::Subtitling,  QStringLiteral("Subtitling"),      {}},
+        {WorkspacePreset::AudioSync,   QStringLiteral("Audio & Sync"),    {}},
         {WorkspacePreset::Typesetting, QStringLiteral("Typesetting"),     {}},
-        {WorkspacePreset::Karaoke,     QStringLiteral("Karaoke"),         {}},
-        {WorkspacePreset::Lua,         QStringLiteral("Lua"),             {}},
+        {WorkspacePreset::Lua,         QStringLiteral("Lua & FX"),        {}},
         {WorkspacePreset::Review,      QStringLiteral("Review & Export"), {}}
     }};
     recomputeRects();

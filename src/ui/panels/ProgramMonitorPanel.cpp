@@ -891,6 +891,38 @@ void ProgramMonitorPanel::scrubAudioAtMs(int64_t ms, int burstMs) {
     }
 }
 
+void ProgramMonitorPanel::playAudioSliceMs(int64_t startMs, int64_t endMs) {
+    if (endMs <= startMs) {
+        return;
+    }
+    // Prefer zero-latency RAM PCM playback when available; fall back to bounded libmpv playback on Linux/macOS
+    if (m_scrubEngine.hasPcmBuffer() && m_scrubEngine.hasNativeAudioOutput()) {
+        if (m_videoWidget && !m_videoWidget->isPaused()) {
+            m_videoWidget->setPaused(true);
+        }
+        if (m_scrubEngine.playSliceMs(startMs, endMs)) {
+            return;
+        }
+    }
+    if (m_videoWidget && m_videoWidget->isMediaLoaded()) {
+        m_videoWidget->playBoundedSliceMs(startMs, endMs);
+    }
+}
+
+void ProgramMonitorPanel::stopAudioSlice() {
+    m_scrubEngine.stop();
+}
+
+void ProgramMonitorPanel::setVocalFocusEnabled(bool enabled) {
+    if (m_videoWidget) {
+        m_videoWidget->setVocalFocusEnabled(enabled);
+    }
+}
+
+bool ProgramMonitorPanel::isVocalFocusEnabled() const noexcept {
+    return m_videoWidget && m_videoWidget->isVocalFocusEnabled();
+}
+
 void ProgramMonitorPanel::stepFrames(int delta) {
     if (m_videoWidget) {
         m_videoWidget->stepFrames(delta);

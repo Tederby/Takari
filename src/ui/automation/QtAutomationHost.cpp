@@ -521,6 +521,10 @@ std::optional<automation::AudioSelection> QtAutomationHost::audioSelection() {
     return m_snapshot.audioSelection;
 }
 
+const automation::AudioFeaturesSnapshot* QtAutomationHost::audioFeatures() const {
+    return m_snapshot.audioFeatures.get();
+}
+
 std::string QtAutomationHost::fileName() {
     return m_snapshot.fileName;
 }

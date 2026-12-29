@@ -1,15 +1,16 @@
 #pragma once
 
 #include "automation/LuaScriptRegistry.hpp"
+#include "core/AudioSyncAnalyzer.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/KaraokeFxEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/automation/LuaWorkerRunner.hpp"
 #include "ui/automation/QtAutomationHost.hpp"
+#include "ui/panels/AudioSyncWorkbenchPanel.hpp"
 #include "ui/panels/EffectControlsPanel.hpp"
 #include "ui/dialogs/FindReplaceDialog.hpp"
-#include "ui/panels/KaraokeWorkbenchPanel.hpp"
 #include "ui/app/KeymapRegistry.hpp"
 #include "ui/panels/LuaLibraryPanel.hpp"
 #include "ui/panels/LuaStudioPanel.hpp"
@@ -175,11 +176,14 @@ public:
     void liveTrimEndAtPlayhead();
     void addTimelineMarker();
     void tapKaraokeSyllable();
+    void handleKaraokeHoldRelease();
     void addMarkerOrTapKaraoke();
     void jumpToAdjacentMarker(int direction);
     void splitSelectedAtMarkers();
     void setKaraokeTapMode(bool enabled);
     void startKaraokeAutoSyllabify(bool forceAutoSplit = true);
+    void startWordSyncSplit(bool batchSelected = false);
+    void applySmartOnsetPreSplit(bool batchSelected = false);
     void changeKaraokeTagType(core::KaraokeTagType tagType);
     void clearKaraokeTaps();
     void stripKaraokeFromSelected();
@@ -187,6 +191,24 @@ public:
     void applyKaraokeCustomSplit(const QString& delimitedText);
     void shiftKaraokeTiming(int deltaMs);
     void handleKaraokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
+    void handleKaraokeBoundaryDraggedExt(int tapIndex, int64_t newMs, bool rippleShift, bool finalCommit);
+    void handleAudioLineBoundsDragged(int64_t newStartMs, int64_t newEndMs, bool finalCommit);
+    void handleInlineSplitAtTime(int64_t timeMs);
+    void handleInlineMergeDivider(int tapIndex);
+    void handleUnitSplitAtIndex(int unitIndex);
+    void handleUnitMergeWithNext(int unitIndex);
+    void auditionAudioUnit(int unitIndex);
+    void auditionActiveLineSlice(int sliceKind, bool loop = false);
+    void snapActiveLineToKeyframe(bool snapEnd);
+    void applyQuickLeadInOut(bool isLeadOut, int deltaMs);
+    void closeActiveAdjacentGap();
+    void snapActiveLineToSpeech();
+    void openLinearDriftSyncDialog();
+    void openChorusCloneDialog();
+    void openKanjiTimerDialog();
+    void runQuickFxLua(bool isPreview, int scopeMode = 0);
+    void runBuiltInKaraTemplater();
+    void customizeQuickFxInLuaWorkspace();
     void undoKaraokeTap();
     void finalizeKaraokeTap();
     void jumpToAdjacentKeyframe(int direction);
@@ -203,7 +225,7 @@ public:
     [[nodiscard]] RawAssEditorPanel* rawAssEditor() const noexcept { return m_rawAssEditor; }
     [[nodiscard]] TimelinePanel* timeline() const noexcept { return m_timeline; }
     [[nodiscard]] SubtitleGridPanel* gridPanel() const noexcept { return m_gridPanel; }
-    [[nodiscard]] KaraokeWorkbenchPanel* karaokeWorkbench() const noexcept { return m_karaokeWorkbench; }
+    [[nodiscard]] AudioSyncWorkbenchPanel* audioSyncWorkbench() const noexcept { return m_audioSyncWorkbench; }
     [[nodiscard]] QcAuditorPanel* qcPanel() const noexcept { return m_qcPanel; }
     [[nodiscard]] ExportHubPanel* exportPanel() const noexcept { return m_exportPanel; }
     [[nodiscard]] LuaLibraryPanel* luaLibraryPanel() const noexcept { return m_luaLibraryPanel; }
@@ -262,6 +284,7 @@ private:
     void syncLiveAssToPlayer();
     void handleRazorSplit(int row, int64_t ms);
     void loadKaraokeRow(int row, bool forceAutoSplit);
+    void refreshAudioSyncActiveLine();
     void syncKaraokeSessionToModel(const QString& undoDescription, bool updateEndTime);
     void advanceKaraokeToNextLine();
     void applyShuttleKey(int direction, bool slow = false); // -1 = J, 0 = K, +1 = L
@@ -317,6 +340,10 @@ private:
     WorkspacePreset m_workspace{WorkspacePreset::Subtitling};
     QStringList m_recentFiles;
     std::vector<int64_t> m_keyframeTimesMs;
+    std::shared_ptr<media::AudioAnalysisData> m_audioAnalysis;
+    std::vector<core::SpeechRegion> m_speechRegions;
+    std::vector<int64_t> m_vocalOnsetsMs;
+    std::shared_ptr<const automation::AudioFeaturesSnapshot> m_audioFeaturesSnapshot;
 
     int64_t m_playheadMs{0};
     int64_t m_loopInMs{-1};
@@ -326,13 +353,14 @@ private:
 
     core::KaraokeTapSession m_karaokeSession;
     int m_karaokeTargetRow{-1};
+    int m_punchInTargetIndex{-1};
 
     ProgramMonitorPanel* m_programMonitor{nullptr};
     EffectControlsPanel* m_effectControls{nullptr};
     RawAssEditorPanel* m_rawAssEditor{nullptr};
     TimelinePanel* m_timeline{nullptr};
     SubtitleGridPanel* m_gridPanel{nullptr};
-    KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};
+    AudioSyncWorkbenchPanel* m_audioSyncWorkbench{nullptr};
     QcAuditorPanel* m_qcPanel{nullptr};
     ExportHubPanel* m_exportPanel{nullptr};
     LuaLibraryPanel* m_luaLibraryPanel{nullptr};

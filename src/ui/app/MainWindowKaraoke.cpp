@@ -1,12 +1,26 @@
 #include "ui/app/MainWindow.hpp"
 
 #include "core/AssTime.hpp"
+#include "core/AudioSyncAnalyzer.hpp"
 #include "core/TimelineOps.hpp"
+#include "core/TimingProcessor.hpp"
 #include "ui/models/UndoCommands.hpp"
 
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QStatusBar>
+#include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 namespace aegicut::ui {
@@ -41,14 +55,48 @@ void MainWindow::tapKaraokeSyllable() {
                                       : 0;
     const int64_t tapMs = std::max<int64_t>(0, rawMs + latencyOffset);
 
+    // Punch-In Re-Tap mode: update only the targeted syllable boundary without erasing subsequent taps
+    const bool isPunchIn = m_audioSyncWorkbench && m_audioSyncWorkbench->inputMode() == KaraokeInputMode::PunchIn;
+    if (isPunchIn && m_punchInTargetIndex >= 0 &&
+        static_cast<size_t>(m_punchInTargetIndex) < m_karaokeSession.syllableCount()) {
+        if (m_karaokeSession.punchInTap(static_cast<size_t>(m_punchInTargetIndex), core::AssTime(tapMs))) {
+            ++m_punchInTargetIndex;
+            m_timeline->updateKaraokeHud(m_karaokeSession);
+            syncKaraokeSessionToModel(QStringLiteral("Punch-In Karaoke Tap"), m_karaokeSession.isComplete());
+            if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
+                m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
+                scheduleLuaLivePreview();
+            }
+            return;
+        }
+    }
+
     if (m_karaokeSession.tap(core::AssTime(tapMs))) {
         m_timeline->updateKaraokeHud(m_karaokeSession);
         const bool completed = m_karaokeSession.isComplete();
         syncKaraokeSessionToModel(QStringLiteral("Karaoke Beat Tap"), completed);
+        if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
+            m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
+            scheduleLuaLivePreview();
+        }
         if (completed) {
             advanceKaraokeToNextLine();
         }
     }
+}
+
+void MainWindow::handleKaraokeHoldRelease() {
+    if (!m_karaokeSession.isActive() || !m_timeline || !m_timeline->isKaraokeTapMode()) {
+        return;
+    }
+    const int64_t rawMs = (m_programMonitor && m_programMonitor->isMediaLoaded())
+                              ? m_programMonitor->precisePositionMs()
+                              : m_playheadMs;
+    const int64_t latencyOffset = (m_programMonitor && !m_programMonitor->isPaused())
+                                      ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
+                                      : 0;
+    const int64_t relMs = std::max<int64_t>(0, rawMs + latencyOffset);
+    (void)m_karaokeSession.holdReleaseTap(core::AssTime(relMs), 120);
 }
 
 void MainWindow::addMarkerOrTapKaraoke() {
@@ -127,24 +175,49 @@ void MainWindow::loadKaraokeRow(int row, bool forceAutoSplit) {
     }
 
     const std::string plain = ev->visibleText();
-    const auto syllables = core::autoSyllabify(plain);
+    const bool useWordMode = m_audioSyncWorkbench && m_audioSyncWorkbench->activeMode() == AudioSyncMode::WordSync;
+    const auto syllables = useWordMode ? core::autoWordSplit(plain) : core::autoSyllabify(plain);
     if (syllables.empty()) {
         m_karaokeSession.reset();
         m_timeline->updateKaraokeHud(m_karaokeSession);
-        statusBar()->showMessage(QStringLiteral("Active line has no visible text to syllabify."), 3000);
+        statusBar()->showMessage(QStringLiteral("Active line has no visible text to split."), 3000);
         return;
     }
 
+    m_punchInTargetIndex = -1;
     const bool anchorStart =
         m_timeline->isKaraokeAnchorStartEnabled() && (ev->end.milliseconds() > ev->start.milliseconds());
     m_karaokeSession.start(ev->text, syllables, ev->start, ev->end, m_timeline->selectedKaraokeTagType(), anchorStart);
     m_timeline->updateKaraokeHud(m_karaokeSession);
+    refreshAudioSyncActiveLine();
     statusBar()->showMessage(
-        QStringLiteral("Karaoke Tap Ready (Row %1): %2 syllables. Press Space to play & tap [T] per syllable (Shift+T Finish, M Marker).")
+        QStringLiteral("Audio & Sync Ready (Row %1): %2 %3. Press Space to play & tap [T] (Shift+T Finish).")
             .arg(row + 1)
-            .arg(syllables.size()),
+            .arg(syllables.size())
+            .arg(useWordMode ? QStringLiteral("words") : QStringLiteral("syllables")),
         4000
     );
+}
+
+void MainWindow::refreshAudioSyncActiveLine() {
+    if (!m_audioSyncWorkbench || !m_model) {
+        return;
+    }
+    const int row = currentGridSourceRow();
+    const auto* ev = m_model->eventAt(row);
+    if (!ev) {
+        m_audioSyncWorkbench->setActiveLineInfo(0, 0, -1, -1);
+        return;
+    }
+    int64_t prevEnd = -1;
+    int64_t nextStart = -1;
+    if (const auto* prev = m_model->eventAt(row - 1)) {
+        prevEnd = prev->end.milliseconds();
+    }
+    if (const auto* next = m_model->eventAt(row + 1)) {
+        nextStart = next->start.milliseconds();
+    }
+    m_audioSyncWorkbench->setActiveLineInfo(ev->start.milliseconds(), ev->end.milliseconds(), prevEnd, nextStart);
 }
 
 void MainWindow::startKaraokeAutoSyllabify(bool forceAutoSplit) {
@@ -269,6 +342,17 @@ void MainWindow::handleKaraokeChipClicked(int syllableIndex) {
     if (idx < m_karaokeSession.tapTimes().size()) {
         jumpMs = m_karaokeSession.tapTimes()[idx].milliseconds();
     }
+    const bool isPunchIn = m_audioSyncWorkbench && m_audioSyncWorkbench->inputMode() == KaraokeInputMode::PunchIn;
+    if (isPunchIn) {
+        // Non-destructive Punch-In: arm target index WITHOUT erasing later syllable taps!
+        m_punchInTargetIndex = syllableIndex;
+        setPlayheadMs(jumpMs);
+        statusBar()->showMessage(
+            QStringLiteral("Punch-In armed at unit #%1 — tap [T] to adjust locally without clearing later timing").arg(syllableIndex + 1),
+            2500
+        );
+        return;
+    }
     if (m_karaokeSession.rewindToSyllable(idx)) {
         m_timeline->updateKaraokeHud(m_karaokeSession);
         syncKaraokeSessionToModel(QStringLiteral("Rewind Karaoke Syllable"), false);
@@ -330,15 +414,662 @@ void MainWindow::shiftKaraokeTiming(int deltaMs) {
 }
 
 void MainWindow::handleKaraokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit) {
+    handleKaraokeBoundaryDraggedExt(tapIndex, newMs, false, finalCommit);
+}
+
+void MainWindow::handleKaraokeBoundaryDraggedExt(int tapIndex, int64_t newMs, bool rippleShift, bool finalCommit) {
     if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0 || tapIndex < 0) {
         return;
     }
-    if (m_karaokeSession.setBoundaryTime(static_cast<size_t>(tapIndex), core::AssTime(newMs))) {
+    const bool moved = rippleShift
+        ? m_karaokeSession.rippleShiftBoundary(static_cast<size_t>(tapIndex), core::AssTime(newMs))
+        : m_karaokeSession.setBoundaryTime(static_cast<size_t>(tapIndex), core::AssTime(newMs));
+    if (moved) {
         m_timeline->updateKaraokeHud(m_karaokeSession);
         if (finalCommit) {
-            syncKaraokeSessionToModel(QStringLiteral("Adjust Karaoke Syllable Boundary"), m_karaokeSession.isComplete());
+            syncKaraokeSessionToModel(
+                rippleShift ? QStringLiteral("Ripple-Shift Karaoke Dividers")
+                            : QStringLiteral("Adjust Karaoke Syllable Boundary"),
+                m_karaokeSession.isComplete()
+            );
+            if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
+                m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
+                scheduleLuaLivePreview();
+            }
         }
     }
+}
+
+void MainWindow::handleAudioLineBoundsDragged(int64_t newStartMs, int64_t newEndMs, bool finalCommit) {
+    const int row = currentGridSourceRow();
+    const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
+    if (!orig || newEndMs <= newStartMs) {
+        return;
+    }
+    if (!finalCommit) {
+        if (m_audioSyncWorkbench) {
+            m_audioSyncWorkbench->setActiveLineInfo(newStartMs, newEndMs, -1, -1);
+        }
+        return;
+    }
+    core::AssEvent updated = *orig;
+    updated.start = core::AssTime(std::max<int64_t>(0, newStartMs));
+    updated.end = core::AssTime(std::max<int64_t>(updated.start.milliseconds() + 20, newEndMs));
+    if (updated.start == orig->start && updated.end == orig->end) {
+        return;
+    }
+    m_undoStack->push(new EditEventCommand(
+        m_model, row, *orig, updated, QStringLiteral("Audio Sync Line Bounds"), EditMergeGroup::TimelineDrag
+    ));
+    refreshAudioSyncActiveLine();
+    if (m_karaokeTargetRow == row) {
+        loadKaraokeRow(row, false);
+    }
+}
+
+void MainWindow::handleInlineSplitAtTime(int64_t timeMs) {
+    if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0) {
+        return;
+    }
+    const auto& taps = m_karaokeSession.tapTimes();
+    const auto& syls = m_karaokeSession.syllables();
+    for (size_t i = 0; i < syls.size() && i < taps.size(); ++i) {
+        const int64_t t0 = taps[i].milliseconds();
+        const int64_t t1 = (i + 1 < taps.size()) ? taps[i + 1].milliseconds() : m_karaokeSession.effectiveEnd().milliseconds();
+        if (timeMs >= t0 && timeMs < t1 && syls[i].size() >= 2) {
+            handleUnitSplitAtIndex(static_cast<int>(i));
+            return;
+        }
+    }
+}
+
+void MainWindow::handleInlineMergeDivider(int tapIndex) {
+    if (tapIndex <= 0) {
+        return;
+    }
+    handleUnitMergeWithNext(tapIndex - 1);
+}
+
+void MainWindow::handleUnitSplitAtIndex(int unitIndex) {
+    if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0 || unitIndex < 0) {
+        return;
+    }
+    const size_t idx = static_cast<size_t>(unitIndex);
+    if (idx >= m_karaokeSession.syllableCount()) {
+        return;
+    }
+    const std::string& tok = m_karaokeSession.syllables()[idx];
+    if (tok.size() < 2) {
+        return;
+    }
+    // Find UTF-8 codepoint boundary closest to midpoint
+    size_t mid = tok.size() / 2;
+    while (mid < tok.size() && (static_cast<unsigned char>(tok[mid]) & 0xC0u) == 0x80u) {
+        ++mid;
+    }
+    if (mid == 0 || mid >= tok.size()) {
+        mid = tok.size() / 2;
+        while (mid > 0 && (static_cast<unsigned char>(tok[mid]) & 0xC0u) == 0x80u) {
+            --mid;
+        }
+    }
+    if (mid == 0 || mid >= tok.size()) {
+        return;
+    }
+    if (m_karaokeSession.splitSyllableAt(idx, mid)) {
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeSessionToModel(QStringLiteral("Split Karaoke Unit"), m_karaokeSession.isComplete());
+        statusBar()->showMessage(QStringLiteral("Split unit #%1 cleanly").arg(unitIndex + 1), 1800);
+    }
+}
+
+void MainWindow::handleUnitMergeWithNext(int unitIndex) {
+    if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0 || unitIndex < 0) {
+        return;
+    }
+    if (m_karaokeSession.mergeSyllableWithNext(static_cast<size_t>(unitIndex))) {
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeSessionToModel(QStringLiteral("Merge Karaoke Units"), m_karaokeSession.isComplete());
+        statusBar()->showMessage(QStringLiteral("Merged unit #%1 with next").arg(unitIndex + 1), 1800);
+    }
+}
+
+void MainWindow::auditionAudioUnit(int unitIndex) {
+    if (!m_karaokeSession.isActive() || !m_programMonitor || unitIndex < 0) {
+        return;
+    }
+    const size_t idx = static_cast<size_t>(unitIndex);
+    const auto& taps = m_karaokeSession.tapTimes();
+    if (idx >= taps.size()) {
+        return;
+    }
+    const int64_t t0 = taps[idx].milliseconds();
+    const int64_t t1 = (idx + 1 < taps.size()) ? taps[idx + 1].milliseconds() : m_karaokeSession.effectiveEnd().milliseconds();
+    if (t1 > t0) {
+        m_programMonitor->playAudioSliceMs(t0, t1);
+    }
+}
+
+void MainWindow::auditionActiveLineSlice(int sliceKind, bool loop) {
+    const int row = currentGridSourceRow();
+    const auto* ev = m_model ? m_model->eventAt(row) : nullptr;
+    if (!ev || !m_programMonitor) {
+        return;
+    }
+    stopReverseShuttle();
+    const int64_t s = ev->start.milliseconds();
+    const int64_t e = ev->end.milliseconds();
+
+    if (sliceKind == 2 && loop && e > s) {
+        m_loopInMs = s;
+        m_loopOutMs = e;
+        m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
+        m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
+        setPlayheadMs(s);
+        m_programMonitor->setPaused(false);
+        return;
+    }
+
+    int64_t a = s;
+    int64_t b = e;
+    switch (sliceKind) {
+        case 0: // Pre-roll: 500ms before Start -> stops cleanly at Start
+            a = std::max<int64_t>(0, s - 500);
+            b = s;
+            break;
+        case 1: // Head: first 500ms of line
+            a = s;
+            b = std::min(e, s + 500);
+            break;
+        case 2: // Active line
+            a = s;
+            b = e;
+            break;
+        case 3: // Tail: last 500ms of line
+            a = std::max(s, e - 500);
+            b = e;
+            break;
+        case 4: // Post-roll: 500ms after End -> stops cleanly at End+500ms
+            a = e;
+            b = e + 500;
+            break;
+        default:
+            break;
+    }
+    if (b > a) {
+        m_programMonitor->playAudioSliceMs(a, b);
+    }
+}
+
+void MainWindow::startWordSyncSplit(bool batchSelected) {
+    if (!m_model || !m_undoStack) {
+        return;
+    }
+    if (!batchSelected) {
+        const int row = currentGridSourceRow();
+        const auto* ev = m_model->eventAt(row);
+        if (!ev) return;
+        const auto words = core::autoWordSplit(ev->visibleText());
+        if (words.empty()) return;
+        m_karaokeTargetRow = row;
+        m_punchInTargetIndex = -1;
+        const bool anchorStart = m_timeline->isKaraokeAnchorStartEnabled() && (ev->end > ev->start);
+        m_karaokeSession.start(ev->text, words, ev->start, ev->end, m_timeline->selectedKaraokeTagType(), anchorStart);
+        m_timeline->updateKaraokeHud(m_karaokeSession);
+        statusBar()->showMessage(QStringLiteral("Word Sync ready: %1 words").arg(words.size()), 2500);
+        return;
+    }
+
+    // Batch Word Split (non-destructive: skips lines that already have \k timing, 1 atomic undo)
+    const auto rows = selectedRows();
+    if (rows.empty()) return;
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    size_t updatedCount = 0;
+    const auto tagType = m_timeline->selectedKaraokeTagType();
+
+    for (const int r : rows) {
+        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) continue;
+        core::AssEvent ev = after.eventAt(static_cast<size_t>(r));
+        if (ev.type == core::AssEventType::Comment || core::eventHasKaraokeTags(ev.text)) continue;
+        const auto words = core::autoWordSplit(ev.visibleText());
+        if (words.size() < 2) continue;
+        const int64_t durMs = std::max<int64_t>(static_cast<int64_t>(words.size()) * 10, ev.end.milliseconds() - ev.start.milliseconds());
+        std::vector<core::KaraokeSyllable> syls;
+        syls.reserve(words.size());
+        const int totalCs = static_cast<int>((durMs + 5) / 10);
+        int usedCs = 0;
+        for (size_t i = 0; i < words.size(); ++i) {
+            const int cs = (i + 1 == words.size()) ? std::max(1, totalCs - usedCs) : std::max(1, totalCs / static_cast<int>(words.size()));
+            usedCs += cs;
+            syls.push_back(core::KaraokeSyllable{words[i], cs, tagType});
+        }
+        ev.text = core::buildKaraokeAssText(ev.text, syls);
+        ev.dirty = true;
+        after.setEvent(static_cast<size_t>(r), std::move(ev));
+        ++updatedCount;
+    }
+    if (updatedCount == 0) {
+        statusBar()->showMessage(QStringLiteral("No untimed multi-word lines selected for batch split"), 2500);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after),
+        QStringLiteral("Batch Word Split (%1 lines)").arg(updatedCount)
+    ));
+    loadKaraokeRow(currentGridSourceRow(), false);
+    statusBar()->showMessage(QStringLiteral("Batch word-split %1 line(s) (1 atomic undo)").arg(updatedCount), 3000);
+}
+
+void MainWindow::applySmartOnsetPreSplit(bool batchSelected) {
+    if (!m_model || !m_undoStack) {
+        return;
+    }
+    core::AudioFeatureView featView;
+    if (m_audioAnalysis) {
+        featView.durationMs = m_audioAnalysis->durationMs;
+        featView.peaksPerSecond = m_audioAnalysis->peaksPerSecond;
+        featView.peakMax = m_audioAnalysis->peakMax;
+        featView.spectrogramBins = m_audioAnalysis->spectrogramBins;
+        featView.spectrogramColsPerSecond = m_audioAnalysis->spectrogramColumnsPerSecond;
+        featView.spectrogramData = m_audioAnalysis->spectrogramData;
+    }
+
+    const auto rows = batchSelected ? selectedRows() : std::vector<int>{currentGridSourceRow()};
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    size_t count = 0;
+    const auto tagType = m_timeline->selectedKaraokeTagType();
+    const bool wordMode = m_audioSyncWorkbench && m_audioSyncWorkbench->activeMode() == AudioSyncMode::WordSync;
+
+    for (const int r : rows) {
+        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) continue;
+        core::AssEvent ev = after.eventAt(static_cast<size_t>(r));
+        if (ev.type == core::AssEventType::Comment) continue;
+        if (batchSelected && core::eventHasKaraokeTags(ev.text)) continue; // Protect timed lines in batch mode
+
+        const auto units = wordMode ? core::autoWordSplit(ev.visibleText()) : core::autoSyllabify(ev.visibleText());
+        if (units.empty()) continue;
+
+        const auto bounds = core::suggestSyllableBoundaries(
+            featView, ev.start.milliseconds(), ev.end.milliseconds(), units.size()
+        );
+        if (bounds.size() != units.size() + 1) continue;
+
+        std::vector<core::KaraokeSyllable> syls;
+        syls.reserve(units.size());
+        for (size_t i = 0; i < units.size(); ++i) {
+            const int cs = static_cast<int>(std::max<int64_t>(1, (bounds[i + 1] - bounds[i] + 5) / 10));
+            syls.push_back(core::KaraokeSyllable{units[i], cs, tagType});
+        }
+        ev.text = core::buildKaraokeAssText(ev.text, syls);
+        ev.dirty = true;
+        after.setEvent(static_cast<size_t>(r), std::move(ev));
+        ++count;
+    }
+    if (count == 0) {
+        statusBar()->showMessage(QStringLiteral("No eligible lines for Smart Onset Pre-Split"), 2500);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after),
+        QStringLiteral("Smart Onset Pre-Split (%1 line%2)").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
+    ));
+    loadKaraokeRow(currentGridSourceRow(), false);
+    statusBar()->showMessage(QStringLiteral("Placed onset-assisted dividers on %1 line(s) (Ctrl+Z to undo)").arg(count), 3500);
+}
+
+void MainWindow::snapActiveLineToKeyframe(bool snapEnd) {
+    const int row = currentGridSourceRow();
+    const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
+    if (!orig || m_keyframeTimesMs.empty()) {
+        statusBar()->showMessage(QStringLiteral("No video keyframes available to snap"), 2000);
+        return;
+    }
+    const int64_t refMs = snapEnd ? orig->end.milliseconds() : orig->start.milliseconds();
+    int64_t bestKf = -1;
+    int64_t bestDist = 450;
+    for (const int64_t kf : m_keyframeTimesMs) {
+        const int64_t d = std::abs(kf - refMs);
+        if (d < bestDist) {
+            bestDist = d;
+            bestKf = kf;
+        }
+    }
+    if (bestKf < 0) {
+        statusBar()->showMessage(QStringLiteral("No video keyframe within ±450ms"), 2000);
+        return;
+    }
+    core::AssEvent updated = *orig;
+    if (snapEnd) {
+        updated.end = core::AssTime(std::max<int64_t>(orig->start.milliseconds() + 20, bestKf));
+    } else {
+        updated.start = core::AssTime(std::min<int64_t>(bestKf, std::max<int64_t>(0, orig->end.milliseconds() - 20)));
+    }
+    if (updated.start == orig->start && updated.end == orig->end) return;
+    m_undoStack->push(new EditEventCommand(
+        m_model, row, *orig, updated,
+        snapEnd ? QStringLiteral("Snap End to Keyframe") : QStringLiteral("Snap Start to Keyframe")
+    ));
+    refreshAudioSyncActiveLine();
+}
+
+void MainWindow::applyQuickLeadInOut(bool isLeadOut, int deltaMs) {
+    const int row = currentGridSourceRow();
+    const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
+    if (!orig) return;
+    core::AssEvent updated = *orig;
+    if (isLeadOut) {
+        updated.end = core::AssTime(orig->end.milliseconds() + std::max(0, deltaMs));
+    } else {
+        updated.start = core::AssTime(std::max<int64_t>(0, orig->start.milliseconds() - std::max(0, deltaMs)));
+    }
+    if (updated.start == orig->start && updated.end == orig->end) return;
+    m_undoStack->push(new EditEventCommand(
+        m_model, row, *orig, updated,
+        isLeadOut ? QStringLiteral("Apply Lead-Out") : QStringLiteral("Apply Lead-In")
+    ));
+    refreshAudioSyncActiveLine();
+}
+
+void MainWindow::closeActiveAdjacentGap() {
+    const int row = currentGridSourceRow();
+    const auto* cur = m_model ? m_model->eventAt(row) : nullptr;
+    const auto* next = m_model ? m_model->eventAt(row + 1) : nullptr;
+    if (!cur || !next || next->start <= cur->end) {
+        statusBar()->showMessage(QStringLiteral("No positive gap to next line"), 2000);
+        return;
+    }
+    const int64_t gap = next->start.milliseconds() - cur->end.milliseconds();
+    if (gap > 1500) {
+        statusBar()->showMessage(QStringLiteral("Gap (%1ms) exceeds 1500ms safety limit").arg(gap), 2500);
+        return;
+    }
+    core::AssEvent updated = *cur;
+    updated.end = next->start;
+    m_undoStack->push(new EditEventCommand(m_model, row, *cur, updated, QStringLiteral("Close Gap to Next Line")));
+    refreshAudioSyncActiveLine();
+}
+
+void MainWindow::snapActiveLineToSpeech() {
+    const int row = currentGridSourceRow();
+    const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
+    if (!orig || m_speechRegions.empty()) {
+        statusBar()->showMessage(QStringLiteral("Load audio/video first to detect speech regions (VAD)"), 2500);
+        return;
+    }
+    const auto snap = core::snapLineToSpeech(m_speechRegions, orig->start.milliseconds(), orig->end.milliseconds(), 80, 120);
+    if (!snap.changed) {
+        statusBar()->showMessage(QStringLiteral("Line already aligned to detected speech region"), 2000);
+        return;
+    }
+    core::AssEvent updated = *orig;
+    updated.start = core::AssTime(snap.startMs);
+    updated.end = core::AssTime(snap.endMs);
+    m_undoStack->push(new EditEventCommand(m_model, row, *orig, updated, QStringLiteral("Snap Line to Speech (VAD)")));
+    refreshAudioSyncActiveLine();
+}
+
+void MainWindow::openLinearDriftSyncDialog() {
+    if (!m_model || m_model->rowCount() == 0) return;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("2-Point Linear Drift Sync (Non-Destructive)"));
+    dlg.setMinimumWidth(420);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* info = new QLabel(
+        QStringLiteral("Align constant offset + linear drift (e.g. CD FLAC vs MV, TV vs Blu-ray) in 1 atomic undo.\n"
+                       "Enter two known reference timestamps (Anchor 1 near start, Anchor 2 near end):"),
+        &dlg
+    );
+    info->setWordWrap(true);
+    lay->addWidget(info);
+
+    const auto* firstEv = m_model->eventAt(0);
+    const auto* lastEv = m_model->eventAt(m_model->rowCount() - 1);
+    auto* form = new QFormLayout();
+    auto* orig1Edit = new QLineEdit(QString::fromStdString(firstEv ? firstEv->start.toString() : "0:00:00.00"), &dlg);
+    auto* tgt1Edit = new QLineEdit(orig1Edit->text(), &dlg);
+    auto* orig2Edit = new QLineEdit(QString::fromStdString(lastEv ? lastEv->start.toString() : "0:01:00.00"), &dlg);
+    auto* tgt2Edit = new QLineEdit(orig2Edit->text(), &dlg);
+    auto* selOnlyCheck = new QCheckBox(QStringLiteral("Apply to selected rows only (unchecked = all Dialogue lines)"), &dlg);
+    form->addRow(QStringLiteral("Anchor 1 Original:"), orig1Edit);
+    form->addRow(QStringLiteral("Anchor 1 Target:"), tgt1Edit);
+    form->addRow(QStringLiteral("Anchor 2 Original:"), orig2Edit);
+    form->addRow(QStringLiteral("Anchor 2 Target:"), tgt2Edit);
+    form->addRow(QString(), selOnlyCheck);
+    lay->addLayout(form);
+
+    auto* previewLbl = new QLabel(&dlg);
+    previewLbl->setObjectName(QStringLiteral("subtleLabel"));
+    lay->addWidget(previewLbl);
+
+    auto updatePreview = [&]() {
+        const auto o1 = core::AssTime::parseFlexible(orig1Edit->text().toStdString());
+        const auto t1 = core::AssTime::parseFlexible(tgt1Edit->text().toStdString());
+        const auto o2 = core::AssTime::parseFlexible(orig2Edit->text().toStdString());
+        const auto t2 = core::AssTime::parseFlexible(tgt2Edit->text().toStdString());
+        if (!o1 || !t1 || !o2 || !t2) {
+            previewLbl->setText(QStringLiteral("Enter valid ASS timestamps (e.g. 0:00:12.50)"));
+            return;
+        }
+        const auto p = core::computeLinearDriftSync(o1->milliseconds(), t1->milliseconds(), o2->milliseconds(), t2->milliseconds());
+        if (!p.valid) {
+            previewLbl->setText(QStringLiteral("Anchors invalid or inverted."));
+            return;
+        }
+        previewLbl->setText(QStringLiteral("Scale: %1x  •  Offset: %2 ms")
+                                .arg(p.scale, 0, 'f', 5)
+                                .arg(p.offsetMs, 0, 'f', 1));
+    };
+    connect(orig1Edit, &QLineEdit::textChanged, &dlg, updatePreview);
+    connect(tgt1Edit, &QLineEdit::textChanged, &dlg, updatePreview);
+    connect(orig2Edit, &QLineEdit::textChanged, &dlg, updatePreview);
+    connect(tgt2Edit, &QLineEdit::textChanged, &dlg, updatePreview);
+    updatePreview();
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const auto o1 = core::AssTime::parseFlexible(orig1Edit->text().toStdString());
+    const auto t1 = core::AssTime::parseFlexible(tgt1Edit->text().toStdString());
+    const auto o2 = core::AssTime::parseFlexible(orig2Edit->text().toStdString());
+    const auto t2 = core::AssTime::parseFlexible(tgt2Edit->text().toStdString());
+    if (!o1 || !t1 || !o2 || !t2) return;
+    const auto params = core::computeLinearDriftSync(o1->milliseconds(), t1->milliseconds(), o2->milliseconds(), t2->milliseconds());
+    if (!params.valid) return;
+
+    std::vector<size_t> targets;
+    if (selOnlyCheck->isChecked()) {
+        for (const int r : selectedRows()) {
+            if (r >= 0) targets.push_back(static_cast<size_t>(r));
+        }
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const size_t nMod = core::applyLinearDriftSync(after, params, targets, true);
+    if (nMod == 0) return;
+
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after),
+        QStringLiteral("2-Point Linear Drift Sync (%1 lines)").arg(nMod)
+    ));
+    refreshAudioSyncActiveLine();
+    statusBar()->showMessage(QStringLiteral("Applied 2-Point Linear Drift Sync to %1 line(s)").arg(nMod), 3500);
+}
+
+void MainWindow::openChorusCloneDialog() {
+    const int srcRow = currentGridSourceRow();
+    const auto* srcEv = m_model ? m_model->eventAt(srcRow) : nullptr;
+    if (!srcEv || !core::eventHasKaraokeTags(srcEv->text)) {
+        statusBar()->showMessage(QStringLiteral("Select a timed \\k/\\kf chorus line first to clone its rhythm"), 3000);
+        return;
+    }
+
+    core::AudioFeatureView featView;
+    const core::AudioFeatureView* audioPtr = nullptr;
+    if (m_audioAnalysis) {
+        featView.durationMs = m_audioAnalysis->durationMs;
+        featView.peaksPerSecond = m_audioAnalysis->peaksPerSecond;
+        featView.peakMax = m_audioAnalysis->peakMax;
+        featView.spectrogramBins = m_audioAnalysis->spectrogramBins;
+        featView.spectrogramColsPerSecond = m_audioAnalysis->spectrogramColumnsPerSecond;
+        featView.spectrogramData = m_audioAnalysis->spectrogramData;
+        audioPtr = &featView;
+    }
+
+    const auto matches = core::findMatchingChorusLines(m_model->document(), static_cast<size_t>(srcRow), audioPtr, 0.70);
+    if (matches.empty()) {
+        statusBar()->showMessage(QStringLiteral("No repeating chorus/verse lines found matching this lyric"), 3000);
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Clone Chorus Rhythm (Non-Destructive Preview)"));
+    dlg.setMinimumSize(480, 300);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* lbl = new QLabel(
+        QStringLiteral("Source Row #%1: \"%2\"\nSelect target lines to receive this line's \\k rhythm (already-timed lines are unchecked by default):")
+            .arg(srcRow + 1)
+            .arg(QString::fromStdString(srcEv->visibleText())),
+        &dlg
+    );
+    lbl->setWordWrap(true);
+    lay->addWidget(lbl);
+
+    auto* list = new QListWidget(&dlg);
+    for (const auto& m : matches) {
+        const auto* ev = m_model->eventAt(static_cast<int>(m.targetRow));
+        if (!ev) continue;
+        const QString itemText = QStringLiteral("Row #%1 [%2]  (Match %3%, shift %4%5ms)%6 — %7")
+                                     .arg(m.targetRow + 1)
+                                     .arg(QString::fromStdString(ev->start.toString()))
+                                     .arg(static_cast<int>(std::lround(m.combinedScore * 100.0)))
+                                     .arg(m.suggestedShiftMs >= 0 ? QStringLiteral("+") : QString())
+                                     .arg(m.suggestedShiftMs)
+                                     .arg(m.alreadyTimed ? QStringLiteral(" [TIMED]") : QString())
+                                     .arg(QString::fromStdString(ev->visibleText()));
+        auto* it = new QListWidgetItem(itemText, list);
+        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+        it->setCheckState(m.alreadyTimed ? Qt::Unchecked : Qt::Checked);
+        it->setData(Qt::UserRole, static_cast<int>(m.targetRow));
+        it->setData(Qt::UserRole + 1, static_cast<qlonglong>(m.suggestedShiftMs));
+    }
+    lay->addWidget(list, 1);
+
+    auto* applyAudioShiftCheck = new QCheckBox(QStringLiteral("Also apply suggested audio cross-correlation shift (ms)"), &dlg);
+    applyAudioShiftCheck->setChecked(audioPtr != nullptr);
+    auto* scaleDurCheck = new QCheckBox(QStringLiteral("Scale rhythm proportionally to target line's existing duration"), &dlg);
+    lay->addWidget(applyAudioShiftCheck);
+    lay->addWidget(scaleDurCheck);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const auto pattern = core::extractKaraokeRhythm(*srcEv);
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    size_t clonedCount = 0;
+
+    for (int i = 0; i < list->count(); ++i) {
+        const auto* it = list->item(i);
+        if (!it || it->checkState() != Qt::Checked) continue;
+        const size_t targetRow = static_cast<size_t>(it->data(Qt::UserRole).toInt());
+        if (targetRow >= after.eventCount()) continue;
+        core::AssEvent ev = after.eventAt(targetRow);
+        if (applyAudioShiftCheck->isChecked()) {
+            const int64_t shiftMs = static_cast<int64_t>(it->data(Qt::UserRole + 1).toLongLong());
+            if (shiftMs != 0) {
+                ev.start = core::AssTime(std::max<int64_t>(0, ev.start.milliseconds() + shiftMs));
+                ev.end = core::AssTime(std::max<int64_t>(ev.start.milliseconds() + 20, ev.end.milliseconds() + shiftMs));
+            }
+        }
+        ev = core::applyKaraokeRhythm(ev, pattern, scaleDurCheck->isChecked());
+        after.setEvent(targetRow, std::move(ev));
+        ++clonedCount;
+    }
+
+    if (clonedCount == 0) return;
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model, std::move(before), std::move(after),
+        QStringLiteral("Clone Chorus Rhythm (%1 lines)").arg(clonedCount)
+    ));
+    statusBar()->showMessage(QStringLiteral("Cloned karaoke rhythm to %1 matching chorus line(s) (1 atomic undo)").arg(clonedCount), 4000);
+}
+
+void MainWindow::openKanjiTimerDialog() {
+    const int srcRow = currentGridSourceRow();
+    const auto* srcEv = m_model ? m_model->eventAt(srcRow) : nullptr;
+    if (!srcEv || !core::eventHasKaraokeTags(srcEv->text)) {
+        statusBar()->showMessage(QStringLiteral("Select a timed Kana/Romaji \\k line first to map onto Kanji"), 3000);
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Kanji / Furigana Timer"));
+    dlg.setMinimumWidth(440);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* info = new QLabel(
+        QStringLiteral("Map timed syllables from Row #%1 onto Kanji groups separated by '|' (e.g. 漢|字|の|風).\n"
+                       "Produces Aegisub karaskel-compatible `kanji|furi` ruby tokens conserving exact total duration:")
+            .arg(srcRow + 1),
+        &dlg
+    );
+    info->setWordWrap(true);
+    lay->addWidget(info);
+
+    auto* kanjiEdit = new QLineEdit(&dlg);
+    kanjiEdit->setPlaceholderText(QStringLiteral("Enter Kanji groups separated by '|' e.g. 漢字|の|風"));
+    if (const auto* nextEv = m_model->eventAt(srcRow + 1)) {
+        const auto autoGroups = core::autoSyllabify(nextEv->visibleText());
+        kanjiEdit->setText(QString::fromStdString(core::formatPipeSyllables(autoGroups)));
+    }
+    auto* rubyCheck = new QCheckBox(QStringLiteral("Attach Furigana markup (`kanji|furi`) for karaskel.lua"), &dlg);
+    rubyCheck->setChecked(true);
+    auto* insertNewCheck = new QCheckBox(QStringLiteral("Insert as new Kanji line below (non-destructive, keeps source Kana line)"), &dlg);
+    insertNewCheck->setChecked(true);
+
+    lay->addWidget(kanjiEdit);
+    lay->addWidget(rubyCheck);
+    lay->addWidget(insertNewCheck);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const auto groups = core::parsePipeSyllables(kanjiEdit->text().toStdString());
+    if (groups.empty()) return;
+    const auto timedKana = core::parseKaraokeSyllables(srcEv->text);
+    const auto mapped = core::mapKanjiSyllables(timedKana, groups, {}, rubyCheck->isChecked());
+    if (mapped.empty()) return;
+
+    core::AssEvent kanjiEv = *srcEv;
+    kanjiEv.text = core::buildKaraokeAssText(srcEv->text, mapped);
+    kanjiEv.dirty = true;
+
+    if (insertNewCheck->isChecked()) {
+        m_undoStack->push(new InsertEventCommand(
+            m_model, srcRow + 1, kanjiEv, QStringLiteral("Kanji Timer: Insert Timed Kanji Line")
+        ));
+        selectRow(srcRow + 1);
+    } else {
+        m_undoStack->push(new EditEventCommand(
+            m_model, srcRow, *srcEv, kanjiEv, QStringLiteral("Kanji Timer: Map Line")
+        ));
+    }
+    statusBar()->showMessage(QStringLiteral("Mapped %1 timed syllables onto %2 Kanji group(s)")
+                                 .arg(timedKana.size()).arg(mapped.size()), 3500);
 }
 
 void MainWindow::undoKaraokeTap() {

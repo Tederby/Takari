@@ -98,6 +98,10 @@ public:
     [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept;
     void setAudioScrubData(int sampleRate, std::shared_ptr<const std::vector<int16_t>> pcm16);
     void scrubAudioAtMs(int64_t ms, int burstMs = 70);
+    void playAudioSliceMs(int64_t startMs, int64_t endMs);
+    void stopAudioSlice();
+    void setVocalFocusEnabled(bool enabled);
+    [[nodiscard]] bool isVocalFocusEnabled() const noexcept;
     void stepFrames(int delta);
     void setPlaybackSpeed(double speed);
 

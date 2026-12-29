@@ -388,9 +388,9 @@ void MainWindow::setupMenusAndToolbar() {
     auto* windowMenu = menuBar()->addMenu(QStringLiteral("&Window"));
     auto* wsMenu = windowMenu->addMenu(QStringLiteral("&Workspaces"));
     wsMenu->addAction(QStringLiteral("&Subtitling (Default)"), this, [this]() { setWorkspacePreset(WorkspacePreset::Subtitling); });
+    wsMenu->addAction(QStringLiteral("&Audio && Sync"), this, [this]() { setWorkspacePreset(WorkspacePreset::AudioSync); });
     wsMenu->addAction(QStringLiteral("&Typesetting"), this, [this]() { setWorkspacePreset(WorkspacePreset::Typesetting); });
-    wsMenu->addAction(QStringLiteral("&Karaoke"), this, [this]() { setWorkspacePreset(WorkspacePreset::Karaoke); });
-    wsMenu->addAction(QStringLiteral("&Lua / Automation"), this, [this]() { setWorkspacePreset(WorkspacePreset::Lua); });
+    wsMenu->addAction(QStringLiteral("&Lua && FX"), this, [this]() { setWorkspacePreset(WorkspacePreset::Lua); });
     wsMenu->addAction(QStringLiteral("&Review && Export"), this, [this]() { setWorkspacePreset(WorkspacePreset::Review); });
     windowMenu->addSeparator();
     windowMenu->addAction(m_effectDock->toggleViewAction());

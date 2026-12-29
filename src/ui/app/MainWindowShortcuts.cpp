@@ -70,6 +70,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         if (ke->key() == Qt::Key_K && !ke->isAutoRepeat()) {
             m_keyKHeld = false;
         }
+        if (ke->key() == Qt::Key_T && !ke->isAutoRepeat() && !isTextInputFocused() &&
+            m_audioSyncWorkbench && m_audioSyncWorkbench->inputMode() == KaraokeInputMode::HoldToSing) {
+            handleKaraokeHoldRelease();
+        }
         if (ke->key() == Qt::Key_Alt && m_altConsumedByShortcutOrWheel) {
             m_altConsumedByShortcutOrWheel = false;
             return true;
@@ -471,21 +475,11 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             break;
         }
         case ShortcutAction::AegisubPlayBeforeStart: {
-            const int row = currentGridSourceRow();
-            if (const auto* ev = m_model->eventAt(row)) {
-                stopReverseShuttle();
-                setPlayheadMs(std::max<int64_t>(0, ev->start.milliseconds() - 500));
-                m_programMonitor->setPaused(false);
-            }
+            auditionActiveLineSlice(0, false);
             break;
         }
         case ShortcutAction::AegisubPlayAfterEnd: {
-            const int row = currentGridSourceRow();
-            if (const auto* ev = m_model->eventAt(row)) {
-                stopReverseShuttle();
-                setPlayheadMs(ev->end.milliseconds());
-                m_programMonitor->setPaused(false);
-            }
+            auditionActiveLineSlice(4, false);
             break;
         }
         case ShortcutAction::AegisubCommitAndNext:

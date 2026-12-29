@@ -18,7 +18,7 @@ void MainWindow::resetPremiereLayout() {
 void MainWindow::resetActiveWorkspaceLayout() {
     if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
         QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-        settings.remove(QStringLiteral("workspaces/v3/%1/state").arg(workspacePresetKey(m_workspace)));
+        settings.remove(QStringLiteral("workspaces/v4/%1/state").arg(workspacePresetKey(m_workspace)));
     }
     applyWorkspaceLayout(m_workspace);
     statusBar()->showMessage(QStringLiteral("Reset %1 workspace layout").arg(workspacePresetName(m_workspace)), 2000);
@@ -31,10 +31,12 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
     if (m_workspace != preset) {
         saveWorkspaceState();
     }
-    // Disarm intrusive Karaoke Tap Mode when leaving Karaoke workspace so shortcuts never leak
-    if (m_workspace == WorkspacePreset::Karaoke && preset != WorkspacePreset::Karaoke &&
-        m_timeline && m_timeline->isKaraokeTapMode()) {
-        setKaraokeTapMode(false);
+    // Disarm intrusive Karaoke Tap Mode & Quick FX preview when leaving Audio & Sync workspace
+    if (m_workspace == WorkspacePreset::AudioSync && preset != WorkspacePreset::AudioSync) {
+        if (m_timeline && m_timeline->isKaraokeTapMode()) {
+            setKaraokeTapMode(false);
+        }
+        clearLuaLivePreview();
     }
 
     // Clear non-destructive Lua Live Preview when leaving Lua workspace
@@ -54,7 +56,7 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
 
     // Apply workspace-specific ergonomic defaults
     if (m_timeline && m_timeline->canvas()) {
-        if (preset == WorkspacePreset::Karaoke) {
+        if (preset == WorkspacePreset::AudioSync) {
             m_timeline->canvas()->setAudioLaneHeight(100);
         } else if (preset == WorkspacePreset::Typesetting) {
             m_timeline->canvas()->setAudioLaneHeight(50);
@@ -62,10 +64,14 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
             m_timeline->canvas()->setAudioLaneHeight(58);
         }
     }
-    if (preset == WorkspacePreset::Karaoke) {
+    if (preset == WorkspacePreset::AudioSync) {
         const int cur = currentGridSourceRow();
+        refreshAudioSyncActiveLine();
         if (cur >= 0) {
             loadKaraokeRow(cur, false);
+        }
+        if (m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
+            scheduleLuaLivePreview();
         }
     }
     if (preset == WorkspacePreset::Review) {
@@ -175,10 +181,10 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             resizeDocks({m_timelineDock}, {195}, Qt::Vertical);
             break;
         }
-        case WorkspacePreset::Karaoke: {
-            // Rebuilt Karaoke Studio workspace:
-            // Right side: Spacious 2-tab Karaoke Studio (Auto-Zoomed Waveform + Fansub FX)
-            // Bottom: Full-width Timeline + tabbed Subtitle Grid
+        case WorkspacePreset::AudioSync: {
+            // Precision Audio & Sync workspace:
+            // Right side (wide dominant share): Audio & Sync Workbench (Zoomed Waveform/Spectrogram + 3 Timing Modes + Lua Quick FX)
+            // Bottom: Full-width Tabbed Timeline & Subtitle Grid
             addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
             addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
@@ -203,8 +209,8 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_karaokeDock->raise();
             m_timelineDock->raise();
 
-            resizeDocks({m_karaokeDock}, {520}, Qt::Horizontal);
-            resizeDocks({m_timelineDock}, {245}, Qt::Vertical);
+            resizeDocks({m_karaokeDock}, {620}, Qt::Horizontal);
+            resizeDocks({m_timelineDock}, {230}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Lua: {
@@ -278,7 +284,7 @@ void MainWindow::saveWorkspaceState() const {
         return;
     }
     QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-    settings.setValue(QStringLiteral("workspaces/v3/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
+    settings.setValue(QStringLiteral("workspaces/v4/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
 }
 
 bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
@@ -286,7 +292,7 @@ bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
         return false;
     }
     QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-    const QByteArray state = settings.value(QStringLiteral("workspaces/v3/%1/state").arg(workspacePresetKey(preset))).toByteArray();
+    const QByteArray state = settings.value(QStringLiteral("workspaces/v4/%1/state").arg(workspacePresetKey(preset))).toByteArray();
     if (state.isEmpty()) {
         return false;
     }

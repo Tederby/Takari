@@ -758,13 +758,13 @@ private slots:
         // 1. Default workspace is Subtitling; switching presets updates switcher, audio lane & translation ref
         QCOMPARE(win.activeWorkspace(), WorkspacePreset::Subtitling);
         QVERIFY(win.workspaceSwitcher() != nullptr);
-        QVERIFY(win.karaokeWorkbench() != nullptr);
+        QVERIFY(win.audioSyncWorkbench() != nullptr);
         QVERIFY(win.gridPanel() != nullptr);
 
-        win.setWorkspacePreset(WorkspacePreset::Karaoke, false);
-        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Karaoke);
+        win.setWorkspacePreset(WorkspacePreset::AudioSync, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::AudioSync);
         QVERIFY(win.timeline()->canvas()->audioLaneHeight() >= 100);
-        QVERIFY(win.karaokeWorkbench()->zoomedAudio() != nullptr);
+        QVERIFY(win.audioSyncWorkbench()->zoomedAudio() != nullptr);
 
         win.setWorkspacePreset(WorkspacePreset::Review, false);
         QCOMPARE(win.activeWorkspace(), WorkspacePreset::Review);
@@ -1075,13 +1075,52 @@ private slots:
         win.undoStack()->undo();
         QCOMPARE(win.model()->rowCount(), rowsBeforePreview);
 
-        // 10. Regression guard: window minimumSizeHint height must stay compact across ALL 5 workspaces
+        // 10. Wave B Audio & Sync Workspace (Dialogue Sync, Word Sync, Syllable/Karaoke, Quick FX Lua Live Preview + Revert)
+        win.setWorkspacePreset(WorkspacePreset::AudioSync, false);
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::AudioSync);
+        QCOMPARE(workspacePresetFromKey(QStringLiteral("karaoke")), WorkspacePreset::AudioSync);
+        QVERIFY(win.audioSyncWorkbench() != nullptr);
+        QVERIFY(win.audioSyncWorkbench()->zoomedAudio() != nullptr);
+
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:01.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:03.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Hello Takari world"));
+
+        // Word Sync split & Smart Onset Pre-Split
+        win.audioSyncWorkbench()->setActiveMode(AudioSyncMode::WordSync);
+        win.startWordSyncSplit(false);
+        QCOMPARE(win.audioSyncWorkbench()->wordStrip()->chipCount(), size_t{3});
+        win.applySmartOnsetPreSplit(false);
+        QVERIFY(win.model()->eventAt(0)->text.find("\\kf") != std::string::npos);
+
+        // Quick FX (Lua) Live Preview (non-destructive) -> Apply (atomic undo) -> Revert FX
+        win.audioSyncWorkbench()->selectLuaFxCategoryFilter(QStringLiteral("word-fx"));
+        win.audioSyncWorkbench()->setActiveMode(AudioSyncMode::QuickFxLua);
+        const int rowsPreQuickFx = win.model()->rowCount();
+        const int undoPreQuickFx = win.undoStack()->index();
+        win.runQuickFxLua(true, 0);
+        QVERIFY(win.hasActiveLuaPreview());
+        QCOMPARE(win.model()->rowCount(), rowsPreQuickFx);
+        QCOMPARE(win.undoStack()->index(), undoPreQuickFx);
+
+        win.runQuickFxLua(false, 0);
+        QVERIFY(!win.hasActiveLuaPreview());
+        QVERIFY(win.model()->rowCount() > rowsPreQuickFx);
+        QCOMPARE(win.undoStack()->index(), undoPreQuickFx + 1);
+
+        const QString quickFxId = win.audioSyncWorkbench()->selectedQuickFxId();
+        win.revertActiveLuaScriptFx(quickFxId);
+        QCOMPARE(win.model()->rowCount(), rowsPreQuickFx);
+
+        // 11. Regression guard: window minimumSizeHint height must stay compact across ALL 5 workspaces
         //     (prevents QMainWindow vertical overflow past screen bottom on 1080p@125% DPI / top-taskbar setups)
         win.luaStudioPanel()->visualBuilder()->liveLuaPreview()->setVisible(true);
         for (const WorkspacePreset ws : {
                  WorkspacePreset::Subtitling,
+                 WorkspacePreset::AudioSync,
                  WorkspacePreset::Typesetting,
-                 WorkspacePreset::Karaoke,
                  WorkspacePreset::Lua,
                  WorkspacePreset::Review}) {
             win.setWorkspacePreset(ws, false);

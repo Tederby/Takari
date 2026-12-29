@@ -14,10 +14,10 @@ Takari is a native subtitle and karaoke editor that combines full Aegisub `.ass`
 ### Workspace Presets
 Switch workspaces from the centered **Workspace Switcher** bar in the top toolbar or via **Window → Workspaces**:
 1. **Subtitling** *(Default)* — Balanced layout for film, anime, and YouTube dialogue timing: Properties (left), Program Monitor (center), Subtitle Editor (right), and full-height tabbed **Timeline / Subtitle Grid** across the bottom.
-2. **Typesetting** — Enlarged Program Monitor with the **Visual Typesetting** toolbar automatically shown, paired with Properties + Subtitle Editor on the right and tabbed **Timeline / Subtitle Grid** below.
-3. **Karaoke** — Activates the dockable **Karaoke Studio** (Timing + Fansub FX tabs) alongside tabbed **Timeline / Subtitle Grid** below.
-4. **Lua** — Dedicated Dual-Mode Lua Automation & FX Studio workspace: **Lua Library & Reactive Parameters** (left), **Program Monitor** with live non-destructive preview (center), **Lua Studio** (`Code Mode` IDE + `Visual Builder` pipeline + Console on the right), and tabbed **Timeline / Subtitle Grid** below.
-5. **Review** *(Review & Export)* — Dedicated finishing workspace combining the **QC Auditor** dock (left), **Export Hub** dock (right), and tabbed **Subtitle Grid / Timeline** below.
+2. **Audio & Sync** — Universal precision audio-first workspace combining a high-resolution **Waveform / Vocal Spectrogram / Hybrid Overlay** stage with 4 modes: **Dialogue Sync** (Aegisub Audio Box++, keyframe snapping, VAD snap-to-speech, 2-point linear drift), **Word Sync** (YouTube/Reels/Podcast word-by-word captions), **Syllable / Karaoke** (MV/OP-ED Tap / Hold-to-Sing / Punch-In, Onset Pre-Split, Chorus Rhythm Clone, Kanji/Furigana Timer), and **Quick FX (Lua)** with live non-destructive preview.
+3. **Typesetting** — Enlarged Program Monitor with the **Visual Typesetting** toolbar automatically shown, paired with Properties + Subtitle Editor on the right and tabbed **Timeline / Subtitle Grid** below.
+4. **Lua & FX** — Dedicated Dual-Mode Lua Automation & FX Studio workspace: **Lua Library & Reactive Parameters** (left), **Program Monitor** with live non-destructive preview (center), **Lua Studio** (`Code Mode` IDE + `Visual Builder` pipeline + Console on the right), and tabbed **Timeline / Subtitle Grid** below.
+5. **Review & Export** — Dedicated finishing workspace combining the **QC Auditor** dock (left), **Export Hub** dock (right), and tabbed **Subtitle Grid / Timeline** below.
 
 Each workspace remembers its custom dock sizes and visibility across sessions. Use **Window → Reset Current Workspace Layout** to restore defaults, or press **`` ` `` / `~`** to maximize/restore the panel currently under your mouse cursor.
 
@@ -147,26 +147,27 @@ All visual gizmo drags preview live in `libmpv`/`libass`, support **persistent m
 
 ---
 
-## 5. Karaoke Studio & LuaJIT Style/FX Scripts
+## 5. Audio & Sync Workbench & Unified Lua FX
 
-Switch to the **Karaoke** workspace (or open **Window → Karaoke Studio**) to access syllable timing tools and non-destructive Karaoke FX without cluttering the main Timeline header:
+Switch to the **Audio & Sync** workspace to access precision audio-first timing across Film/Anime dialogue, YouTube/Reels word captions, and MV/OP-ED karaoke — with all procedural FX unified on top of Takari's LuaJIT Automation 4 engine:
 
-### Tab 1: Timing (Integrated Sequence Timeline + Studio)
-1. Select a lyric line and click **Auto** (or edit custom `|` delimiters in the split box and press `Enter`). Click **Frame Lyric** to zoom the main Sequence Timeline cleanly around the active lyric line.
-2. Choose your tag type (`\kf` smooth sweep, `\k` instant fill, or `\ko` outline fill), optional latency offset (ms), and Anchor mode.
-3. Start playback (`Space`) and tap **`T`** on each syllable beat (`M` remains dedicated to Timeline Markers with zero collision!). Draggable amber syllable dividers appear directly on the main Sequence Timeline's `A1` waveform AND in the Karaoke Studio's zoomed view.
-4. Press **`Backspace`** or **`Ctrl+Z`** to undo the last tap, click any syllable chip to seek/rewind to it, and press **`Shift+T`** (or click **Finish [Shift+T]**) to finalize and auto-advance to the next lyric line.
+### Shared Precision Audio Focus Stage
+- Cycle visual modes between **Hybrid Overlay** (waveform over 64-bin vocal-band FFT spectrogram), **Waveform**, and **Vocal Spectrogram**; adjust vertical gain or zoom independently (`Alt+Wheel`).
+- Drag **Green (Start)** and **Red (End)** line handles with magnetic video keyframe snapping (magenta ticks), adjacent-line ghosts, VAD speech shading, and vocal onset guides.
+- Use instant RAM PCM bounded audition buttons (**Pre -500ms**, **Head +500ms**, **Play / Loop**, **Tail -500ms**, **Post +500ms**), playback speed (`1.0x` / `0.75x` / `0.5x`), and monitoring-only **Vocal EQ** (280Hz–3.6kHz band-pass) to hear consonants clearly over loud BGM.
 
-### Tab 2: Fansub FX (Non-Destructive) & LuaJIT Style/FX Scripts
-Generate multi-layer anime OP/ED effects from timed karaoke lines without losing your original timing or typography overrides:
-- **Presets**: `Smooth Glow Sweep`, `Fansub Pop Bounce`, `Float Drift OP/ED`, `Neon Bloom Dual-Layer`, `Slide Cascade`, and `Clean Light Sweep` (with automatic neighbor lead-in/out clamping to prevent consecutive lyric overlap).
-- **Dual-Mode Lua Automation & Visual FX Studio (`Ctrl+Shift+L` / **Lua** workspace / **Automation** menu)**:
-  - **Full Aegisub Automation 4 Parity:** Supports `subs` userdata (`append`, `insert`, `delete`, `deleterange`, `script_resolution`), `aegisub.register_macro` (multi-macro + validation + submenu paths), `aegisub.register_filter`, `aegisub.text_extents`, `aegisub.dialog.display`, `aegisub.frame_from_ms`/`ms_from_frame`, `aegisub.keyframes`, `aegisub.parse_karaoke_data`, `aegisub.re`, `unicode`, `utils`, `karaskel.lua`, and official `kara-templater.lua`, plus `autoload/` hot-reload and **Automation → Automation Manager...**.
-  - **Code Mode (`.lua`):** Native Qt editor with line-number gutter, error line highlighting, `Ctrl+/` comments, API/ASS-tag autocomplete, quick snippets, diagnostics console, reactive `takari.params({ ... })` sliders/color pickers, and **Non-Destructive Live Preview** (runs asynchronously on a worker thread and renders straight to the Program Monitor with a **Before/After** toggle before committing via **Apply**).
-  - **Visual Builder Mode (UI → `.lua`):** Composable nested pipeline (`For Each Syllable / Char / Word / Frame Step / Repeat N`, `If Condition`, `Set Variable`, `Style Upsert`, Multi-Layer Emitters with dual `Val | fx` expression controls, `\t(...)` animation blocks, `\clip`/`\p1` vector shape particles, and inline `Custom Lua` escape hatch) that compiles 1:1 to clean, Aegisub-compatible `.lua` with embedded lossless round-trip metadata.
-  - **Idempotent Per-Script Revert:** Scripts using `takari.emit_fx(line, id)` tag output lines with `Effect="takari-lua:<id>"` so **Revert FX** cleanly restores original lines without affecting other scripts.
-- **Customization**: Position slot (`Bottom Default`, `Top OP`, `Center Hero`), Base/Highlight/Glow colors, glow blur, pop scale %, fade in/out, and lead-in/out.
-- **Safe Revert**: Generated lines are tagged with `Effect="takari-fx"` while your original timed lines are preserved as `Comment` lines with `Effect="karaoke"`. Click **Revert FX** at any time to strip generated FX and restore your original Dialogue lines verbatim.
+### Timing Modes
+1. **Dialogue Sync**: 1-click Snap Start/End to Keyframe, quick Lead-In (`-80ms`) / Lead-Out (`+120ms`), Close Gap, **Snap to Speech (VAD)**, **2-Point Linear Drift Sync** (constant offset + framerate/CD-vs-MV drift in 1 atomic undo), and **Commit & Next**.
+2. **Word Sync (YouTube / Reels / Podcast)**: Single or batch **Auto-Word Split** (skipping already-timed lines), tap/hold/punch-in word timing, and 1-click jump to **Word Highlight FX**.
+3. **Syllable / Karaoke (MV / OP-ED / Furigana)**:
+   - Choose **Tap** (`T`), **Hold-to-Sing** (releasing `T` before a rest automatically inserts a silent `{\k}` blank), or **Punch-In** (re-tap a single syllable locally without erasing later timing).
+   - Direct manipulation on dividers & chips: `Shift+Drag` ripples downstream dividers, `Alt+Click` splits inline, `Ctrl+Click` merges, and Middle-click auditions a single syllable.
+   - **Onset Pre-Split** places initial dividers on detected vocal onsets; **Clone Chorus...** matches repeating chorus/verse lines (with audio cross-correlation shift & preview checklist); **Kanji Timer...** maps timed Kana/Romaji onto `kanji|furi` groups.
+
+### Unified Quick FX (Lua) & Lua & FX Studio (`Ctrl+Shift+L`)
+- **Quick FX (Lua)** tab inside **Audio & Sync** runs the exact same Lua Automation 4 recipes and user `.lua` scripts (`scripts/karaoke/`, `scripts/fx/`), complete with embedded reactive `takari.params()` sliders, **Live Preview** while dragging `\k` dividers, **Before/After** toggle, **Apply Selected / Style / All**, **Revert FX** (`takari-lua:<id>`), **Kara-Templater**, and **Customize in Lua & FX →**.
+- **Audio-Reactive Lua API**: Scripts can query `takari.audio.rms(ms)`, `takari.audio.band(ms, "bass"|"mid"|"high"|"vocal")`, and `takari.audio.onsets(start_ms, end_ms)` to drive beat-reactive glow, scale, and particles automatically.
+- **Full Aegisub Automation 4 Parity**: Supports `subs` userdata (`append`, `insert`, `delete`, `deleterange`, `script_resolution`), `aegisub.register_macro`, `aegisub.register_filter`, `aegisub.text_extents`, `aegisub.dialog.display`, `aegisub.frame_from_ms`/`ms_from_frame`, `aegisub.keyframes`, `aegisub.parse_karaoke_data` (including `\kt`), `aegisub.re`, `unicode`, `utils`, `karaskel.lua`, and official `kara-templater.lua`.
 
 ---
 
