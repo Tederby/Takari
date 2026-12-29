@@ -255,7 +255,9 @@ void MainWindow::onActiveRowChanged(int row) {
         const auto sel = selectedRows();
         m_effectControls->setSelectedRows(sel, row);
     }
-    m_rawAssEditor->setActiveRow(row);
+    if (m_rawAssEditor) {
+        m_rawAssEditor->setActiveRow(row);
+    }
     if (m_programMonitor) {
         m_programMonitor->setVisualActiveRow(row);
     }
@@ -263,6 +265,10 @@ void MainWindow::onActiveRowChanged(int row) {
     if (((m_timeline && m_timeline->isKaraokeTapMode()) || m_workspace == WorkspacePreset::Karaoke) &&
         row >= 0 && row != m_karaokeTargetRow) {
         loadKaraokeRow(row, false);
+    }
+
+    if (!m_programMonitor || !m_model) {
+        return;
     }
 
     if (const auto* ev = m_model->eventAt(row)) {
