@@ -66,7 +66,7 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** depending on y
 ### Live-Cut, Editing & Markers
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+K` / `Ctrl+Shift+K` | Split active clip at playhead / Split all unlocked tracks at playhead |
+| `Ctrl+K` / `Ctrl+Shift+K` | Split targeted (`[T]`) unlocked tracks at playhead (or followed/active clip) / Split all unlocked tracks at playhead |
 | `Q` or `[` | Trim Start to playhead (and trim overlapping predecessor) |
 | `W` or `]` | Trim End to playhead (discard tail) |
 | `Ctrl+I` / `Ctrl+Shift+I` | Insert Subtitle at Playhead / Insert After Selected |
@@ -108,7 +108,7 @@ When any Visual Typesetting tool is active in the Program Monitor (and not typin
 ## 3. Timeline & Audio Waveform Editing
 
 - **Multi-Layer & Overlap Sub-Lanes**: Subtitles are organized by ASS `Layer`. Overlapping clips on the same ASS layer automatically expand into clean non-overlapping visual sub-lanes without altering their ASS layer numbers.
-- **Track Headers**: Toggle track visibility, lock tracks against edits, target tracks, add empty tracks, or right-click to select all clips on a layer or delete empty tracks.
+- **Track Headers**: Click a track label (`S1 L0`, `S2 L1`, …) to pin **Follow** to that track (click again to reset to default), toggle `[T]` Target (for `Ctrl+K`), `[L]` Lock, `[V]` Visibility, add empty tracks, or right-click to select all clips on a layer or delete empty tracks.
 - **Premiere Tool Palette**:
   - **Select (`V`)**: Move clips across time and ASS layers, trim single or multi-selected clip edges, `Alt+Drag` to duplicate, or drag empty subtitle space for marquee multi-selection.
   - **Track Select Forward (`A`) & Track Select Backward (`Shift+A`)**: Click a clip to select it and all downstream (`A`) or upstream (`Shift+A`) clips across unlocked tracks (`Shift+Click` restricts to a single layer; `Alt+Click` temporarily flips direction).
@@ -119,8 +119,9 @@ When any Visual Typesetting tool is active in the Program Monitor (and not typin
   - **Hand (`H`)** & **Zoom (`Z`)**: Pan (`Middle-Click` also pans anytime) or cursor-anchored click-zoom (`Alt+Click` zooms out, click-and-drag zooms marquee region to fit).
 - **Audio Track (`A1`) & Audio Scrubbing**: Click **Spectrum** to toggle PCM Waveform vs. 64-bin FFT Spectrogram. Click **Audio Scrub** (or press `Shift+S` / **Playback → Audio Scrubbing While Dragging**) to hear short audio grains while dragging the playhead or stepping frames. Clicking/dragging empty `V1` or `A1` space scrubs the playhead directly.
 - **Context Menus**: Right-click subtitle clips (Split, Duplicate, Comment, Assign Style, Delete, Ripple Delete), empty subtitle lanes (Insert Subtitle Here, Add Track), track headers, ruler/markers, or `A1`/`V1` lanes.
-- **Zoom Scroll Bar**: Drag the bottom center bar to pan, drag the left/right circular handles to zoom anchored to the opposite edge, or double-click to Zoom to Fit.
-- **Follow Mode**: Enable **Follow** in the Timeline header (or **Sequence → Selection Follows Playhead**) to auto-select clips under the playhead during playback or scrubbing.
+- **Zoom Scroll Bar**: Drag the bottom center bar to pan, drag the left/right circular handles to zoom anchored to the opposite edge (all the way out to 100% of total video/audio duration), or double-click to Zoom to Fit.
+- **Follow Mode**: Enable **Follow** in the Timeline header (or **Sequence → Selection Follows Playhead**) to auto-select clips under the playhead during playback or scrubbing. Click any subtitle track header to follow only that layer (`Follow L0`), or click it again to return to consistent default Follow.
+- **Clip Collision Mode**: Use **Sequence → Clip Collision Behavior** to toggle whether dragging a subtitle onto another subtitle moves the colliding clip to a free track (**Non-Destructive**) or trims/splits/overwrites the colliding clip (**Premiere Style**).
 - **Markers**: Drop markers with `M`, drag markers on the ruler, right-click to rename/delete, or use **Markers → Split Selected Clip at Markers** to slice a long dialogue block in one shot.
 
 ---

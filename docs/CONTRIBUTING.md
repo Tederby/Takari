@@ -104,5 +104,5 @@ Follow these rules to keep builds at **zero warnings** across GCC, Clang, and CI
 2. Ensure every `.hpp` with `Q_OBJECT` has a matching `.cpp` in the same directory so CMake `AUTOMOC` processes it cleanly.
 3. Add the `.cpp` file(s) to `aegicut_ui` in `CMakeLists.txt`.
 4. Route all document edits through `QUndoStack` (`EditEventCommand`, selection-preserving `BatchEditEventsCommand` for multi-clip mutations, `InsertEventCommand`, `RemoveEventCommand`, or `DocumentSnapshotCommand`) rather than mutating `AssDocument` directly.
-5. Keep `src/automation/` (`LuaScriptEngine`) free of Qt dependencies so LuaJIT scripting remains cleanly testable against `aegicut_core`.
-5. Add headless QtTest coverage in `tests/test_ui_shell.cpp` and verify under `QT_QPA_PLATFORM=offscreen` (both `linux-debug` and `linux-asan`).
+5. Keep `src/automation/` (`LuaScriptEngine`) and `src/media/AudioScrubEngine.{hpp,cpp}` free of Qt dependencies so LuaJIT scripting and PCM grain windowing remain cleanly testable with standard C++20 toolchains.
+6. Add headless QtTest coverage in `tests/test_ui_shell.cpp` and verify under `QT_QPA_PLATFORM=offscreen` (both `linux-debug` and `linux-asan`).
