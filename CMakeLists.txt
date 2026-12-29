@@ -113,6 +113,15 @@ target_link_libraries(aegicut_media
 add_library(aegicut_ui STATIC
     src/ui/app/KeymapRegistry.cpp
     src/ui/app/MainWindow.cpp
+    src/ui/app/MainWindowWorkspace.cpp
+    src/ui/app/MainWindowMenus.cpp
+    src/ui/app/MainWindowFileIO.cpp
+    src/ui/app/MainWindowShortcuts.cpp
+    src/ui/app/MainWindowPlayback.cpp
+    src/ui/app/MainWindowSelection.cpp
+    src/ui/app/MainWindowEditing.cpp
+    src/ui/app/MainWindowKaraoke.cpp
+    src/ui/app/MainWindowDialogs.cpp
     src/ui/models/SubtitleTableModel.cpp
     src/ui/models/UndoCommands.cpp
     src/ui/widgets/NleWidgets.cpp

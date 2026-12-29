@@ -227,6 +227,8 @@ private:
     [[nodiscard]] QString recoveryDirectoryPath() const;
     [[nodiscard]] QString recoveryAssPath() const;
     [[nodiscard]] QString recoveryMetaPath() const;
+    [[nodiscard]] static bool isSubtitleExtension(const QString& suffixLower);
+    [[nodiscard]] static bool isMediaExtension(const QString& suffixLower);
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};

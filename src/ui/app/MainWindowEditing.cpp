@@ -1,0 +1,623 @@
+#include "ui/app/MainWindow.hpp"
+
+#include "core/AssTime.hpp"
+#include "core/TimelineOps.hpp"
+#include "ui/models/UndoCommands.hpp"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QStatusBar>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+
+namespace aegicut::ui {
+
+void MainWindow::rippleDeleteSelectedLines() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    std::vector<size_t> indices;
+    indices.reserve(rows.size());
+    for (const int r : rows) {
+        if (r >= 0) {
+            indices.push_back(static_cast<size_t>(r));
+        }
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::rippleDeleteEvents(after, indices);
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Ripple Delete %1 Subtitle Line%2")
+            .arg(rows.size())
+            .arg(rows.size() == 1 ? QString() : QStringLiteral("s"))
+    ));
+    if (m_model->rowCount() > 0) {
+        selectRow(static_cast<int>(res.activeRow));
+    } else {
+        deselectAllLines();
+    }
+}
+
+int MainWindow::resolveTargetRowForPlayhead(bool requireSpanningForSplit) const {
+    const int selected = currentGridSourceRow();
+    if (selected >= 0 && selected < m_model->rowCount()) {
+        if (!requireSpanningForSplit) {
+            return selected;
+        }
+        if (const auto* ev = m_model->eventAt(selected);
+            ev && ev->start.milliseconds() < m_playheadMs && m_playheadMs < ev->end.milliseconds()) {
+            return selected;
+        }
+    }
+    // Fallback: find clip strictly spanning playhead
+    const int n = m_model->rowCount();
+    for (int i = 0; i < n; ++i) {
+        if (const auto* ev = m_model->eventAt(i)) {
+            if (requireSpanningForSplit) {
+                if (ev->start.milliseconds() < m_playheadMs && m_playheadMs < ev->end.milliseconds()) {
+                    return i;
+                }
+            } else if (ev->start.milliseconds() <= m_playheadMs && m_playheadMs <= ev->end.milliseconds()) {
+                return i;
+            }
+        }
+    }
+    return selected >= 0 && selected < n ? selected : -1;
+}
+
+void MainWindow::handleRazorSplit(int row, int64_t ms) {
+    if (row < 0 || row >= m_model->rowCount()) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::splitEventAtTime(after, static_cast<size_t>(row), core::AssTime(ms), true);
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Split Subtitle Clip")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::liveSplitAtPlayhead() {
+    const int row = resolveTargetRowForPlayhead(true);
+    if (row < 0) {
+        return;
+    }
+    handleRazorSplit(row, m_playheadMs);
+}
+
+void MainWindow::liveSplitAllTracksAtPlayhead() {
+    liveSplitAllTracksAtTime(m_playheadMs);
+}
+
+void MainWindow::liveSplitAllTracksAtTime(int64_t ms) {
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool changed = false;
+    size_t lastActive = 0;
+
+    // Respect locked tracks in TimelineCanvasWidget
+    for (size_t i = after.eventCount(); i-- > 0;) {
+        const auto& ev = after.eventAt(i);
+        if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(ev.layer)) {
+            continue;
+        }
+        const auto res = core::splitEventAtTime(after, i, core::AssTime(ms), true);
+        if (res.changed) {
+            changed = true;
+            lastActive = res.activeRow;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Add Edit to All Tracks")));
+    selectRow(static_cast<int>(lastActive));
+}
+
+void MainWindow::liveTrimStartAtPlayhead() {
+    const int row = resolveTargetRowForPlayhead(false);
+    if (row < 0) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::trimStartToTime(after, static_cast<size_t>(row), core::AssTime(m_playheadMs), true);
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Trim Start & Cut Previous Overlap")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::liveTrimEndAtPlayhead() {
+    const int row = resolveTargetRowForPlayhead(false);
+    if (row < 0) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::trimEndToTime(after, static_cast<size_t>(row), core::AssTime(m_playheadMs));
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after),
+                                                  QStringLiteral("Trim End (Discard Right Tail)")));
+    selectRow(static_cast<int>(res.activeRow));
+}
+
+void MainWindow::nudgeSelectedLines(int frameDelta) {
+    const auto rows = selectedRows();
+    if (rows.empty() || frameDelta == 0) {
+        return;
+    }
+    const double fps = (m_programMonitor && m_programMonitor->videoWidget() &&
+                        m_programMonitor->videoWidget()->fps() > 1.0)
+                           ? m_programMonitor->videoWidget()->fps()
+                           : 23.976;
+    const int64_t deltaMs = static_cast<int64_t>(std::llround((1000.0 / fps) * static_cast<double>(frameDelta)));
+    if (deltaMs == 0) {
+        return;
+    }
+
+    if (rows.size() == 1) {
+        const int r = rows.front();
+        const auto* orig = m_model->eventAt(r);
+        if (!orig) {
+            return;
+        }
+        core::AssDocument temp = m_model->document();
+        const auto res = core::nudgeEventByMs(temp, static_cast<size_t>(r), deltaMs);
+        if (!res.changed) {
+            return;
+        }
+        m_undoStack->push(new EditEventCommand(
+            m_model,
+            r,
+            *orig,
+            temp.eventAt(static_cast<size_t>(r)),
+            QStringLiteral("Nudge Subtitle Clip"),
+            EditMergeGroup::TimelineDrag
+        ));
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    int64_t earliestStart = std::numeric_limits<int64_t>::max();
+    for (const int r : rows) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            earliestStart = std::min(earliestStart, after.eventAt(static_cast<size_t>(r)).start.milliseconds());
+        }
+    }
+    const int64_t groupDeltaMs = (earliestStart < std::numeric_limits<int64_t>::max())
+                                     ? std::max(deltaMs, -earliestStart)
+                                     : deltaMs;
+    if (groupDeltaMs == 0) {
+        return;
+    }
+    bool anyChanged = false;
+    for (const int r : rows) {
+        const auto res = core::nudgeEventByMs(after, static_cast<size_t>(r), groupDeltaMs);
+        anyChanged = anyChanged || res.changed;
+    }
+    if (!anyChanged) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Nudge %1 Subtitle Clips").arg(rows.size())
+    ));
+    std::set<int> keepSet(rows.begin(), rows.end());
+    selectRows(keepSet, rows.front());
+}
+
+void MainWindow::changeSelectedLayer(int deltaLayer) {
+    const auto rows = selectedRows();
+    if (rows.empty() || deltaLayer == 0) {
+        return;
+    }
+    if (rows.size() == 1) {
+        const int r = rows.front();
+        const auto* orig = m_model->eventAt(r);
+        if (!orig) {
+            return;
+        }
+        core::AssDocument temp = m_model->document();
+        const auto res = core::changeEventLayer(temp, static_cast<size_t>(r), deltaLayer);
+        if (!res.changed) {
+            return;
+        }
+        m_undoStack->push(new EditEventCommand(
+            m_model,
+            r,
+            *orig,
+            temp.eventAt(static_cast<size_t>(r)),
+            QStringLiteral("Change Subtitle Layer")
+        ));
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool anyChanged = false;
+    for (const int r : rows) {
+        const auto res = core::changeEventLayer(after, static_cast<size_t>(r), deltaLayer);
+        anyChanged = anyChanged || res.changed;
+    }
+    if (!anyChanged) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Change Layer for %1 Clips").arg(rows.size())
+    ));
+    std::set<int> keepSet(rows.begin(), rows.end());
+    selectRows(keepSet, rows.front());
+}
+
+void MainWindow::deleteTrackLayer(int assLayer) {
+    if (!m_model || assLayer < 0) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    size_t removedCount = 0;
+    for (size_t i = after.eventCount(); i-- > 0;) {
+        if (after.eventAt(i).layer == assLayer) {
+            after.removeEvent(i);
+            ++removedCount;
+        }
+    }
+    if (m_timeline && m_timeline->canvas()) {
+        m_timeline->canvas()->removeExplicitLayer(assLayer);
+    }
+    if (removedCount > 0) {
+        m_undoStack->push(new DocumentSnapshotCommand(
+            m_model,
+            std::move(before),
+            std::move(after),
+            QStringLiteral("Delete Track Layer %1 (%2 clips)").arg(assLayer).arg(removedCount)
+        ));
+        reconcileSelectionAfterModelChange();
+        statusBar()->showMessage(QStringLiteral("Deleted Track Layer %1 (%2 clips removed)").arg(assLayer).arg(removedCount), 2500);
+    } else {
+        statusBar()->showMessage(QStringLiteral("Removed empty Track Layer %1").arg(assLayer), 2000);
+    }
+}
+
+void MainWindow::deleteMarkerAtPlayhead() {
+    if (!m_timeline) {
+        return;
+    }
+    if (m_timeline->deleteSelectedMarker() || m_timeline->deleteMarkerNear(m_playheadMs, 350)) {
+        statusBar()->showMessage(QStringLiteral("Deleted marker"), 1500);
+    } else {
+        statusBar()->showMessage(QStringLiteral("No marker selected or near playhead"), 1500);
+    }
+}
+
+void MainWindow::toggleSelectedComment() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    if (rows.size() == 1) {
+        const int r = rows.front();
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) {
+            return;
+        }
+        core::AssEvent updated = *cur;
+        updated.type = (cur->type == core::AssEventType::Comment)
+                           ? core::AssEventType::Dialogue
+                           : core::AssEventType::Comment;
+        m_undoStack->push(new EditEventCommand(
+            m_model,
+            r,
+            *cur,
+            updated,
+            QStringLiteral("Toggle Comment / Enable Clip")
+        ));
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    for (const int r : rows) {
+        if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) {
+            continue;
+        }
+        core::AssEvent updated = after.eventAt(static_cast<size_t>(r));
+        updated.type = (updated.type == core::AssEventType::Comment)
+                           ? core::AssEventType::Dialogue
+                           : core::AssEventType::Comment;
+        after.setEvent(static_cast<size_t>(r), std::move(updated));
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Toggle %1 Clips Comment/Dialogue").arg(rows.size())
+    ));
+    std::set<int> keepSet(rows.begin(), rows.end());
+    selectRows(keepSet, rows.front());
+}
+
+void MainWindow::duplicateSelectedLines() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const size_t insertBase = static_cast<size_t>(rows.back()) + 1;
+    std::set<int> newSelection;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const core::AssEvent& copy = before.eventAt(static_cast<size_t>(rows[i]));
+        const size_t dst = insertBase + i;
+        after.insertEvent(dst, copy);
+        newSelection.insert(static_cast<int>(dst));
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Duplicate %1 Subtitle Line%2").arg(rows.size()).arg(rows.size() == 1 ? QString() : QStringLiteral("s"))
+    ));
+    selectRows(newSelection, *newSelection.begin());
+}
+
+void MainWindow::joinSelectedLines(const QString& separator) {
+    const auto rows = selectedRows();
+    if (rows.size() < 2) {
+        statusBar()->showMessage(QStringLiteral("Select at least 2 subtitle lines to join"), 2000);
+        return;
+    }
+    std::vector<size_t> indices;
+    indices.reserve(rows.size());
+    for (const int r : rows) {
+        if (r >= 0) {
+            indices.push_back(static_cast<size_t>(r));
+        }
+    }
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::joinEvents(after, indices, separator.toStdString());
+    if (!res.changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Join %1 Subtitle Lines").arg(rows.size())
+    ));
+    selectRow(static_cast<int>(res.activeRow));
+    statusBar()->showMessage(QStringLiteral("Joined %1 lines").arg(rows.size()), 2000);
+}
+
+void MainWindow::sortScriptByStartTime() {
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const auto res = core::sortEventsByStart(after);
+    if (!res.changed) {
+        statusBar()->showMessage(QStringLiteral("Subtitle script is already sorted by start time"), 2000);
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Sort Script by Start Time")
+    ));
+    selectRow(0);
+    statusBar()->showMessage(QStringLiteral("Sorted %1 lines chronologically").arg(m_model->rowCount()), 2000);
+}
+
+void MainWindow::assignStyleToSelected(const QString& styleName) {
+    const auto rows = selectedRows();
+    if (rows.empty() || styleName.trimmed().isEmpty()) {
+        return;
+    }
+    const std::string target = styleName.trimmed().toStdString();
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    bool changed = false;
+    for (const int r : rows) {
+        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
+            auto ev = after.eventAt(static_cast<size_t>(r));
+            if (ev.style != target) {
+                ev.style = target;
+                after.setEvent(static_cast<size_t>(r), std::move(ev));
+                changed = true;
+            }
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Assign Style \"%1\"").arg(styleName)
+    ));
+    statusBar()->showMessage(QStringLiteral("Assigned style \"%1\" to %2 line(s)").arg(styleName).arg(rows.size()), 2000);
+}
+
+void MainWindow::copySelectedPlainText() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    QStringList lines;
+    for (const int r : rows) {
+        if (const auto* ev = m_model->eventAt(r)) {
+            lines.push_back(QString::fromStdString(ev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral("\n")));
+        }
+    }
+    if (auto* cb = QApplication::clipboard()) {
+        cb->setText(lines.join(QLatin1Char('\n')));
+        statusBar()->showMessage(QStringLiteral("Copied %1 subtitle line(s) to clipboard").arg(lines.size()), 1800);
+    }
+}
+
+void MainWindow::focusGridFilter() {
+    if (m_gridDock) {
+        m_gridDock->show();
+        m_gridDock->raise();
+    }
+    if (m_gridPanel) {
+        m_gridPanel->focusSearchBox();
+    }
+}
+
+void MainWindow::insertLineAtPlayhead() {
+    const int current = currentGridSourceRow();
+    core::AssEvent ev;
+    ev.start = core::AssTime(m_playheadMs);
+    ev.end = ev.start + 3000;
+    if (const auto* cur = m_model->eventAt(current)) {
+        ev.style = cur->style;
+        ev.layer = cur->layer;
+    }
+
+    // Pick lowest targeted & unlocked layer if current layer is locked
+    if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(ev.layer)) {
+        const auto& layers = m_timeline->canvas()->laneLayout().layers;
+        for (const int l : layers) {
+            if (!m_timeline->canvas()->isLayerLocked(l) && m_timeline->canvas()->isLayerTargeted(l)) {
+                ev.layer = l;
+                break;
+            }
+        }
+    }
+
+    // Insert chronologically by start time so Grid and Timeline stay ordered
+    int insertAt = m_model->rowCount();
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        if (const auto* existing = m_model->eventAt(i); existing && existing->start > ev.start) {
+            insertAt = i;
+            break;
+        }
+    }
+
+    m_undoStack->push(new InsertEventCommand(
+        m_model,
+        insertAt,
+        ev,
+        QStringLiteral("Insert Subtitle at Playhead")
+    ));
+    selectRow(insertAt);
+    if (m_rawAssEditor) {
+        m_rawAssEditor->focusTextEditor(false);
+    }
+}
+
+void MainWindow::insertLineForLoopRange() {
+    if (m_loopInMs < 0 || m_loopOutMs <= m_loopInMs) {
+        statusBar()->showMessage(QStringLiteral("Set Loop In (I) and Loop Out (O) first"), 2500);
+        return;
+    }
+    const int current = currentGridSourceRow();
+    core::AssEvent ev;
+    ev.start = core::AssTime(m_loopInMs);
+    ev.end = core::AssTime(m_loopOutMs);
+    if (const auto* cur = m_model->eventAt(current)) {
+        ev.style = cur->style;
+        ev.layer = cur->layer;
+    }
+    int insertAt = m_model->rowCount();
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        if (const auto* existing = m_model->eventAt(i); existing && existing->start > ev.start) {
+            insertAt = i;
+            break;
+        }
+    }
+    m_undoStack->push(new InsertEventCommand(
+        m_model,
+        insertAt,
+        ev,
+        QStringLiteral("Insert Subtitle for Loop Range")
+    ));
+    selectRow(insertAt);
+}
+
+void MainWindow::insertLineAfterSelected() {
+    const int current = currentGridSourceRow();
+    const int insertAt = (current >= 0) ? (current + 1) : m_model->rowCount();
+
+    core::AssEvent ev;
+    if (const auto* prev = m_model->eventAt(current)) {
+        ev.start = prev->end;
+        ev.end = prev->end + 3000;
+        ev.style = prev->style;
+    } else {
+        ev.start = core::AssTime(0);
+        ev.end = core::AssTime(3000);
+    }
+
+    m_undoStack->push(new InsertEventCommand(m_model, insertAt, ev));
+    selectRow(insertAt);
+}
+
+void MainWindow::deleteSelectedLine() {
+    const auto rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+
+    if (rows.size() == 1) {
+        const int current = rows.front();
+        m_undoStack->push(new RemoveEventCommand(m_model, current));
+        if (m_model->rowCount() > 0) {
+            selectRow(std::min(current, m_model->rowCount() - 1));
+        } else {
+            deselectAllLines();
+        }
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+        const size_t idx = static_cast<size_t>(*it);
+        if (idx < after.eventCount()) {
+            after.removeEvent(idx);
+        }
+    }
+    const int firstDeleted = rows.front();
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Delete %1 Subtitle Lines").arg(rows.size())
+    ));
+    if (m_model->rowCount() > 0) {
+        selectRow(std::min(firstDeleted, m_model->rowCount() - 1));
+    } else {
+        deselectAllLines();
+    }
+}
+
+} // namespace aegicut::ui

@@ -1,0 +1,411 @@
+#include "ui/app/MainWindow.hpp"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QMenuBar>
+#include <QSettings>
+#include <QSizePolicy>
+#include <QStatusBar>
+#include <QToolBar>
+#include <QToolButton>
+
+#include <cmath>
+
+namespace aegicut::ui {
+
+void MainWindow::addRecentFile(const QString& filePath) {
+    const QString cleaned = QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath());
+    if (cleaned.isEmpty()) {
+        return;
+    }
+    m_recentFiles.removeAll(cleaned);
+    m_recentFiles.prepend(cleaned);
+    while (m_recentFiles.size() > 10) {
+        m_recentFiles.removeLast();
+    }
+    rebuildRecentFilesMenu();
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(QStringLiteral("files/recent"), m_recentFiles);
+    }
+}
+
+void MainWindow::rebuildRecentFilesMenu() {
+    if (!m_recentFilesMenu) {
+        return;
+    }
+    m_recentFilesMenu->clear();
+    if (m_recentFiles.isEmpty()) {
+        auto* emptyAct = m_recentFilesMenu->addAction(QStringLiteral("(No Recent Files)"));
+        emptyAct->setEnabled(false);
+        return;
+    }
+    for (const QString& path : m_recentFiles) {
+        const QFileInfo fi(path);
+        const QString label = QStringLiteral("%1  (%2)").arg(fi.fileName(), fi.path());
+        m_recentFilesMenu->addAction(label, this, [this, path]() {
+            const QString ext = QFileInfo(path).suffix().toLower();
+            if (isSubtitleExtension(ext)) {
+                if (maybeSaveBeforeDiscard()) {
+                    openFile(path);
+                }
+            } else if (isMediaExtension(ext)) {
+                openMediaFile(path);
+            }
+        });
+    }
+    m_recentFilesMenu->addSeparator();
+    m_recentFilesMenu->addAction(QStringLiteral("Clear Recent Files"), this, [this]() {
+        m_recentFiles.clear();
+        rebuildRecentFilesMenu();
+        if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+            QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+            settings.remove(QStringLiteral("files/recent"));
+        }
+    });
+}
+
+void MainWindow::setupMenusAndToolbar() {
+    // 1. &File
+    auto* fileMenu = menuBar()->addMenu(QStringLiteral("&File"));
+    auto* newAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/new.svg")), QStringLiteral("&New Script"), QKeySequence::New, this, [this]() {
+        if (maybeSaveBeforeDiscard()) {
+            newDocument();
+        }
+    });
+    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open .ass/.ssa..."), QKeySequence::Open, this, &MainWindow::openSubtitleFileDialog);
+    auto* openMediaAct = fileMenu->addAction(
+        QIcon(QStringLiteral(":/icons/open-media.svg")),
+        QStringLiteral("Open &Video / Audio..."),
+        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
+        this,
+        &MainWindow::openMediaFileDialog
+    );
+    m_recentFilesMenu = fileMenu->addMenu(QStringLiteral("Open &Recent"));
+    rebuildRecentFilesMenu();
+    auto* saveAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/save.svg")), QStringLiteral("&Save"), QKeySequence::Save, this, [this]() {
+        if (m_currentFilePath.isEmpty()) {
+            const QString path = QFileDialog::getSaveFileName(
+                this,
+                QStringLiteral("Save Subtitle Script"),
+                QStringLiteral("untitled.ass"),
+                QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+            );
+            if (!path.isEmpty()) {
+                saveFile(path);
+            }
+        } else {
+            saveFile(m_currentFilePath);
+        }
+    });
+    fileMenu->addAction(QStringLiteral("Save &As..."), QKeySequence::SaveAs, this, [this]() {
+        const QString path = QFileDialog::getSaveFileName(
+            this,
+            QStringLiteral("Save Subtitle Script As"),
+            m_currentFilePath.isEmpty() ? QStringLiteral("untitled.ass") : m_currentFilePath,
+            QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+        );
+        if (!path.isEmpty()) {
+            saveFile(path);
+        }
+    });
+    fileMenu->addSeparator();
+    auto* importMenu = fileMenu->addMenu(QStringLiteral("&Import"));
+    importMenu->addAction(QStringLiteral("Extract Subtitle from Video (.mkv / .mp4)..."), this, &MainWindow::extractSubtitleFromMediaDialog);
+    importMenu->addAction(QStringLiteral("SubRip Subtitle (.srt)..."), this, &MainWindow::importSrtFileDialog);
+    importMenu->addAction(QStringLiteral("Plain Text Lyrics / Transcript (.txt)..."), this, &MainWindow::importPlainTextDialog);
+
+    auto* exportMenu = fileMenu->addMenu(QStringLiteral("&Export"));
+    exportMenu->addAction(QStringLiteral("Render Hardsub / Mux MKV Video (FFmpeg)..."), this, &MainWindow::openVideoExportDialog);
+    exportMenu->addSeparator();
+    exportMenu->addAction(QStringLiteral("YouTube Stylish (.ytt / .srv3)..."), this, &MainWindow::exportYttFileDialog);
+    exportMenu->addAction(QStringLiteral("SubRip (.srt)..."), this, &MainWindow::exportSrtFileDialog);
+    exportMenu->addAction(QStringLiteral("WebVTT (.vtt)..."), this, &MainWindow::exportVttFileDialog);
+    exportMenu->addAction(QStringLiteral("Plain Text Transcript (.txt)..."), this, &MainWindow::exportTxtFileDialog);
+
+    fileMenu->addAction(QStringLiteral("Script &Properties && Resample..."), this, &MainWindow::openScriptPropertiesDialog);
+    fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("E&xit"), QKeySequence::Quit, this, &QWidget::close);
+
+    // 2. &Edit (Premiere Pro Undo Ctrl+Z & Redo Ctrl+Shift+Z / Ctrl+Y)
+    auto* editMenu = menuBar()->addMenu(QStringLiteral("&Edit"));
+    auto* undoAct = m_undoStack->createUndoAction(this, QStringLiteral("&Undo"));
+    undoAct->setIcon(QIcon(QStringLiteral(":/icons/undo.svg")));
+    undoAct->setShortcut(QKeySequence::Undo);
+    undoAct->setToolTip(QStringLiteral("Undo (Ctrl+Z)"));
+    auto* redoAct = m_undoStack->createRedoAction(this, QStringLiteral("&Redo"));
+    redoAct->setIcon(QIcon(QStringLiteral(":/icons/redo.svg")));
+    redoAct->setShortcuts({
+        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z),
+        QKeySequence(Qt::CTRL | Qt::Key_Y)
+    });
+    redoAct->setToolTip(QStringLiteral("Redo (Ctrl+Shift+Z / Ctrl+Y)"));
+    editMenu->addAction(undoAct);
+    editMenu->addAction(redoAct);
+    editMenu->addSeparator();
+
+    // Note: Ctrl+A & Delete are dispatched via eventFilter so they never hijack text editing
+    editMenu->addAction(QStringLiteral("Select &All\tCtrl+A"), this, &MainWindow::selectAllLines);
+    editMenu->addAction(QStringLiteral("Dese&lect All"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
+                        this, &MainWindow::deselectAllLines);
+    editMenu->addAction(QStringLiteral("&Filter Subtitle Grid..."), QKeySequence::Find,
+                        this, &MainWindow::focusGridFilter);
+    editMenu->addAction(QStringLiteral("Find && &Replace..."), QKeySequence(Qt::CTRL | Qt::Key_H),
+                        this, &MainWindow::openFindReplaceDialog);
+    editMenu->addSeparator();
+
+    auto* insertAtPlayheadAct = editMenu->addAction(
+        QIcon(QStringLiteral(":/icons/insert.svg")),
+        QStringLiteral("&Insert Subtitle at Playhead"),
+        QKeySequence(Qt::CTRL | Qt::Key_I),
+        this,
+        &MainWindow::insertLineAtPlayhead
+    );
+    insertAtPlayheadAct->setToolTip(QStringLiteral("Insert Subtitle at Playhead (Ctrl+I)"));
+    auto* insertAfterAct = editMenu->addAction(
+        QStringLiteral("Insert Subtitle &After Selected"),
+        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I),
+        this,
+        &MainWindow::insertLineAfterSelected
+    );
+    auto* insertLoopAct = editMenu->addAction(
+        QStringLiteral("Insert Subtitle for &Loop Range (I..O)"),
+        this,
+        &MainWindow::insertLineForLoopRange
+    );
+    editMenu->addAction(QStringLiteral("Du&plicate Selected"), QKeySequence(Qt::CTRL | Qt::Key_D),
+                        this, &MainWindow::duplicateSelectedLines);
+    auto* deleteAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/delete.svg")), QStringLiteral("&Delete Selected\tDel"), this, &MainWindow::deleteSelectedLine);
+    editMenu->addAction(QStringLiteral("Ripple De&lete Selected\tShift+Del"), this, &MainWindow::rippleDeleteSelectedLines);
+    editMenu->addSeparator();
+
+    auto* keymapMenu = editMenu->addMenu(QStringLiteral("&Keymap Profile"));
+    auto* keymapGroup = new QActionGroup(this);
+    keymapGroup->setExclusive(true);
+    m_premiereProfileAction = keymapMenu->addAction(QStringLiteral("&Premiere Pro (Default)"));
+    m_premiereProfileAction->setCheckable(true);
+    m_premiereProfileAction->setChecked(m_keymap.profile() == KeymapProfile::PremiereDefault);
+    keymapGroup->addAction(m_premiereProfileAction);
+    connect(m_premiereProfileAction, &QAction::triggered, this, [this]() {
+        setKeymapProfile(KeymapProfile::PremiereDefault);
+    });
+    m_aegisubProfileAction = keymapMenu->addAction(QStringLiteral("&Aegisub Classic (S/Q/W/G Audio Timing)"));
+    m_aegisubProfileAction->setCheckable(true);
+    m_aegisubProfileAction->setChecked(m_keymap.profile() == KeymapProfile::AegisubClassic);
+    keymapGroup->addAction(m_aegisubProfileAction);
+    connect(m_aegisubProfileAction, &QAction::triggered, this, [this]() {
+        setKeymapProfile(KeymapProfile::AegisubClassic);
+    });
+
+    // 3. &Subtitle (Premiere Pro Clip menu equivalent)
+    auto* subtitleMenu = menuBar()->addMenu(QStringLiteral("&Subtitle"));
+    subtitleMenu->addAction(QStringLiteral("&Enable / Disable (Comment)\tShift+E"), this, &MainWindow::toggleSelectedComment);
+    subtitleMenu->addAction(QStringLiteral("Select Clip at &Playhead\tD"), this, &MainWindow::selectClipAtPlayhead);
+    subtitleMenu->addAction(QStringLiteral("&Edit Subtitle Text\tEnter"), this, [this]() {
+        m_rawAssEditor->focusTextEditor(false);
+    });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("&Next Subtitle\tTab"), this, [this]() { selectNextSubtitle(false); });
+    subtitleMenu->addAction(QStringLiteral("Pre&vious Subtitle\tShift+Tab"), this, [this]() { selectPreviousSubtitle(false); });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("Nudge &Left 1 Frame\tAlt+Left"), this, [this]() { nudgeSelectedLines(-1); });
+    subtitleMenu->addAction(QStringLiteral("Nudge &Right 1 Frame\tAlt+Right"), this, [this]() { nudgeSelectedLines(1); });
+    subtitleMenu->addAction(QStringLiteral("Nudge Left 5 Frames\tShift+Alt+Left"), this, [this]() { nudgeSelectedLines(-5); });
+    subtitleMenu->addAction(QStringLiteral("Nudge Right 5 Frames\tShift+Alt+Right"), this, [this]() { nudgeSelectedLines(5); });
+    subtitleMenu->addAction(QStringLiteral("Move to Layer &Up\tAlt+Up"), this, [this]() { changeSelectedLayer(1); });
+    subtitleMenu->addAction(QStringLiteral("Move to Layer &Down\tAlt+Down"), this, [this]() { changeSelectedLayer(-1); });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { snapLineBoundaryToPlayhead(false); });
+    subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { snapLineBoundaryToPlayhead(true); });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("&Join Selected Lines (\\N)"), QKeySequence(Qt::CTRL | Qt::Key_J),
+                            this, [this]() { joinSelectedLines(QStringLiteral("\\N")); });
+    subtitleMenu->addAction(QStringLiteral("&Sort Script by Start Time"), this, &MainWindow::sortScriptByStartTime);
+    subtitleMenu->addAction(QStringLiteral("Copy &Plain Text"), this, &MainWindow::copySelectedPlainText);
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("&Style Manager..."), this, &MainWindow::openStyleManagerDialog);
+    subtitleMenu->addAction(QStringLiteral("S&hift Times..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this, [this]() {
+        openTimingToolsDialog(TimingToolsDialog::ModeTab::ShiftTimes);
+    });
+    subtitleMenu->addAction(QStringLiteral("Timing &Post-Processor..."), this, [this]() {
+        openTimingToolsDialog(TimingToolsDialog::ModeTab::PostProcessor);
+    });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("Remove &Karaoke Tags (\\k/\\kf/\\ko)"), this, &MainWindow::stripKaraokeFromSelected);
+
+    // 4. &Sequence (Premiere Pro Sequence menu equivalent)
+    auto* sequenceMenu = menuBar()->addMenu(QStringLiteral("Se&quence"));
+    auto* addEditAct = sequenceMenu->addAction(QIcon(QStringLiteral(":/icons/split.svg")), QStringLiteral("&Add Edit (Split at Playhead)"), QKeySequence(Qt::CTRL | Qt::Key_K),
+                                               this, &MainWindow::liveSplitAtPlayhead);
+    sequenceMenu->addAction(QStringLiteral("Add Edit to All &Tracks"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
+                            this, &MainWindow::liveSplitAllTracksAtPlayhead);
+    sequenceMenu->addAction(QStringLiteral("Trim &Start & Cut Previous Overlap\tQ / ["), this, &MainWindow::liveTrimStartAtPlayhead);
+    sequenceMenu->addAction(QStringLiteral("Trim &End (Discard Right Tail)\tW / ]"), this, &MainWindow::liveTrimEndAtPlayhead);
+    sequenceMenu->addSeparator();
+
+    m_followPlayheadAction = sequenceMenu->addAction(QStringLiteral("Selection &Follows Playhead (Auto-Select)"));
+    m_followPlayheadAction->setCheckable(true);
+    m_followPlayheadAction->setChecked(m_selectionFollowsPlayhead);
+    connect(m_followPlayheadAction, &QAction::toggled, this, &MainWindow::setSelectionFollowsPlayhead);
+
+    sequenceMenu->addAction(QStringLiteral("Toggle S&napping\tS"), this, [this]() { m_timeline->toggleSnapping(); });
+    sequenceMenu->addSeparator();
+    sequenceMenu->addAction(QStringLiteral("Selection Tool\tV"), this, [this]() { m_timeline->setTool(TimelineTool::Select); });
+    sequenceMenu->addAction(QStringLiteral("Track Select &Forward Tool\tA"), this, [this]() { m_timeline->setTool(TimelineTool::TrackSelectForward); });
+    sequenceMenu->addAction(QStringLiteral("Rolling &Edit Tool\tN"), this, [this]() { m_timeline->setTool(TimelineTool::RollingEdit); });
+    sequenceMenu->addAction(QStringLiteral("&Razor Tool\tC"), this, [this]() { m_timeline->setTool(TimelineTool::Razor); });
+    sequenceMenu->addAction(QStringLiteral("&Hand (Pan) Tool\tH"), this, [this]() { m_timeline->setTool(TimelineTool::Hand); });
+    sequenceMenu->addAction(QStringLiteral("&Zoom Tool\tZ"), this, [this]() { m_timeline->setTool(TimelineTool::Zoom); });
+    sequenceMenu->addSeparator();
+    sequenceMenu->addAction(QStringLiteral("Zoom &In\t="), this, [this]() { m_timeline->zoomIn(); });
+    sequenceMenu->addAction(QStringLiteral("Zoom &Out\t-"), this, [this]() { m_timeline->zoomOut(); });
+    sequenceMenu->addAction(QStringLiteral("Zoom to &Fit\t\\"), this, [this]() { m_timeline->zoomToFit(); });
+
+    // 5. &Markers (Premiere Pro Markers menu)
+    auto* markersMenu = menuBar()->addMenu(QStringLiteral("&Markers"));
+    markersMenu->addAction(QStringLiteral("&Add Marker / Karaoke Tap\tM"), this, &MainWindow::addMarkerOrTapKaraoke);
+    markersMenu->addAction(QStringLiteral("Go to &Next Marker\tShift+M"), this, [this]() { jumpToAdjacentMarker(1); });
+    markersMenu->addAction(QStringLiteral("Go to &Previous Marker"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M),
+                           this, [this]() { jumpToAdjacentMarker(-1); });
+    markersMenu->addSeparator();
+    markersMenu->addAction(QStringLiteral("&Split Selected Clip at Markers"), this, &MainWindow::splitSelectedAtMarkers);
+    markersMenu->addAction(QStringLiteral("&Delete Marker at Playhead"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_M),
+                           this, &MainWindow::deleteMarkerAtPlayhead);
+    markersMenu->addAction(QStringLiteral("&Clear All Markers"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_M),
+                           this, [this]() {
+                               m_timeline->clearMarkers();
+                               statusBar()->showMessage(QStringLiteral("Cleared all markers"), 2000);
+                           });
+
+    // 6. &Playback
+    auto* playbackMenu = menuBar()->addMenu(QStringLiteral("&Playback"));
+    playbackMenu->addAction(QStringLiteral("&Play / Pause\tSpace"), this, [this]() {
+        m_shuttleStep = 0;
+        m_programMonitor->setPlaybackSpeed(1.0);
+        m_programMonitor->togglePlayPause();
+    });
+    playbackMenu->addAction(QStringLiteral("Step Back 1 Frame\tLeft"), this, [this]() { m_programMonitor->stepFrames(-1); });
+    playbackMenu->addAction(QStringLiteral("Step Forward 1 Frame\tRight"), this, [this]() { m_programMonitor->stepFrames(1); });
+    playbackMenu->addAction(QStringLiteral("Previous &Edit Point\tUp"), this, [this]() { jumpToAdjacentEditPoint(-1); });
+    playbackMenu->addAction(QStringLiteral("Next Edit &Point\tDown"), this, [this]() { jumpToAdjacentEditPoint(1); });
+    playbackMenu->addAction(QStringLiteral("Previous &Keyframe"), QKeySequence(Qt::CTRL | Qt::Key_Left),
+                            this, [this]() { jumpToAdjacentKeyframe(-1); });
+    playbackMenu->addAction(QStringLiteral("Next Key&frame"), QKeySequence(Qt::CTRL | Qt::Key_Right),
+                            this, [this]() { jumpToAdjacentKeyframe(1); });
+    playbackMenu->addAction(QStringLiteral("Jump to Active Line Start\tCtrl+1"), this, [this]() { jumpVideoToLineBoundary(false); });
+    playbackMenu->addAction(QStringLiteral("Jump to Active Line End\tCtrl+2"), this, [this]() { jumpVideoToLineBoundary(true); });
+    playbackMenu->addAction(QStringLiteral("Go to &Start\tHome"), this, [this]() { setPlayheadMs(0); });
+    playbackMenu->addAction(QStringLiteral("Go to En&d\tEnd"), this, [this]() {
+        setPlayheadMs(static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0)));
+    });
+    playbackMenu->addSeparator();
+    playbackMenu->addAction(QStringLiteral("Set Loop &In\tI"), this, [this]() {
+        m_loopInMs = m_playheadMs;
+        m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
+        m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
+    });
+    playbackMenu->addAction(QStringLiteral("Set Loop &Out\tO"), this, [this]() {
+        m_loopOutMs = m_playheadMs;
+        m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
+        m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
+    });
+    playbackMenu->addAction(QStringLiteral("Clear Loop In / Out\tAlt+X"), this, &MainWindow::clearLoopRange);
+    playbackMenu->addSeparator();
+
+    auto* hwDecMenu = playbackMenu->addMenu(QStringLiteral("&Hardware Decoding"));
+    auto* hwDecGroup = new QActionGroup(this);
+    hwDecGroup->setExclusive(true);
+
+    auto* hwAutoCopy = hwDecMenu->addAction(QStringLiteral("Auto &Copy (Recommended — 10-bit Safe)"));
+    hwAutoCopy->setCheckable(true);
+    hwAutoCopy->setChecked(true);
+    hwDecGroup->addAction(hwAutoCopy);
+    connect(hwAutoCopy, &QAction::triggered, this, [this]() {
+        m_programMonitor->setHwDecMode(media::HwDecMode::AutoCopy);
+        statusBar()->showMessage(QStringLiteral("Hardware Decoding: Auto Copy (recommended for Windows/10-bit)"), 3000);
+    });
+
+    auto* hwAutoSafe = hwDecMenu->addAction(QStringLiteral("Auto &Safe (Zero-Copy GPU)"));
+    hwAutoSafe->setCheckable(true);
+    hwDecGroup->addAction(hwAutoSafe);
+    connect(hwAutoSafe, &QAction::triggered, this, [this]() {
+        m_programMonitor->setHwDecMode(media::HwDecMode::AutoSafe);
+        statusBar()->showMessage(QStringLiteral("Hardware Decoding: Auto Safe"), 3000);
+    });
+
+    auto* hwSoftware = hwDecMenu->addAction(QStringLiteral("Software &CPU (Fallback)"));
+    hwSoftware->setCheckable(true);
+    hwDecGroup->addAction(hwSoftware);
+    connect(hwSoftware, &QAction::triggered, this, [this]() {
+        m_programMonitor->setHwDecMode(media::HwDecMode::Software);
+        statusBar()->showMessage(QStringLiteral("Hardware Decoding: Software CPU Fallback"), 3000);
+    });
+
+    // 7. &Window
+    auto* windowMenu = menuBar()->addMenu(QStringLiteral("&Window"));
+    auto* wsMenu = windowMenu->addMenu(QStringLiteral("&Workspaces"));
+    wsMenu->addAction(QStringLiteral("&Subtitling (Default)"), this, [this]() { setWorkspacePreset(WorkspacePreset::Subtitling); });
+    wsMenu->addAction(QStringLiteral("&Typesetting"), this, [this]() { setWorkspacePreset(WorkspacePreset::Typesetting); });
+    wsMenu->addAction(QStringLiteral("&Karaoke"), this, [this]() { setWorkspacePreset(WorkspacePreset::Karaoke); });
+    wsMenu->addAction(QStringLiteral("&Review && Translation"), this, [this]() { setWorkspacePreset(WorkspacePreset::Review); });
+    windowMenu->addSeparator();
+    windowMenu->addAction(m_effectDock->toggleViewAction());
+    windowMenu->addAction(m_rawEditorDock->toggleViewAction());
+    windowMenu->addAction(m_gridDock->toggleViewAction());
+    windowMenu->addAction(m_timelineDock->toggleViewAction());
+    windowMenu->addAction(m_karaokeDock->toggleViewAction());
+    windowMenu->addAction(m_qcDock->toggleViewAction());
+    windowMenu->addAction(m_exportDock->toggleViewAction());
+    windowMenu->addSeparator();
+    windowMenu->addAction(QStringLiteral("&Maximize / Restore Panel Under Cursor\t`"), this, &MainWindow::toggleMaximizePanelUnderCursor);
+    windowMenu->addAction(QStringLiteral("&Reset Current Workspace Layout"), this, &MainWindow::resetActiveWorkspaceLayout);
+
+    // Main Toolbar — monochrome tool actions left, flat NLE Workspace Switcher centered
+    auto* toolbar = addToolBar(QStringLiteral("Main"));
+    toolbar->setObjectName(QStringLiteral("MainToolBar"));
+    toolbar->setMovable(false);
+    toolbar->setIconSize(QSize(15, 15));
+    toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    toolbar->addAction(newAct);
+    toolbar->addAction(openAct);
+    toolbar->addAction(openMediaAct);
+    toolbar->addAction(saveAct);
+    toolbar->addSeparator();
+    toolbar->addAction(undoAct);
+    toolbar->addAction(redoAct);
+    toolbar->addSeparator();
+    auto* insertMenu = new QMenu(this);
+    insertMenu->addAction(insertAtPlayheadAct);
+    insertMenu->addAction(insertAfterAct);
+    insertMenu->addAction(insertLoopAct);
+    auto* insertToolBtn = new QToolButton(toolbar);
+    insertToolBtn->setDefaultAction(insertAtPlayheadAct);
+    insertToolBtn->setMenu(insertMenu);
+    insertToolBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    toolbar->addWidget(insertToolBtn);
+    toolbar->addAction(deleteAct);
+    toolbar->addAction(addEditAct);
+
+    auto* leftSpacer = new QWidget(toolbar);
+    leftSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(leftSpacer);
+
+    m_workspaceBar = new WorkspaceSwitcherBar(toolbar);
+    m_workspaceBar->setActiveWorkspace(m_workspace);
+    connect(m_workspaceBar, &WorkspaceSwitcherBar::workspaceSelected, this, [this](WorkspacePreset preset) {
+        setWorkspacePreset(preset, true);
+    });
+    toolbar->addWidget(m_workspaceBar);
+
+    auto* rightSpacer = new QWidget(toolbar);
+    rightSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(rightSpacer);
+}
+
+} // namespace aegicut::ui

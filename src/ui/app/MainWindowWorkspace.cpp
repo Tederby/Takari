@@ -1,0 +1,323 @@
+#include "ui/app/MainWindow.hpp"
+
+#include <QApplication>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QSettings>
+#include <QStatusBar>
+
+namespace aegicut::ui {
+
+void MainWindow::resetPremiereLayout() {
+    applyWorkspaceLayout(m_workspace);
+}
+
+void MainWindow::resetActiveWorkspaceLayout() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.remove(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(m_workspace)));
+    }
+    applyWorkspaceLayout(m_workspace);
+    statusBar()->showMessage(QStringLiteral("Reset %1 workspace layout").arg(workspacePresetName(m_workspace)), 2000);
+}
+
+void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedState) {
+    if (m_panelMaximized) {
+        toggleMaximizePanelUnderCursor();
+    }
+    if (m_workspace != preset) {
+        saveWorkspaceState();
+    }
+    // Disarm intrusive Karaoke Tap Mode when leaving Karaoke workspace so shortcuts never leak
+    if (m_workspace == WorkspacePreset::Karaoke && preset != WorkspacePreset::Karaoke &&
+        m_timeline && m_timeline->isKaraokeTapMode()) {
+        setKaraokeTapMode(false);
+    }
+
+    m_workspace = preset;
+    if (m_workspaceBar) {
+        m_workspaceBar->setActiveWorkspace(preset);
+    }
+
+    const bool restored = restoreSavedState && restoreWorkspaceState(preset);
+    if (!restored) {
+        applyWorkspaceLayout(preset);
+    }
+
+    // Apply workspace-specific ergonomic defaults
+    if (m_timeline && m_timeline->canvas()) {
+        if (preset == WorkspacePreset::Karaoke) {
+            m_timeline->canvas()->setAudioLaneHeight(100);
+        } else if (preset == WorkspacePreset::Typesetting) {
+            m_timeline->canvas()->setAudioLaneHeight(50);
+        } else {
+            m_timeline->canvas()->setAudioLaneHeight(58);
+        }
+    }
+    if (preset == WorkspacePreset::Karaoke) {
+        const int cur = currentGridSourceRow();
+        if (cur >= 0) {
+            loadKaraokeRow(cur, false);
+        }
+    }
+    if (preset == WorkspacePreset::Review) {
+        if (m_qcPanel) m_qcPanel->refreshAudit();
+        if (m_exportPanel) m_exportPanel->refreshSummary();
+    }
+    if (m_programMonitor) {
+        if (preset == WorkspacePreset::Typesetting) {
+            m_programMonitor->setVisualToolbarVisible(true);
+            m_programMonitor->setVisualToolMode(VisualToolMode::PositionMove);
+        } else {
+            m_programMonitor->setVisualToolMode(VisualToolMode::Off);
+            m_programMonitor->setVisualToolbarVisible(false);
+        }
+    }
+    statusBar()->showMessage(QStringLiteral("Workspace: %1").arg(workspacePresetName(preset)), 2000);
+}
+
+void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
+    // Detach and re-place docks deterministically with explicit NLE proportions
+    removeDockWidget(m_effectDock);
+    removeDockWidget(m_gridDock);
+    removeDockWidget(m_rawEditorDock);
+    removeDockWidget(m_timelineDock);
+    removeDockWidget(m_karaokeDock);
+    removeDockWidget(m_qcDock);
+    removeDockWidget(m_exportDock);
+
+    m_effectDock->setFloating(false);
+    m_gridDock->setFloating(false);
+    m_rawEditorDock->setFloating(false);
+    m_timelineDock->setFloating(false);
+    m_karaokeDock->setFloating(false);
+    m_qcDock->setFloating(false);
+    m_exportDock->setFloating(false);
+
+    switch (preset) {
+        case WorkspacePreset::Subtitling: {
+            // Default general-purpose workspace:
+            // Top: Properties (left) | Program Monitor (center) | Subtitle Editor (right)
+            // Bottom (100% width): Full-width Subtitle Grid stacked cleanly above Timeline
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
+            splitDockWidget(m_gridDock, m_timelineDock, Qt::Vertical);
+
+            m_effectDock->show();
+            m_rawEditorDock->show();
+            m_gridDock->show();
+            m_timelineDock->show();
+            m_karaokeDock->hide();
+            m_qcDock->hide();
+            m_exportDock->hide();
+
+            resizeDocks({m_effectDock, m_rawEditorDock}, {272, 410}, Qt::Horizontal);
+            resizeDocks({m_gridDock, m_timelineDock}, {190, 220}, Qt::Vertical);
+            break;
+        }
+        case WorkspacePreset::Typesetting: {
+            // Visual Typesetting workspace:
+            // Large Program Monitor; right side has Properties + Editor; slim tabbed bottom
+            addDockWidget(Qt::RightDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
+            splitDockWidget(m_effectDock, m_rawEditorDock, Qt::Vertical);
+            tabifyDockWidget(m_timelineDock, m_gridDock);
+
+            m_effectDock->show();
+            m_rawEditorDock->show();
+            m_timelineDock->show();
+            m_gridDock->show();
+            m_karaokeDock->hide();
+            m_qcDock->hide();
+            m_exportDock->hide();
+            m_timelineDock->raise();
+
+            resizeDocks({m_effectDock}, {330}, Qt::Horizontal);
+            resizeDocks({m_effectDock, m_rawEditorDock}, {380, 180}, Qt::Vertical);
+            resizeDocks({m_timelineDock}, {195}, Qt::Vertical);
+            break;
+        }
+        case WorkspacePreset::Karaoke: {
+            // Rebuilt Karaoke Studio workspace:
+            // Right side: Spacious 2-tab Karaoke Studio (Auto-Zoomed Waveform + Fansub FX)
+            // Bottom: Full-width Timeline + tabbed Subtitle Grid
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
+            tabifyDockWidget(m_karaokeDock, m_rawEditorDock);
+            tabifyDockWidget(m_timelineDock, m_gridDock);
+
+            m_effectDock->hide();
+            m_qcDock->hide();
+            m_exportDock->hide();
+            m_karaokeDock->show();
+            m_rawEditorDock->show();
+            m_timelineDock->show();
+            m_gridDock->show();
+            m_karaokeDock->raise();
+            m_timelineDock->raise();
+
+            resizeDocks({m_karaokeDock}, {520}, Qt::Horizontal);
+            resizeDocks({m_timelineDock}, {245}, Qt::Vertical);
+            break;
+        }
+        case WorkspacePreset::Review: {
+            // Purpose-built Final Finishing Workspace ("Review & Export"):
+            // Left: Live QC Issue Auditor + Timing Polish | Center: Clean Program Monitor | Right: Multi-Format Export Hub
+            // Bottom: Slim Full-Width Subtitle Grid to inspect/fix clicked QC issues immediately
+            addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
+            addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
+            tabifyDockWidget(m_gridDock, m_timelineDock);
+
+            m_effectDock->hide();
+            m_rawEditorDock->hide();
+            m_karaokeDock->hide();
+            m_qcDock->show();
+            m_exportDock->show();
+            m_gridDock->show();
+            m_timelineDock->show();
+            m_gridDock->raise();
+
+            resizeDocks({m_qcDock, m_exportDock}, {340, 310}, Qt::Horizontal);
+            resizeDocks({m_gridDock}, {195}, Qt::Vertical);
+            break;
+        }
+    }
+}
+
+void MainWindow::saveWorkspaceState() const {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    settings.setValue(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
+}
+
+bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return false;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    const QByteArray state = settings.value(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(preset))).toByteArray();
+    if (state.isEmpty()) {
+        return false;
+    }
+    // Always ensure docks are attached before restoreState so Qt restores visibility & split ratios reliably
+    applyWorkspaceLayout(preset);
+    return restoreState(state);
+}
+
+void MainWindow::loadSessionSettings() {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        applyWorkspaceLayout(WorkspacePreset::Subtitling);
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    m_recentFiles = settings.value(QStringLiteral("files/recent")).toStringList();
+    rebuildRecentFilesMenu();
+
+    const QByteArray geom = settings.value(QStringLiteral("window/geometry")).toByteArray();
+    if (!geom.isEmpty()) {
+        restoreGeometry(geom);
+    }
+    const WorkspacePreset savedWs = workspacePresetFromKey(
+        settings.value(QStringLiteral("workspaces/active"), QStringLiteral("subtitling")).toString()
+    );
+    setWorkspacePreset(savedWs, true);
+}
+
+void MainWindow::saveSessionSettings() const {
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("workspaces/active"), workspacePresetKey(m_workspace));
+    settings.setValue(QStringLiteral("files/recent"), m_recentFiles);
+    saveWorkspaceState();
+}
+
+void MainWindow::toggleMaximizePanelUnderCursor() {
+    if (m_panelMaximized) {
+        if (m_programMonitor) m_programMonitor->setVisible(true);
+        if (m_effectDock) m_effectDock->setVisible(m_preMaxEffectVisible);
+        if (m_gridDock) m_gridDock->setVisible(m_preMaxGridVisible);
+        if (m_rawEditorDock) m_rawEditorDock->setVisible(m_preMaxRawVisible);
+        if (m_timelineDock) m_timelineDock->setVisible(m_preMaxTimelineVisible);
+        if (m_karaokeDock) m_karaokeDock->setVisible(m_preMaxKaraokeVisible);
+        if (m_qcDock) m_qcDock->setVisible(m_preMaxQcVisible);
+        if (m_exportDock) m_exportDock->setVisible(m_preMaxExportVisible);
+        if (!m_preMaximizeState.isEmpty()) {
+            restoreState(m_preMaximizeState);
+        }
+        m_panelMaximized = false;
+        statusBar()->showMessage(QStringLiteral("Restored workspace layout"), 1500);
+        return;
+    }
+
+    const QPoint globalPos = QCursor::pos();
+    auto underCursor = [&](QWidget* w) -> bool {
+        if (!w || !w->isVisible()) return false;
+        return w->rect().contains(w->mapFromGlobal(globalPos));
+    };
+
+    QWidget* target = nullptr;
+    if (underCursor(m_timelineDock)) target = m_timelineDock;
+    else if (underCursor(m_gridDock)) target = m_gridDock;
+    else if (underCursor(m_rawEditorDock)) target = m_rawEditorDock;
+    else if (underCursor(m_karaokeDock)) target = m_karaokeDock;
+    else if (underCursor(m_effectDock)) target = m_effectDock;
+    else if (underCursor(m_programMonitor)) target = m_programMonitor;
+    else {
+        // Fallback to focused panel when cursor is outside or in headless tests
+        QWidget* fw = focusWidget();
+        if (fw && m_timelineDock && (fw == m_timelineDock || m_timelineDock->isAncestorOf(fw))) target = m_timelineDock;
+        else if (fw && m_gridDock && (fw == m_gridDock || m_gridDock->isAncestorOf(fw))) target = m_gridDock;
+        else if (fw && m_rawEditorDock && (fw == m_rawEditorDock || m_rawEditorDock->isAncestorOf(fw))) target = m_rawEditorDock;
+        else if (fw && m_karaokeDock && (fw == m_karaokeDock || m_karaokeDock->isAncestorOf(fw))) target = m_karaokeDock;
+        else if (fw && m_effectDock && (fw == m_effectDock || m_effectDock->isAncestorOf(fw))) target = m_effectDock;
+        else target = m_programMonitor;
+    }
+
+    m_preMaximizeState = saveState();
+    m_preMaxEffectVisible = m_effectDock && m_effectDock->isVisible();
+    m_preMaxGridVisible = m_gridDock && m_gridDock->isVisible();
+    m_preMaxRawVisible = m_rawEditorDock && m_rawEditorDock->isVisible();
+    m_preMaxTimelineVisible = m_timelineDock && m_timelineDock->isVisible();
+    m_preMaxKaraokeVisible = m_karaokeDock && m_karaokeDock->isVisible();
+    m_preMaxQcVisible = m_qcDock && m_qcDock->isVisible();
+    m_preMaxExportVisible = m_exportDock && m_exportDock->isVisible();
+
+    if (m_effectDock) m_effectDock->setVisible(target == m_effectDock);
+    if (m_gridDock) m_gridDock->setVisible(target == m_gridDock);
+    if (m_rawEditorDock) m_rawEditorDock->setVisible(target == m_rawEditorDock);
+    if (m_timelineDock) m_timelineDock->setVisible(target == m_timelineDock);
+    if (m_karaokeDock) m_karaokeDock->setVisible(target == m_karaokeDock);
+    if (m_qcDock) m_qcDock->setVisible(target == m_qcDock);
+    if (m_exportDock) m_exportDock->setVisible(target == m_exportDock);
+    if (m_programMonitor) m_programMonitor->setVisible(target == m_programMonitor);
+
+    m_panelMaximized = true;
+    statusBar()->showMessage(QStringLiteral("Maximized panel (press ` again to restore)"), 1800);
+}
+
+} // namespace aegicut::ui
