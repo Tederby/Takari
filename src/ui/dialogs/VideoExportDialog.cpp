@@ -275,7 +275,7 @@ QString VideoExportDialog::escapePathForFfmpegFilter(const QString& path) {
         if (ch == QLatin1Char(':') || ch == QLatin1Char('\'') ||
             ch == QLatin1Char('[') || ch == QLatin1Char(']') ||
             ch == QLatin1Char(',') || ch == QLatin1Char(';') ||
-            ch == QLatin1Char(' ')) {
+            ch == QLatin1Char('=') || ch == QLatin1Char(' ')) {
             out.append(QLatin1Char('\\'));
         }
         out.append(ch);

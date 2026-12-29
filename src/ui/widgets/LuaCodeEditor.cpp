@@ -204,11 +204,32 @@ void LuaCodeHighlighter::highlightBlock(const QString& text) {
         startIdx = text.indexOf(QStringLiteral("--[["), endIdx + 2);
     }
 
-    // Single-line -- comment (outside multi-line state)
+    // Single-line -- comment (outside multi-line state and outside string literals)
     if (currentBlockState() != 1) {
-        const qsizetype singleIdx = text.indexOf(QStringLiteral("--"));
-        if (singleIdx >= 0 && text.mid(singleIdx, 4) != QStringLiteral("--[[")) {
-            setFormat(static_cast<int>(singleIdx), static_cast<int>(text.size() - singleIdx), commentFmt);
+        QChar activeQuote;
+        bool escaped = false;
+        for (qsizetype i = 0; i + 1 < text.size(); ++i) {
+            const QChar ch = text[i];
+            if (!activeQuote.isNull()) {
+                if (escaped) {
+                    escaped = false;
+                } else if (ch == QLatin1Char('\\')) {
+                    escaped = true;
+                } else if (ch == activeQuote) {
+                    activeQuote = QChar();
+                }
+                continue;
+            }
+            if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+                activeQuote = ch;
+                continue;
+            }
+            if (ch == QLatin1Char('-') && text[i + 1] == QLatin1Char('-')) {
+                if (text.mid(i, 4) != QStringLiteral("--[[")) {
+                    setFormat(static_cast<int>(i), static_cast<int>(text.size() - i), commentFmt);
+                }
+                break;
+            }
         }
     }
 }

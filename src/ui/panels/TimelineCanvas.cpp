@@ -807,16 +807,16 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         const int x = kHeaderWidth + static_cast<int>(std::lround((t - m_viewStartSec) * m_pxPerSec));
         if (x >= kHeaderWidth) {
             p.setPen(QColor(82, 88, 112));
-            p.drawLine(x, kRulerHeight - 10, x, kRulerHeight);
-            p.setPen(QColor(142, 149, 171));
-            p.drawText(x + 4, kRulerHeight - 12,
+            p.drawLine(x, kRulerHeight - 14, x, kRulerHeight);
+            p.setPen(QColor(148, 156, 178));
+            p.drawText(x + 4, 13,
                        QString::fromStdString(core::AssTime(static_cast<int64_t>(std::llround(t * 1000.0))).toString()));
         }
         // Minor half-step tick
         const int mx = kHeaderWidth + static_cast<int>(std::lround((t + stepSec * 0.5 - m_viewStartSec) * m_pxPerSec));
         if (mx > kHeaderWidth && mx < w) {
             p.setPen(QColor(55, 60, 78));
-            p.drawLine(mx, kRulerHeight - 5, mx, kRulerHeight);
+            p.drawLine(mx, kRulerHeight - 7, mx, kRulerHeight);
         }
     }
 
@@ -1082,7 +1082,9 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawText(QRect(10, audioLaneY + 1, kHeaderWidth - 14, std::max(1, visibleAudioH - 1)), Qt::AlignVCenter | Qt::AlignLeft,
                m_audioMode == AudioDisplayMode::Waveform ? QStringLiteral("A1  Waveform") : QStringLiteral("A1  Spectrum"));
 
-    // Timeline Markers (M) — interactive, selectable, draggable, with optional labels
+    // Timeline Markers (M) — rendered in lower ruler band (y=19..33) so upper timecode stays unobstructed
+    int lastMarkerLabelRightX = kHeaderWidth;
+    const QFontMetrics markerFm(p.font());
     for (size_t i = 0; i < m_markers.size(); ++i) {
         const bool draggingThis = (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx == static_cast<int>(i));
         const bool selectedThis = (m_selectedMarkerIdx == static_cast<int>(i));
@@ -1096,11 +1098,18 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         p.drawLine(x, kRulerHeight, x, h);
         p.setBrush(selectedThis ? QColor(125, 245, 175) : QColor(88, 206, 138));
         p.setPen(selectedThis ? QPen(QColor(255, 255, 255), 1.5) : QPen(QColor(20, 48, 32), 1.0));
-        const QPolygon diamond({QPoint(x, 5), QPoint(x + 6, 12), QPoint(x, 19), QPoint(x - 6, 12)});
+        const QPolygon diamond({QPoint(x, 19), QPoint(x + 6, 26), QPoint(x, 33), QPoint(x - 6, 26)});
         p.drawPolygon(diamond);
-        if (!m_markers[i].label.isEmpty()) {
-            p.setPen(QColor(175, 242, 200));
-            p.drawText(x + 8, 16, m_markers[i].label);
+        if (!m_markers[i].label.isEmpty() && x + 8 > lastMarkerLabelRightX) {
+            const QString lbl = markerFm.elidedText(m_markers[i].label, Qt::ElideRight, 110);
+            const int lblW = markerFm.horizontalAdvance(lbl);
+            const QRect pillRect(x + 7, 19, lblW + 8, 14);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(24, 48, 36, 210));
+            p.drawRoundedRect(pillRect, 3, 3);
+            p.setPen(QColor(186, 246, 208));
+            p.drawText(pillRect.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, lbl);
+            lastMarkerLabelRightX = pillRect.right() + 4;
         }
     }
 
@@ -1191,16 +1200,17 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     if (playheadX >= kHeaderWidth && playheadX <= w) {
         p.setBrush(QColor(255, 178, 36));
         p.setPen(Qt::NoPen);
+        // Bottom-anchored playhead cap in lower ruler band (y=19..36) so top timecode labels remain crisp
         const QPolygon head({
-            QPoint(playheadX - 6, 0),
-            QPoint(playheadX + 6, 0),
-            QPoint(playheadX + 6, 9),
-            QPoint(playheadX, 17),
-            QPoint(playheadX - 6, 9)
+            QPoint(playheadX - 6, 19),
+            QPoint(playheadX + 6, 19),
+            QPoint(playheadX + 6, 28),
+            QPoint(playheadX, kRulerHeight),
+            QPoint(playheadX - 6, 28)
         });
         p.drawPolygon(head);
         p.setPen(QColor(255, 178, 36));
-        p.drawLine(playheadX, 16, playheadX, h);
+        p.drawLine(playheadX, kRulerHeight, playheadX, h);
     }
 
     // Floating Drag Delta HUD Tooltip (Move / Trim / Ripple / Roll / Slide / Zoom)

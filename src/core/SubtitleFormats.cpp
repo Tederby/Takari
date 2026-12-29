@@ -54,15 +54,41 @@ std::optional<int64_t> parseSrtTimestamp(std::string_view sv) {
     for (char& c : copy) {
         if (c == ',') c = '.';
     }
+    auto parseFractionMs = [](const std::string& str) -> std::optional<int> {
+        const size_t dot = str.rfind('.');
+        if (dot == std::string::npos || dot + 1 >= str.size()) {
+            return std::nullopt;
+        }
+        int val = 0;
+        int digits = 0;
+        for (size_t i = dot + 1; i < str.size(); ++i) {
+            const unsigned char ch = static_cast<unsigned char>(str[i]);
+            if (!std::isdigit(ch)) {
+                break;
+            }
+            if (digits < 3) {
+                val = val * 10 + static_cast<int>(ch - '0');
+                ++digits;
+            }
+        }
+        if (digits == 0) {
+            return std::nullopt;
+        }
+        if (digits == 1) val *= 100;
+        else if (digits == 2) val *= 10;
+        return val;
+    };
     if (std::sscanf(copy.c_str(), "%d:%d:%d.%d", &h, &m, &s, &ms) == 4) {
-        if (ms < 10) ms *= 100;
-        else if (ms < 100 && copy.size() - copy.rfind('.') == 3) ms *= 10;
+        if (const auto frac = parseFractionMs(copy); frac.has_value()) {
+            ms = *frac;
+        }
         return static_cast<int64_t>(h) * 3600000 + static_cast<int64_t>(m) * 60000 +
                static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
     }
     if (std::sscanf(copy.c_str(), "%d:%d.%d", &m, &s, &ms) == 3) {
-        if (ms < 10) ms *= 100;
-        else if (ms < 100 && copy.size() - copy.rfind('.') == 3) ms *= 10;
+        if (const auto frac = parseFractionMs(copy); frac.has_value()) {
+            ms = *frac;
+        }
         return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
     }
     if (std::sscanf(copy.c_str(), "%d:%d:%d", &h, &m, &s) == 3) {

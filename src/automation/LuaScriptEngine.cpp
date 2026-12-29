@@ -1154,11 +1154,12 @@ int luaTakariAudioOnsets(lua_State* L) {
     auto* ctx = getRunContext(L);
     const int64_t startMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
     const int64_t endMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 2, 0.0)));
+    const bool hasExplicitSens = (lua_gettop(L) >= 3 && !lua_isnil(L, 3));
     const double sens = luaL_optnumber(L, 3, 0.55);
     lua_newtable(L);
     if (ctx && ctx->host) {
         if (const auto* snap = ctx->host->audioFeatures()) {
-            if (!snap->onsetTimesMs.empty() && lua_gettop(L) < 4) {
+            if (!snap->onsetTimesMs.empty() && !hasExplicitSens) {
                 int outIdx = 1;
                 for (const int64_t t : snap->onsetTimesMs) {
                     if (t >= startMs && (endMs <= startMs || t <= endMs)) {

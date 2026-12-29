@@ -70,6 +70,7 @@ public:
 signals:
     void activeSourceRowChanged(int sourceRow);
     void sourceSelectionChanged();
+    void userRowClicked(int sourceRow);
 
     // Context menu actions routed to MainWindow
     void insertAtPlayheadRequested();

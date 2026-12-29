@@ -166,6 +166,8 @@ private:
     int64_t m_viewEndMs{4000};
     int64_t m_lineStartMs{0};
     int64_t m_lineEndMs{4000};
+    int64_t m_lastFramedLineStartMs{-1};
+    int64_t m_lastFramedLineEndMs{-1};
     int64_t m_prevEndMs{-1};
     int64_t m_nextStartMs{-1};
     int64_t m_playheadMs{0};

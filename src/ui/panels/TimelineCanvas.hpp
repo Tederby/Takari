@@ -288,7 +288,7 @@ private:
     void drawAudioTrack(QPainter& p, const QRect& rect) const;
 
     static constexpr int kHeaderWidth = 148;
-    static constexpr int kRulerHeight = 28;
+    static constexpr int kRulerHeight = 36;
     static constexpr int kVideoLaneHeight = 22;
     static constexpr int kEdgeGrabPx = 7;
 

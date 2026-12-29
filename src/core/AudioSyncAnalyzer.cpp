@@ -563,9 +563,39 @@ double normalizedTextSimilarity(std::string_view a, std::string_view b) {
     if (a.empty() || b.empty()) return 0.0;
     if (a == b) return 1.0;
 
-    // Operate on UTF-8 byte sequences bounded cleanly for O(min(N,M)) space
-    const size_t n = a.size();
-    const size_t m = b.size();
+    auto decodeUtf8 = [](std::string_view sv) -> std::vector<uint32_t> {
+        std::vector<uint32_t> cps;
+        cps.reserve(sv.size());
+        size_t i = 0;
+        while (i < sv.size()) {
+            const unsigned char c = static_cast<unsigned char>(sv[i]);
+            uint32_t cp = c;
+            size_t len = 1;
+            if ((c & 0x80u) == 0u) {
+                len = 1;
+            } else if ((c & 0xE0u) == 0xC0u && i + 1 < sv.size()) {
+                cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(sv[i + 1]) & 0x3Fu);
+                len = 2;
+            } else if ((c & 0xF0u) == 0xE0u && i + 2 < sv.size()) {
+                cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(sv[i + 2]) & 0x3Fu);
+                len = 3;
+            } else if ((c & 0xF8u) == 0xF0u && i + 3 < sv.size()) {
+                cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 12) |
+                     ((static_cast<unsigned char>(sv[i + 2]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(sv[i + 3]) & 0x3Fu);
+                len = 4;
+            }
+            cps.push_back(cp);
+            i += len;
+        }
+        return cps;
+    };
+
+    const std::vector<uint32_t> cpA = decodeUtf8(a);
+    const std::vector<uint32_t> cpB = decodeUtf8(b);
+    const size_t n = cpA.size();
+    const size_t m = cpB.size();
     std::vector<size_t> prev(m + 1);
     std::vector<size_t> curr(m + 1);
     std::iota(prev.begin(), prev.end(), size_t{0});
@@ -573,13 +603,13 @@ double normalizedTextSimilarity(std::string_view a, std::string_view b) {
     for (size_t i = 1; i <= n; ++i) {
         curr[0] = i;
         for (size_t j = 1; j <= m; ++j) {
-            const size_t cost = (a[i - 1] == b[j - 1]) ? 0u : 1u;
+            const size_t cost = (cpA[i - 1] == cpB[j - 1]) ? 0u : 1u;
             curr[j] = std::min({prev[j] + 1u, curr[j - 1] + 1u, prev[j - 1] + cost});
         }
         std::swap(prev, curr);
     }
     const size_t maxLen = std::max(n, m);
-    return std::clamp(1.0 - static_cast<double>(prev[m]) / static_cast<double>(maxLen), 0.0, 1.0);
+    return maxLen == 0 ? 1.0 : std::clamp(1.0 - static_cast<double>(prev[m]) / static_cast<double>(maxLen), 0.0, 1.0);
 }
 
 KaraokeRhythmPattern extractKaraokeRhythm(const AssEvent& event) {
@@ -658,9 +688,12 @@ AssEvent applyKaraokeRhythm(
             const size_t hi = std::min(pattern.durationsCs.size(), lo + 1);
             const double alpha = scaledIdx - static_cast<double>(lo);
             const double cumFrac = srcCum[lo] + (srcCum[hi] - srcCum[lo]) * alpha;
+            const int remainingAfter = static_cast<int>(mappedDurs.size() - 1 - i);
+            const int maxNextCs = std::max(prevCs + 1, targetTotalCs - remainingAfter);
+            const int rawNextCs = static_cast<int>(std::lround(cumFrac * static_cast<double>(targetTotalCs)));
             const int nextCs = (i + 1 == mappedDurs.size())
-                ? targetTotalCs
-                : std::max(prevCs + 1, static_cast<int>(std::lround(cumFrac * static_cast<double>(targetTotalCs))));
+                ? std::max(prevCs + 1, targetTotalCs)
+                : std::clamp(rawNextCs, prevCs + 1, maxNextCs);
             mappedDurs[i] = std::max(1, nextCs - prevCs);
             prevCs = nextCs;
         }

@@ -416,13 +416,18 @@ void PrecisionAudioZoomWidget::updateFromSession(
     const int64_t effEnd = (lineEndMs > effStart)
                                ? lineEndMs
                                : std::max(effStart + 1000, session.effectiveEnd().milliseconds());
+    const bool lineChanged = !m_hasLine ||
+                             m_lastFramedLineStartMs != effStart ||
+                             m_lastFramedLineEndMs != effEnd;
     m_hasLine = true;
     m_lineStartMs = effStart;
     m_lineEndMs = effEnd;
-    if (m_dragTarget == DragTarget::None) {
+    if (m_dragTarget == DragTarget::None && lineChanged) {
         const int64_t pad = std::clamp<int64_t>((effEnd - effStart) / 4, 350, 900);
         m_viewStartMs = std::max<int64_t>(0, effStart - pad);
         m_viewEndMs = effEnd + pad;
+        m_lastFramedLineStartMs = effStart;
+        m_lastFramedLineEndMs = effEnd;
     }
     update();
 }

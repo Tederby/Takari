@@ -688,9 +688,14 @@ void MpvVideoWidget::setVocalFocusEnabled(bool enabled) {
     }
     m_vocalFocusEnabled = enabled;
     if (m_mpv && !m_offscreenMode) {
-        // Monitoring-only vocal band-pass EQ (280Hz-3600Hz) via libmpv audio filter
-        const char* afVal = enabled ? "lavfi=[highpass=f=280,lowpass=f=3600]" : "";
-        mpv_set_property_string(m_mpv, "af", afVal);
+        // Monitoring-only labeled vocal band-pass EQ (280Hz-3600Hz) without clobbering other filters
+        if (enabled) {
+            const char* cmd[] = {"af", "add", "@takari_vocal:lavfi=[highpass=f=280,lowpass=f=3600]", nullptr};
+            mpv_command_async(m_mpv, 0, cmd);
+        } else {
+            const char* cmd[] = {"af", "remove", "@takari_vocal", nullptr};
+            mpv_command_async(m_mpv, 0, cmd);
+        }
     }
 }
 

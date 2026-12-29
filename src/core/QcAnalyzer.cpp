@@ -91,9 +91,17 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
             });
         }
 
-        const bool isVectorDrawing = ev.text.find("\\p1") != std::string::npos ||
-                                     ev.text.find("\\p2") != std::string::npos ||
-                                     ev.text.find("\\p4") != std::string::npos;
+        auto isVectorDrawingEvent = [](std::string_view text) -> bool {
+            size_t pos = text.find("\\p");
+            while (pos != std::string_view::npos) {
+                if (pos + 2 < text.size() && text[pos + 2] >= '1' && text[pos + 2] <= '9') {
+                    return true;
+                }
+                pos = text.find("\\p", pos + 2);
+            }
+            return false;
+        };
+        const bool isVectorDrawing = isVectorDrawingEvent(ev.text);
 
         if (!isVectorDrawing && visible.find_first_not_of(" \t") == std::string::npos) {
             pushIssue(QcIssue{
@@ -119,13 +127,13 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
                 pushIssue(QcIssue{
                     i, startMs, QcSeverity::Warning, QcCategory::TooShort,
                     "Very short duration (" + formatDecimal(static_cast<double>(durMs) / 1000.0, 2) + "s)",
-                    "Subtitles shorter than 0.70s flash too quickly for comfortable reading."
+                    "Subtitles shorter than " + formatDecimal(static_cast<double>(thresholds.minDurationMs) / 1000.0, 2) + "s flash too quickly for comfortable reading."
                 });
             } else if (durMs > thresholds.maxDurationMs) {
                 pushIssue(QcIssue{
                     i, startMs, QcSeverity::Info, QcCategory::TooLong,
                     "Long duration (" + formatDecimal(static_cast<double>(durMs) / 1000.0, 2) + "s)",
-                    "Consider splitting long lines over 7 seconds."
+                    "Consider splitting long lines over " + formatDecimal(static_cast<double>(thresholds.maxDurationMs) / 1000.0, 1) + "s."
                 });
             }
 
@@ -134,7 +142,7 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
                 pushIssue(QcIssue{
                     i, startMs, QcSeverity::Warning, QcCategory::TooManyLines,
                     std::to_string(lineCount) + " wrapped lines",
-                    "Standard subtitles should stay within 2 lines."
+                    "Standard subtitles should stay within " + std::to_string(thresholds.maxVisibleLines) + " lines."
                 });
             }
 
@@ -160,17 +168,25 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
             if (a.startMs != b.startMs) return a.startMs < b.startMs;
             return a.row < b.row;
         });
-        for (size_t k = 1; k < spans.size(); ++k) {
-            if (spans[k].startMs < spans[k - 1].endMs) {
-                const int64_t overlapMs = spans[k - 1].endMs - spans[k].startMs;
-                pushIssue(QcIssue{
-                    spans[k].row,
-                    spans[k].startMs,
-                    QcSeverity::Warning,
-                    QcCategory::SameLayerOverlap,
-                    "Overlap on Layer " + std::to_string(layer) + " (" + std::to_string(overlapMs) + " ms)",
-                    "Overlaps with line #" + std::to_string(spans[k - 1].row + 1) + " on the same layer."
-                });
+        if (!spans.empty()) {
+            int64_t maxEndMs = spans[0].endMs;
+            size_t maxEndRow = spans[0].row;
+            for (size_t k = 1; k < spans.size(); ++k) {
+                if (spans[k].startMs < maxEndMs) {
+                    const int64_t overlapMs = maxEndMs - spans[k].startMs;
+                    pushIssue(QcIssue{
+                        spans[k].row,
+                        spans[k].startMs,
+                        QcSeverity::Warning,
+                        QcCategory::SameLayerOverlap,
+                        "Overlap on Layer " + std::to_string(layer) + " (" + std::to_string(overlapMs) + " ms)",
+                        "Overlaps with line #" + std::to_string(maxEndRow + 1) + " on the same layer."
+                    });
+                }
+                if (spans[k].endMs > maxEndMs) {
+                    maxEndMs = spans[k].endMs;
+                    maxEndRow = spans[k].row;
+                }
             }
         }
     }
@@ -197,38 +213,66 @@ QcAutoFixResult applySafeQcCleanups(AssDocument& doc, bool removeEmptyDialogue) 
         }
         bool modified = false;
 
-        if (ev.end < ev.start) {
+        if (ev.end <= ev.start) {
             ev.end = ev.start + 1000;
             modified = true;
             ++res.fixedDurations;
         }
 
-        // Trim outer whitespace on plain text (only when no trailing/leading override braces interfere)
-        if (!ev.text.empty() && ev.text.front() != '{') {
-            size_t lead = 0;
-            while (lead < ev.text.size() && (ev.text[lead] == ' ' || ev.text[lead] == '\t')) {
-                ++lead;
+        // Trim outer whitespace in visible text even when wrapped by leading/trailing {...} override blocks
+        {
+            size_t leadStart = 0;
+            while (leadStart < ev.text.size() && ev.text[leadStart] == '{') {
+                const size_t closeBrace = ev.text.find('}', leadStart + 1);
+                if (closeBrace == std::string::npos) {
+                    leadStart = ev.text.size();
+                    break;
+                }
+                leadStart = closeBrace + 1;
             }
-            if (lead > 0) {
-                ev.text.erase(0, lead);
+            size_t leadEnd = leadStart;
+            while (leadEnd < ev.text.size() && (ev.text[leadEnd] == ' ' || ev.text[leadEnd] == '\t')) {
+                ++leadEnd;
+            }
+            if (leadEnd > leadStart) {
+                ev.text.erase(leadStart, leadEnd - leadStart);
                 modified = true;
                 ++res.trimmedSpaces;
             }
-        }
-        if (!ev.text.empty() && ev.text.back() != '}') {
-            size_t tail = ev.text.size();
-            while (tail > 0 && (ev.text[tail - 1] == ' ' || ev.text[tail - 1] == '\t')) {
-                --tail;
+
+            size_t tailEnd = ev.text.size();
+            while (tailEnd > 0 && ev.text[tailEnd - 1] == '}') {
+                const size_t openBrace = ev.text.rfind('{', tailEnd - 1);
+                if (openBrace == std::string::npos) {
+                    tailEnd = 0;
+                    break;
+                }
+                tailEnd = openBrace;
             }
-            if (tail < ev.text.size()) {
-                ev.text.erase(tail);
+            size_t tailStart = tailEnd;
+            while (tailStart > 0 && (ev.text[tailStart - 1] == ' ' || ev.text[tailStart - 1] == '\t')) {
+                --tailStart;
+            }
+            if (tailStart < tailEnd) {
+                ev.text.erase(tailStart, tailEnd - tailStart);
                 modified = true;
                 ++res.trimmedSpaces;
             }
         }
 
+        auto isVectorDrawing = [](std::string_view text) -> bool {
+            size_t pos = text.find("\\p");
+            while (pos != std::string_view::npos) {
+                if (pos + 2 < text.size() && text[pos + 2] >= '1' && text[pos + 2] <= '9') {
+                    return true;
+                }
+                pos = text.find("\\p", pos + 2);
+            }
+            return false;
+        };
+
         if (removeEmptyDialogue && ev.visibleText().find_first_not_of(" \t") == std::string::npos &&
-            ev.text.find("\\p1") == std::string::npos) {
+            !isVectorDrawing(ev.text)) {
             doc.removeEvent(i);
             ++res.removedEmpty;
             continue;

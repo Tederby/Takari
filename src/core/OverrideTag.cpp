@@ -21,6 +21,9 @@ constexpr std::array<std::string_view, 57> kKnownTags = {
 };
 
 std::string formatNumber(double value) {
+    if (!std::isfinite(value)) {
+        return "0";
+    }
     if (std::abs(value - std::round(value)) < 1e-4) {
         char buf[32];
         const int len = std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(std::llround(value)));

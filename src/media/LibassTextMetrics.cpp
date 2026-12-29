@@ -16,17 +16,37 @@ namespace {
 
 void silentLibassMessageCb(int /*level*/, const char* /*fmt*/, va_list /*args*/, void* /*data*/) {}
 
-// Escape characters that would prematurely close/open override tags or line breaks in our probe line
+std::string sanitizeFontName(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (const char c : raw) {
+        if (c == ',' || c == '\r' || c == '\n') {
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out.empty() ? std::string("Arial") : out;
+}
+
+// Neutralize characters that would open ASS override blocks or trigger line breaks in our probe line
 std::string escapeProbeText(std::string_view text) {
     std::string out;
     out.reserve(text.size() + 8);
-    for (const char c : text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
         if (c == '\r' || c == '\n') {
             out.push_back(' ');
         } else if (c == '{') {
-            out += "\\{";
+            out.push_back('(');
         } else if (c == '}') {
-            out += "\\}";
+            out.push_back(')');
+        } else if (c == '\\' && i + 1 < text.size() &&
+                   (text[i + 1] == 'N' || text[i + 1] == 'n' || text[i + 1] == 'h')) {
+            out.push_back('\\');
+            out += "\xE2\x80\x8B"; // Zero-width space prevents ASS \N/\n/\h interpretation
         } else {
             out.push_back(c);
         }
@@ -36,13 +56,15 @@ std::string escapeProbeText(std::string_view text) {
 
 std::string buildStyleKey(const core::AssStyle& style, std::string_view text) {
     std::string key;
-    key.reserve(style.fontName.size() + text.size() + 56);
+    key.reserve(style.fontName.size() + text.size() + 60);
     key.append(style.fontName);
     key.push_back('|');
     key.append(std::to_string(static_cast<int>(std::lround(style.fontSize * 10.0))));
     key.push_back('|');
     key.push_back(style.bold ? '1' : '0');
     key.push_back(style.italic ? '1' : '0');
+    key.push_back(style.underline ? '1' : '0');
+    key.push_back(style.strikeOut ? '1' : '0');
     key.push_back('|');
     key.append(std::to_string(static_cast<int>(std::lround(style.scaleX * 10.0))));
     key.push_back('|');
@@ -106,6 +128,9 @@ void LibassTextMetrics::addEmbeddedFont(std::string_view fileName, const char* d
     std::string mutableName(fileName);
     std::vector<char> mutableData(data, data + sizeBytes);
     ass_add_font(m_library, mutableName.data(), mutableData.data(), static_cast<int>(mutableData.size()));
+    if (m_renderer) {
+        ass_set_fonts(m_renderer, nullptr, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, nullptr, 1);
+    }
     m_cache.clear();
 }
 
@@ -113,6 +138,9 @@ void LibassTextMetrics::clearEmbeddedFonts() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_library) {
         ass_clear_fonts(m_library);
+    }
+    if (m_renderer) {
+        ass_set_fonts(m_renderer, nullptr, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, nullptr, 1);
     }
     m_cache.clear();
 }
@@ -135,7 +163,7 @@ LibassTextMetrics::RenderBounds LibassTextMetrics::renderSingleLineBounds(
     const double sx = std::clamp(std::isfinite(style.scaleX) && style.scaleX > 0.0 ? style.scaleX : 100.0, 1.0, 1000.0);
     const double sy = std::clamp(std::isfinite(style.scaleY) && style.scaleY > 0.0 ? style.scaleY : 100.0, 1.0, 1000.0);
     const double sp = std::isfinite(style.spacing) ? style.spacing : 0.0;
-    const std::string fontName = style.fontName.empty() ? std::string("Arial") : style.fontName;
+    const std::string fontName = sanitizeFontName(style.fontName);
 
     std::ostringstream oss;
     oss << "[Script Info]\n"

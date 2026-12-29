@@ -148,8 +148,12 @@ void QcAuditorPanel::rebuildListView() {
     }
 
     if (m_issueList->count() == 0) {
-        auto* okItem = new QListWidgetItem(QStringLiteral("No QC issues found — ready for export."), m_issueList);
-        okItem->setForeground(QColor(123, 214, 162));
+        const QString msg = lastReport().issues.empty()
+            ? QStringLiteral("No QC issues found — ready for export.")
+            : QStringLiteral("No issues matching active filter (%1 hidden).")
+                  .arg(static_cast<int>(lastReport().issues.size()));
+        auto* okItem = new QListWidgetItem(msg, m_issueList);
+        okItem->setForeground(lastReport().issues.empty() ? QColor(123, 214, 162) : QColor(154, 164, 184));
         okItem->setData(Qt::UserRole, -1);
     }
 }

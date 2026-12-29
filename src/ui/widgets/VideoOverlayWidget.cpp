@@ -261,7 +261,7 @@ Qt::CursorShape VideoOverlayWidget::cursorForHandle(DragHandle h) const noexcept
             return Qt::CrossCursor;
         case DragHandle::None:
         default:
-            return (m_mode == VisualToolMode::Eyedropper) ? Qt::CrossCursor : Qt::ArrowCursor;
+            return (m_mode == VisualToolMode::Off) ? Qt::ArrowCursor : Qt::CrossCursor;
     }
 }
 
@@ -996,6 +996,8 @@ void VideoOverlayWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_dragHandle = DragHandle::None;
         m_dragThresholdCrossed = false;
         commitDragUndo(desc);
+        const core::AssEvent* curEv = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+        m_hoverHandle = curEv ? hitTestHandle(event->position(), *curEv) : DragHandle::None;
         setCursor(cursorForHandle(m_hoverHandle));
         event->accept();
         return;

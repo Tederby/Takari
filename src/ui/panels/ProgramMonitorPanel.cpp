@@ -678,7 +678,11 @@ void ProgramMonitorPanel::setResolution(int width, int height) {
 }
 
 void ProgramMonitorPanel::setPlaybackSpeedBadge(double speed) {
-    m_speedBadge->setText(QStringLiteral("%1x").arg(speed, 0, 'f', 1));
+    QString formatted = QString::number(speed, 'f', 2);
+    while (formatted.endsWith(QLatin1Char('0')) && !formatted.endsWith(QStringLiteral(".0"))) {
+        formatted.chop(1);
+    }
+    m_speedBadge->setText(formatted + QLatin1Char('x'));
 }
 
 void ProgramMonitorPanel::setLoopRangeBadge(int64_t inMs, int64_t outMs) {
@@ -895,8 +899,12 @@ void ProgramMonitorPanel::playAudioSliceMs(int64_t startMs, int64_t endMs) {
     if (endMs <= startMs) {
         return;
     }
-    // Prefer zero-latency RAM PCM playback when available; fall back to bounded libmpv playback on Linux/macOS
-    if (m_scrubEngine.hasPcmBuffer() && m_scrubEngine.hasNativeAudioOutput()) {
+    // Prefer zero-latency RAM PCM playback only at 1.0x without Vocal Focus EQ;
+    // otherwise route through libmpv so Vocal Focus EQ and custom playback speed apply accurately.
+    const bool needsMpvProcessing =
+        (m_videoWidget && (m_videoWidget->isVocalFocusEnabled() ||
+                           std::abs(m_videoWidget->playbackSpeed() - 1.0) > 1e-3));
+    if (!needsMpvProcessing && m_scrubEngine.hasPcmBuffer() && m_scrubEngine.hasNativeAudioOutput()) {
         if (m_videoWidget && !m_videoWidget->isPaused()) {
             m_videoWidget->setPaused(true);
         }

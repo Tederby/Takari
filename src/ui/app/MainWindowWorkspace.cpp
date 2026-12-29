@@ -227,8 +227,6 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
             addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
             addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
-            addDockWidget(Qt::LeftDockWidgetArea, m_luaLibraryDock);
-            addDockWidget(Qt::RightDockWidgetArea, m_luaStudioDock);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
             m_effectDock->hide();

@@ -92,7 +92,7 @@ TimelineCanvasWidget::ClipHit TimelineCanvasWidget::hitTestClip(const QPoint& po
     const int n = m_model->rowCount();
     for (int i = n - 1; i >= 0; --i) {
         const auto* ev = m_model->eventAt(i);
-        if (!ev || static_cast<size_t>(i) >= m_laneLayout.rowVisualLane.size()) {
+        if (!ev || static_cast<size_t>(i) >= m_laneLayout.rowVisualLane.size() || isLayerHidden(ev->layer)) {
             continue;
         }
         if (m_laneLayout.rowVisualLane[static_cast<size_t>(i)] != visualLaneIdx) {
@@ -131,7 +131,7 @@ TimelineCanvasWidget::RollingHit TimelineCanvasWidget::hitTestRollingBoundary(co
         return hit;
     }
     const int targetLayer = m_laneLayout.visualLanes[static_cast<size_t>(visualLaneIdx)].assLayer;
-    if (isLayerLocked(targetLayer)) {
+    if (isLayerLocked(targetLayer) || isLayerHidden(targetLayer)) {
         return hit;
     }
 
@@ -489,7 +489,11 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         }
         m_selectedMarkerIdx = -1;
         m_dragMode = DragMode::ScrubPlayhead;
-        m_playheadMs = xToTime(pos.x());
+        const bool shiftSnap = (mods & Qt::ShiftModifier) != 0;
+        const int64_t rawMs = xToTime(pos.x());
+        int64_t guide = -1;
+        m_playheadMs = shiftSnap ? applySnap(rawMs, {}, &guide) : rawMs;
+        m_activeSnapGuideMs = shiftSnap ? guide : -1;
         emit playheadScrubbed(m_playheadMs);
         update();
         return;
@@ -723,7 +727,11 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragMode == DragMode::ScrubPlayhead) {
-        m_playheadMs = xToTime(pos.x());
+        const bool shiftSnap = (event->modifiers() & Qt::ShiftModifier) != 0;
+        const int64_t rawMs = xToTime(pos.x());
+        int64_t guide = -1;
+        m_playheadMs = shiftSnap ? applySnap(rawMs, {}, &guide) : rawMs;
+        m_activeSnapGuideMs = shiftSnap ? guide : -1;
         emit playheadScrubbed(m_playheadMs);
         update();
         return;
@@ -952,7 +960,10 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         }
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
-        const int64_t snapped = applySnap(raw, {m_dragRow}, &snappedGuide);
+        std::set<int> ignored;
+        for (const auto& kv : m_dragGroupOriginals) ignored.insert(kv.first);
+        if (ignored.empty()) ignored.insert(m_dragRow);
+        const int64_t snapped = applySnap(raw, ignored, &snappedGuide);
         m_previewStartMs = std::clamp<int64_t>(snapped, 0, std::max<int64_t>(0, m_dragOriginalEvent.end.milliseconds() - 10));
         m_previewEndMs = m_dragOriginalEvent.end.milliseconds();
         m_dragGroupDeltaMs = m_previewStartMs - m_dragOriginalEvent.start.milliseconds();
@@ -976,7 +987,10 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         }
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
-        const int64_t snapped = applySnap(raw, {m_dragRow}, &snappedGuide);
+        std::set<int> ignored;
+        for (const auto& kv : m_dragGroupOriginals) ignored.insert(kv.first);
+        if (ignored.empty()) ignored.insert(m_dragRow);
+        const int64_t snapped = applySnap(raw, ignored, &snappedGuide);
         m_previewStartMs = m_dragOriginalEvent.start.milliseconds();
         m_previewEndMs = std::max<int64_t>(m_dragOriginalEvent.start.milliseconds() + 10, snapped);
         m_dragGroupDeltaMs = m_previewEndMs - m_dragOriginalEvent.end.milliseconds();
@@ -1083,6 +1097,8 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         } else if (m_dragMode == DragMode::DragMarker && m_dragMarkerIdx >= 0) {
             if (m_dragThresholdCrossed) {
                 emit markerMoved(m_dragMarkerIdx, m_dragMarkerPreviewMs);
+            } else {
+                emit playheadScrubFinished(m_playheadMs);
             }
         } else if (m_dragMode == DragMode::DragKaraokeDivider && m_dragKaraokeIdx >= 0) {
             if (m_dragThresholdCrossed) {

@@ -166,7 +166,6 @@ add_library(aegicut_ui STATIC
     src/ui/panels/EffectControlsPanel.cpp
     src/ui/panels/EffectControlsSections.cpp
     src/ui/panels/AudioSyncWorkbenchPanel.cpp
-    src/ui/panels/KaraokeWorkbenchPanel.cpp
     src/ui/panels/LuaLibraryPanel.cpp
     src/ui/panels/LuaStudioPanel.cpp
     src/ui/panels/VisualLuaBuilderWidget.cpp

@@ -226,6 +226,14 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     });
 
     connect(m_tableView, &QWidget::customContextMenuRequested, this, &SubtitleGridPanel::showContextMenu);
+    connect(m_tableView, &QTableView::clicked, this, [this](const QModelIndex& idx) {
+        if (!m_syncing && idx.isValid()) {
+            const int srcRow = m_proxy->mapProxyToSourceRow(idx.row());
+            if (srcRow >= 0) {
+                emit userRowClicked(srcRow);
+            }
+        }
+    });
 
     if (auto* selModel = m_tableView->selectionModel()) {
         connect(selModel, &QItemSelectionModel::currentRowChanged, this, [this](const QModelIndex& cur, const QModelIndex&) {

@@ -455,9 +455,10 @@ void VisualLuaBuilderWidget::rebuildParamsSection() {
         auto* typeCombo = new QComboBox(rowWidget);
         typeCombo->addItems({
             QStringLiteral("Float"), QStringLiteral("Int"), QStringLiteral("Bool"),
-            QStringLiteral("String"), QStringLiteral("Color"), QStringLiteral("Font")
+            QStringLiteral("String"), QStringLiteral("Color"), QStringLiteral("Font"),
+            QStringLiteral("Enum"), QStringLiteral("Easing"), QStringLiteral("Pos")
         });
-        const int tIdx = std::clamp(static_cast<int>(p.type), 0, 5);
+        const int tIdx = std::clamp(static_cast<int>(p.type), 0, 8);
         typeCombo->setCurrentIndex(tIdx);
 
         auto* defEdit = new QLineEdit(rowWidget);
@@ -483,7 +484,7 @@ void VisualLuaBuilderWidget::rebuildParamsSection() {
         });
         connect(typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, i](int idx) {
             if (i >= m_recipe.params.size()) return;
-            m_recipe.params[i].type = static_cast<automation::LuaParamType>(std::clamp(idx, 0, 5));
+            m_recipe.params[i].type = static_cast<automation::LuaParamType>(std::clamp(idx, 0, 8));
             m_recipe.params[i].defaultValue.type = m_recipe.params[i].type;
             notifyRecipeChanged();
         });

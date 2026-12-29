@@ -128,12 +128,21 @@ void LuaScriptRegistry::scanDirectory(const std::string& dirPath, ScriptOrigin o
     if (!std::filesystem::is_directory(p, ec)) return;
 
     std::vector<std::filesystem::path> luaFiles;
-    for (const auto& entry : std::filesystem::directory_iterator(p, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string ext = toLowerAscii(pathToUtf8(entry.path().extension()));
+    std::filesystem::recursive_directory_iterator it(
+        p, std::filesystem::directory_options::skip_permission_denied, ec);
+    std::filesystem::recursive_directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const auto name = pathToUtf8(it->path().filename());
+        if (!name.empty() && name.front() == '.') {
+            if (it->is_directory(ec)) {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (!it->is_regular_file(ec)) continue;
+        const std::string ext = toLowerAscii(pathToUtf8(it->path().extension()));
         if (ext == ".lua") {
-            luaFiles.push_back(entry.path());
+            luaFiles.push_back(it->path());
         }
     }
     std::sort(luaFiles.begin(), luaFiles.end());

@@ -616,6 +616,36 @@ void MainWindow::setupDockWorkspace() {
             onGridSelectionChanged();
         }
     });
+    connect(m_gridPanel, &SubtitleGridPanel::userRowClicked, this, [this](int row) {
+        if (!m_model || !m_programMonitor || m_updatingFromPlayhead) {
+            return;
+        }
+        const auto* ev = m_model->eventAt(row);
+        if (!ev) {
+            return;
+        }
+        const int64_t targetMs = ev->start.milliseconds();
+        if (m_timeline) {
+            m_timeline->ensureTimeVisible(targetMs);
+        }
+        if (!m_programMonitor->isMediaLoaded() || m_programMonitor->isPaused()) {
+            m_playheadMs = targetMs;
+            if (m_timeline) {
+                m_timeline->setPlayheadMs(m_playheadMs);
+            }
+            if (m_audioSyncWorkbench) {
+                m_audioSyncWorkbench->setPlayheadMs(m_playheadMs);
+            }
+            if (m_effectControls) {
+                m_effectControls->setPlayheadMs(m_playheadMs);
+            }
+            if (m_programMonitor->isMediaLoaded()) {
+                m_manualScrubClock.restart();
+                m_programMonitor->seekMs(m_playheadMs);
+            }
+            m_programMonitor->setTimecode(QString::fromStdString(ev->start.toString()));
+        }
+    });
     connect(m_gridPanel, &SubtitleGridPanel::insertAtPlayheadRequested, this, &MainWindow::insertLineAtPlayhead);
     connect(m_gridPanel, &SubtitleGridPanel::insertAfterSelectedRequested, this, &MainWindow::insertLineAfterSelected);
     connect(m_gridPanel, &SubtitleGridPanel::duplicateRequested, this, &MainWindow::duplicateSelectedLines);
@@ -727,7 +757,11 @@ void MainWindow::setupDockWorkspace() {
         );
     });
     connect(m_timeline, &TimelinePanel::audioScrubbingToggled, this, &MainWindow::setAudioScrubbingEnabled);
-    connect(m_timeline, &TimelinePanel::rowSelected, this, &MainWindow::selectRow);
+    connect(m_timeline, &TimelinePanel::rowSelected, this, [this](int row) {
+        if (!m_syncingSelection) {
+            selectRow(row);
+        }
+    });
     connect(m_timeline, &TimelinePanel::clipDoubleClicked, this, [this](int row) {
         selectRow(row);
         if (m_rawAssEditor) {
