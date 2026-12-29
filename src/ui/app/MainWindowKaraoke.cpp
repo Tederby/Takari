@@ -258,6 +258,12 @@ void MainWindow::applyKaraokeCustomSplit(const QString& delimitedText) {
 }
 
 void MainWindow::changeKaraokeTagType(core::KaraokeTagType tagType) {
+    if (m_timeline && m_timeline->selectedKaraokeTagType() != tagType) {
+        m_timeline->setSelectedKaraokeTagType(tagType);
+    }
+    if (m_audioSyncWorkbench && m_audioSyncWorkbench->selectedTagType() != tagType) {
+        m_audioSyncWorkbench->setSelectedTagType(tagType);
+    }
     if (m_karaokeSession.isActive() && m_karaokeTargetRow >= 0) {
         m_karaokeSession.setTagType(tagType);
         m_timeline->updateKaraokeHud(m_karaokeSession);

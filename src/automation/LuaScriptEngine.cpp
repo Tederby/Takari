@@ -990,8 +990,15 @@ int luaTakariCleanupFx(lua_State* L) {
     const std::string fxTag = std::string(kTakariLuaFxPrefix) + id;
     const std::string srcTag = std::string(kTakariLuaSrcPrefix) + id;
 
-    // Works on both `subs` userdata and legacy `subtitles` plain table
-    const size_t n = lua_objlen(L, 1);
+    // Works on both `subs` userdata (Lua 5.1/LuaJIT requires invoking __len metamethod, not lua_objlen!)
+    // and legacy `subtitles` plain table.
+    size_t n = 0;
+    if (luaL_callmeta(L, 1, "__len") != 0) {
+        n = static_cast<size_t>(std::max<lua_Integer>(0, lua_tointeger(L, -1)));
+        lua_pop(L, 1);
+    } else {
+        n = lua_objlen(L, 1);
+    }
     int removed = 0;
     std::vector<int> deletedIndices;
     std::vector<int> restoredIndices;
