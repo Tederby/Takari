@@ -237,6 +237,71 @@ std::vector<int16_t> AudioScrubEngine::extractWindowedGrain(
     return out;
 }
 
+std::vector<int16_t> AudioScrubEngine::extractWindowedSlice(
+    const std::vector<int16_t>& pcm16,
+    int sampleRate,
+    int64_t startMs,
+    int64_t endMs
+) {
+    if (pcm16.empty() || sampleRate <= 0 || endMs <= startMs) {
+        return {};
+    }
+    const int64_t safeStartMs = std::max<int64_t>(0, startMs);
+    const int64_t clampedDurMs = std::clamp<int64_t>(endMs - safeStartMs, 20, 15000);
+    const int64_t rawStart = (safeStartMs * static_cast<int64_t>(sampleRate)) / 1000;
+    if (rawStart >= static_cast<int64_t>(pcm16.size())) {
+        return {};
+    }
+    const size_t startIdx = static_cast<size_t>(rawStart);
+    const size_t wanted = static_cast<size_t>(
+        std::max<int64_t>(64, (static_cast<int64_t>(sampleRate) * clampedDurMs) / 1000)
+    );
+    const size_t count = std::min(wanted, pcm16.size() - startIdx);
+    if (count < 16) {
+        return {};
+    }
+
+    std::vector<int16_t> out(count);
+    const size_t fadeSamples = std::min<size_t>(
+        count / 4u,
+        static_cast<size_t>(std::max(1, (sampleRate * 10) / 1000)) // 10ms click-free fade
+    );
+
+    for (size_t i = 0; i < count; ++i) {
+        double env = 1.0;
+        if (fadeSamples > 0 && i < fadeSamples) {
+            const double t = static_cast<double>(i) / static_cast<double>(fadeSamples);
+            env = 0.5 - 0.5 * std::cos(kPi * t);
+        } else if (fadeSamples > 0 && i + fadeSamples >= count) {
+            const double rem = static_cast<double>(count - 1 - i) / static_cast<double>(fadeSamples);
+            env = 0.5 - 0.5 * std::cos(kPi * std::clamp(rem, 0.0, 1.0));
+        }
+        const double scaled = static_cast<double>(pcm16[startIdx + i]) * env;
+        out[i] = static_cast<int16_t>(std::clamp(std::lround(scaled), -32768L, 32767L));
+    }
+    return out;
+}
+
+bool AudioScrubEngine::playSliceMs(int64_t startMs, int64_t endMs) {
+    if (m_offscreenMode || !hasPcmBuffer() || !hasNativeAudioOutput() || endMs <= startMs) {
+        return false;
+    }
+    auto slice = extractWindowedSlice(*m_pcm16, m_sampleRate, startMs, endMs);
+    if (slice.empty()) {
+        return false;
+    }
+#ifdef _WIN32
+    if (m_platform) {
+        m_platform->resetPlayback();
+        return m_platform->submitGrain(m_sampleRate, std::move(slice));
+    }
+    return false;
+#else
+    (void)slice;
+    return false;
+#endif
+}
+
 bool AudioScrubEngine::playGrainAtMs(int64_t timeMs, int grainDurationMs) {
     if (m_offscreenMode || !hasPcmBuffer() || !hasNativeAudioOutput()) {
         return false;

@@ -657,6 +657,43 @@ void MpvVideoWidget::scrubAudioAtMs(int64_t ms, int burstMs) {
     }
 }
 
+void MpvVideoWidget::playBoundedSliceMs(int64_t startMs, int64_t endMs) {
+    if (!m_mediaLoaded || endMs <= startMs) {
+        return;
+    }
+    const int64_t clampedStart = std::max<int64_t>(0, startMs);
+    const int64_t durMs = std::clamp<int64_t>(endMs - clampedStart, 40, 15000);
+    seekMs(clampedStart);
+    if (!m_mpv || m_offscreenMode) {
+        return;
+    }
+    m_scrubBurstActive = true;
+    m_paused = true; // Keep logical state paused so timer cleanly stops playback at slice end
+    int playFlag = 0;
+    mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &playFlag);
+    if (m_scrubBurstTimer) {
+        const double effSpeed = std::max(0.25, m_speed);
+        const int scaledMs = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(durMs) / effSpeed)),
+            40,
+            30000
+        );
+        m_scrubBurstTimer->start(scaledMs);
+    }
+}
+
+void MpvVideoWidget::setVocalFocusEnabled(bool enabled) {
+    if (m_vocalFocusEnabled == enabled) {
+        return;
+    }
+    m_vocalFocusEnabled = enabled;
+    if (m_mpv && !m_offscreenMode) {
+        // Monitoring-only vocal band-pass EQ (280Hz-3600Hz) via libmpv audio filter
+        const char* afVal = enabled ? "lavfi=[highpass=f=280,lowpass=f=3600]" : "";
+        mpv_set_property_string(m_mpv, "af", afVal);
+    }
+}
+
 void MpvVideoWidget::togglePlayPause() {
     setPaused(!m_paused);
 }

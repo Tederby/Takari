@@ -62,6 +62,9 @@ public:
     void setAudioScrubbingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool isAudioScrubbingEnabled() const noexcept { return m_audioScrubEnabled; }
     void scrubAudioAtMs(int64_t ms, int burstMs = 70);
+    void playBoundedSliceMs(int64_t startMs, int64_t endMs);
+    void setVocalFocusEnabled(bool enabled);
+    [[nodiscard]] bool isVocalFocusEnabled() const noexcept { return m_vocalFocusEnabled; }
     void seekToFrame(size_t frameIndex);
     void stepFrames(int frameDelta);
     void setPlaybackSpeed(double speed);
@@ -108,6 +111,7 @@ private:
     bool m_fileLoaded{false};
     bool m_paused{true};
     bool m_audioScrubEnabled{false};
+    bool m_vocalFocusEnabled{false};
     bool m_scrubBurstActive{false};
     bool m_subTrackAdded{false};
     int64_t m_positionMs{0};
