@@ -114,6 +114,9 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     markerToolBtn->setToolTip(QStringLiteral("<b>Add Marker</b> (M) — click arrow to split or clear markers"));
     auto* markerMenu = new QMenu(markerToolBtn);
     markerMenu->addAction(QStringLiteral("Add Marker at Playhead\tM"), this, &TimelinePanel::addMarkerOrTapRequested);
+    markerMenu->addAction(QStringLiteral("Next Marker\tShift+M"), this, &TimelinePanel::jumpToNextMarker);
+    markerMenu->addAction(QStringLiteral("Previous Marker\tCtrl+Shift+M"), this, &TimelinePanel::jumpToPrevMarker);
+    markerMenu->addSeparator();
     markerMenu->addAction(QStringLiteral("Split Clip at Markers"), this, &TimelinePanel::splitAtMarkersRequested);
     markerMenu->addSeparator();
     markerMenu->addAction(QStringLiteral("Clear All Markers"), this, &TimelinePanel::clearMarkers);
@@ -471,7 +474,7 @@ void TimelinePanel::setLoopRange(int64_t inMs, int64_t outMs) {
 }
 
 void TimelinePanel::addMarkerAt(int64_t ms, const QString& label) {
-    m_markers.push_back(TimelineMarker{std::max<int64_t>(0, ms), label});
+    m_markers.push_back(TimelineMarker{std::max<int64_t>(0, ms), label, QString(), QColor(88, 206, 138)});
     std::sort(m_markers.begin(), m_markers.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
         return a.timeMs < b.timeMs;
     });
@@ -547,6 +550,56 @@ void TimelinePanel::renameMarker(int index, const QString& label) {
     m_markers[static_cast<size_t>(index)].label = label;
     if (m_canvas) {
         m_canvas->setMarkers(m_markers);
+    }
+}
+
+void TimelinePanel::setMarkerColor(int index, const QColor& color) {
+    if (index < 0 || static_cast<size_t>(index) >= m_markers.size()) {
+        return;
+    }
+    m_markers[static_cast<size_t>(index)].color = color.isValid() ? color : QColor(88, 206, 138);
+    if (m_canvas) {
+        m_canvas->setMarkers(m_markers);
+    }
+}
+
+void TimelinePanel::setMarkerComment(int index, const QString& comment) {
+    if (index < 0 || static_cast<size_t>(index) >= m_markers.size()) {
+        return;
+    }
+    m_markers[static_cast<size_t>(index)].comment = comment;
+    if (m_canvas) {
+        m_canvas->setMarkers(m_markers);
+    }
+}
+
+void TimelinePanel::jumpToNextMarker() {
+    if (m_markers.empty() || !m_canvas) {
+        return;
+    }
+    const int64_t cur = m_canvas->playheadMs();
+    for (size_t i = 0; i < m_markers.size(); ++i) {
+        if (m_markers[i].timeMs > cur + 1) {
+            m_canvas->setSelectedMarkerIndex(static_cast<int>(i));
+            emit playheadScrubbed(m_markers[i].timeMs);
+            emit playheadScrubFinished(m_markers[i].timeMs);
+            return;
+        }
+    }
+}
+
+void TimelinePanel::jumpToPrevMarker() {
+    if (m_markers.empty() || !m_canvas) {
+        return;
+    }
+    const int64_t cur = m_canvas->playheadMs();
+    for (int i = static_cast<int>(m_markers.size()) - 1; i >= 0; --i) {
+        if (m_markers[static_cast<size_t>(i)].timeMs < cur - 1) {
+            m_canvas->setSelectedMarkerIndex(i);
+            emit playheadScrubbed(m_markers[static_cast<size_t>(i)].timeMs);
+            emit playheadScrubFinished(m_markers[static_cast<size_t>(i)].timeMs);
+            return;
+        }
     }
 }
 

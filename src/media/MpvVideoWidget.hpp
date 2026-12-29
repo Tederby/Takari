@@ -69,6 +69,10 @@ public:
     void stepFrames(int frameDelta);
     void setPlaybackSpeed(double speed);
     void setVideoZoom(double log2Zoom);
+    void setVideoPan(double panX, double panY);
+    void resetVideoPan();
+    [[nodiscard]] double videoPanX() const noexcept { return m_panX; }
+    [[nodiscard]] double videoPanY() const noexcept { return m_panY; }
 
 signals:
     void mediaLoadedChanged(bool loaded, const QString& filePath);
@@ -121,6 +125,8 @@ private:
     int64_t m_durationMs{0};
     double m_fps{23.976};
     double m_speed{1.0};
+    double m_panX{0.0};
+    double m_panY{0.0};
     HwDecMode m_hwDecMode{HwDecMode::AutoCopy};
     int m_activeAudioTrackId{0};
     QVector<AudioTrackInfo> m_audioTracks;

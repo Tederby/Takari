@@ -6,8 +6,10 @@
 #include <QFocusEvent>
 #include <QFontMetrics>
 #include <QKeyEvent>
+#include <QContextMenuEvent>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
@@ -190,6 +192,27 @@ void WorkspaceSwitcherBar::mousePressEvent(QMouseEvent* event) {
         }
     }
     QWidget::mousePressEvent(event);
+}
+
+void WorkspaceSwitcherBar::contextMenuEvent(QContextMenuEvent* event) {
+    recomputeRects();
+    WorkspacePreset target = m_active;
+    for (const auto& tab : m_tabs) {
+        if (tab.rect.contains(event->pos())) {
+            target = tab.preset;
+            break;
+        }
+    }
+    QMenu menu(this);
+    QAction* switchAct = menu.addAction(QStringLiteral("Switch to %1").arg(workspacePresetName(target)));
+    QAction* resetAct = menu.addAction(QStringLiteral("Reset %1 to Saved Layout").arg(workspacePresetName(target)));
+    QAction* chosen = menu.exec(event->globalPos());
+    if (chosen == switchAct) {
+        setActiveWorkspace(target);
+        emit workspaceSelected(target);
+    } else if (chosen == resetAct) {
+        emit workspaceResetRequested(target);
+    }
 }
 
 void WorkspaceSwitcherBar::leaveEvent(QEvent* /*event*/) {

@@ -7,8 +7,12 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QItemSelectionModel>
+#include <QLabel>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QSignalBlocker>
@@ -377,17 +381,40 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::setupDockWorkspace() {
-    // Central: Program Monitor (with embedded Visual Typesetting overlay)
-    m_programMonitor = new ProgramMonitorPanel(this);
-    m_programMonitor->bindVisualOverlay(m_model, m_undoStack);
-    syncScriptResolutionToOverlay();
-    if (m_programMonitor->visualOverlay()) {
-        connect(m_programMonitor->visualOverlay(), &VideoOverlayWidget::statusMessage, this,
-                [this](const QString& msg) { statusBar()->showMessage(msg, 3000); });
-    }
-    setCentralWidget(m_programMonitor);
+    // Empty-workspace recovery fallback: hidden whenever at least one dock is open so docks tile 100% of window
+    m_emptyWorkspaceWidget = new QWidget(this);
+    m_emptyWorkspaceWidget->setObjectName(QStringLiteral("EmptyWorkspaceOverlay"));
+    auto* emptyLay = new QVBoxLayout(m_emptyWorkspaceWidget);
+    emptyLay->setAlignment(Qt::AlignCenter);
+    emptyLay->setSpacing(10);
+    auto* emptyTitle = new QLabel(QStringLiteral("All workspace panels are closed"), m_emptyWorkspaceWidget);
+    emptyTitle->setStyleSheet(QStringLiteral("color: #CFD6E6; font-size: 14px; font-weight: 600;"));
+    emptyTitle->setAlignment(Qt::AlignCenter);
+    auto* emptyHint = new QLabel(QStringLiteral("Restore the active workspace layout or reopen Preview from the Window menu."), m_emptyWorkspaceWidget);
+    emptyHint->setStyleSheet(QStringLiteral("color: #8E95A6; font-size: 11px;"));
+    emptyHint->setAlignment(Qt::AlignCenter);
+    auto* emptyBtns = new QHBoxLayout();
+    emptyBtns->setAlignment(Qt::AlignCenter);
+    emptyBtns->setSpacing(8);
+    auto* restoreWsBtn = new QPushButton(QStringLiteral("Restore Workspace"), m_emptyWorkspaceWidget);
+    restoreWsBtn->setProperty("accent", true);
+    auto* showPreviewBtn = new QPushButton(QStringLiteral("Show Preview"), m_emptyWorkspaceWidget);
+    connect(restoreWsBtn, &QPushButton::clicked, this, &MainWindow::resetActiveWorkspaceLayout);
+    connect(showPreviewBtn, &QPushButton::clicked, this, [this]() {
+        if (m_programMonitorDock) {
+            m_programMonitorDock->show();
+            m_programMonitorDock->raise();
+        }
+    });
+    emptyBtns->addWidget(restoreWsBtn);
+    emptyBtns->addWidget(showPreviewBtn);
+    emptyLay->addWidget(emptyTitle);
+    emptyLay->addWidget(emptyHint);
+    emptyLay->addLayout(emptyBtns);
+    setCentralWidget(m_emptyWorkspaceWidget);
+    m_emptyWorkspaceWidget->hide();
 
-    auto configureDock = [](QDockWidget* dock, int minW, int minH) {
+    auto configureDock = [this](QDockWidget* dock, int minW, int minH) {
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         dock->setFeatures(
             QDockWidget::DockWidgetMovable |
@@ -396,7 +423,25 @@ void MainWindow::setupDockWorkspace() {
         );
         dock->setMinimumWidth(minW);
         dock->setMinimumHeight(minH);
+        connect(dock, &QDockWidget::visibilityChanged, this, [this](bool) {
+            updateEmptyWorkspaceOverlay();
+        });
     };
+
+    // Dockable Preview / Program Monitor (can float, tile, or dock anywhere like Premiere Pro)
+    m_programMonitor = new ProgramMonitorPanel(this);
+    m_programMonitor->bindVisualOverlay(m_model, m_undoStack);
+    syncScriptResolutionToOverlay();
+    if (m_programMonitor->visualOverlay()) {
+        connect(m_programMonitor->visualOverlay(), &VideoOverlayWidget::statusMessage, this,
+                [this](const QString& msg) { statusBar()->showMessage(msg, 3000); });
+    }
+    m_programMonitorDock = new QDockWidget(QStringLiteral("Preview"), this);
+    m_programMonitorDock->setObjectName(QStringLiteral("ProgramMonitorDock"));
+    m_programMonitorTitleBar = new TakariDockTitleBar(QStringLiteral("Preview"), m_programMonitorDock);
+    m_programMonitorDock->setTitleBarWidget(m_programMonitorTitleBar);
+    m_programMonitorDock->setWidget(m_programMonitor);
+    configureDock(m_programMonitorDock, 300, 170);
 
     // Properties / Effect Controls (Collapsible NLE Inspector)
     m_effectControls = new EffectControlsPanel(m_model, m_undoStack, this);
@@ -890,6 +935,9 @@ void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
     }
     if (m_luaStudioTitleBar) {
         m_luaStudioTitleBar->setFocused(containsWidget(m_luaStudioDock, newFocusWidget));
+    }
+    if (m_programMonitorTitleBar) {
+        m_programMonitorTitleBar->setFocused(containsWidget(m_programMonitorDock, newFocusWidget));
     }
     if (m_programMonitor) {
         m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));

@@ -401,6 +401,7 @@ void MainWindow::setupMenusAndToolbar() {
         act->setText(label);
         windowMenu->addAction(act);
     };
+    addDockToggleAction(m_programMonitorDock);
     addDockToggleAction(m_effectDock);
     addDockToggleAction(m_rawEditorDock);
     addDockToggleAction(m_gridDock);
@@ -450,6 +451,12 @@ void MainWindow::setupMenusAndToolbar() {
     m_workspaceBar->setActiveWorkspace(m_workspace);
     connect(m_workspaceBar, &WorkspaceSwitcherBar::workspaceSelected, this, [this](WorkspacePreset preset) {
         setWorkspacePreset(preset, true);
+    });
+    connect(m_workspaceBar, &WorkspaceSwitcherBar::workspaceResetRequested, this, [this](WorkspacePreset preset) {
+        if (m_workspace != preset) {
+            setWorkspacePreset(preset, false);
+        }
+        resetActiveWorkspaceLayout();
     });
     toolbar->addWidget(m_workspaceBar);
 

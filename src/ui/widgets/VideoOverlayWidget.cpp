@@ -269,6 +269,12 @@ void VideoOverlayWidget::updateMouseTransparency() {
     setAttribute(Qt::WA_TransparentForMouseEvents, m_mode == VisualToolMode::Off);
 }
 
+void VideoOverlayWidget::setPanOffset(double panX, double panY) {
+    m_panX = std::clamp(panX, -1.0, 1.0);
+    m_panY = std::clamp(panY, -1.0, 1.0);
+    update();
+}
+
 QRectF VideoOverlayWidget::videoRect() const noexcept {
     const double vw = static_cast<double>(std::max(1, width()));
     const double vh = static_cast<double>(std::max(1, height()));
@@ -283,7 +289,9 @@ QRectF VideoOverlayWidget::videoRect() const noexcept {
 
     const double scaledW = fitW * m_zoomFactor;
     const double scaledH = fitH * m_zoomFactor;
-    return QRectF((vw - scaledW) * 0.5, (vh - scaledH) * 0.5, scaledW, scaledH);
+    const double offX = scaledW * m_panX;
+    const double offY = scaledH * m_panY;
+    return QRectF((vw - scaledW) * 0.5 + offX, (vh - scaledH) * 0.5 + offY, scaledW, scaledH);
 }
 
 QPointF VideoOverlayWidget::scriptToWidget(double sx, double sy) const noexcept {

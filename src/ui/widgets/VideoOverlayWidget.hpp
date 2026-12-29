@@ -51,6 +51,7 @@ public:
     void setVideoResolution(int width, int height);
     void setScriptResolution(int playResX, int playResY);
     void setZoomFactor(double linearZoom);
+    void setPanOffset(double panX, double panY);
 
     // Optional framebuffer sampler callback (connected to MpvVideoWidget::grabFramebuffer)
     void setPixelSampler(std::function<QColor(const QPoint&)> sampler);
@@ -123,6 +124,8 @@ private:
     int m_playResX{1920};
     int m_playResY{1080};
     double m_zoomFactor{1.0};
+    double m_panX{0.0};
+    double m_panY{0.0};
 
     std::function<QColor(const QPoint&)> m_pixelSampler;
     std::function<QImage()> m_frameGrabber;

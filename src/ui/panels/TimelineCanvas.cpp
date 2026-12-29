@@ -1093,11 +1093,13 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         if (x <= kHeaderWidth || x >= w) {
             continue;
         }
-        const QColor lineCol = selectedThis ? QColor(145, 240, 180, 220) : QColor(95, 210, 145, 145);
+        const QColor baseCol = m_markers[i].color.isValid() ? m_markers[i].color : QColor(88, 206, 138);
+        QColor lineCol = selectedThis ? baseCol.lighter(125) : baseCol;
+        lineCol.setAlpha(selectedThis ? 225 : 150);
         p.setPen(QPen(lineCol, selectedThis ? 2 : 1, Qt::DashLine));
         p.drawLine(x, kRulerHeight, x, h);
-        p.setBrush(selectedThis ? QColor(125, 245, 175) : QColor(88, 206, 138));
-        p.setPen(selectedThis ? QPen(QColor(255, 255, 255), 1.5) : QPen(QColor(20, 48, 32), 1.0));
+        p.setBrush(selectedThis ? baseCol.lighter(125) : baseCol);
+        p.setPen(selectedThis ? QPen(QColor(255, 255, 255), 1.5) : QPen(baseCol.darker(260), 1.0));
         const QPolygon diamond({QPoint(x, 19), QPoint(x + 6, 26), QPoint(x, 33), QPoint(x - 6, 26)});
         p.drawPolygon(diamond);
         if (!m_markers[i].label.isEmpty() && x + 8 > lastMarkerLabelRightX) {
@@ -1105,9 +1107,11 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             const int lblW = markerFm.horizontalAdvance(lbl);
             const QRect pillRect(x + 7, 19, lblW + 8, 14);
             p.setPen(Qt::NoPen);
-            p.setBrush(QColor(24, 48, 36, 210));
+            QColor bgCol = baseCol.darker(320);
+            bgCol.setAlpha(215);
+            p.setBrush(bgCol);
             p.drawRoundedRect(pillRect, 3, 3);
-            p.setPen(QColor(186, 246, 208));
+            p.setPen(baseCol.lighter(155));
             p.drawText(pillRect.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, lbl);
             lastMarkerLabelRightX = pillRect.right() + 4;
         }

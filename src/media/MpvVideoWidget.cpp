@@ -774,4 +774,19 @@ void MpvVideoWidget::setVideoZoom(double log2Zoom) {
     }
 }
 
+void MpvVideoWidget::setVideoPan(double panX, double panY) {
+    m_panX = std::clamp(panX, -1.0, 1.0);
+    m_panY = std::clamp(panY, -1.0, 1.0);
+    if (m_mpv) {
+        double x = m_panX;
+        double y = m_panY;
+        mpv_set_property_async(m_mpv, 0, "video-pan-x", MPV_FORMAT_DOUBLE, &x);
+        mpv_set_property_async(m_mpv, 0, "video-pan-y", MPV_FORMAT_DOUBLE, &y);
+    }
+}
+
+void MpvVideoWidget::resetVideoPan() {
+    setVideoPan(0.0, 0.0);
+}
+
 } // namespace aegicut::media

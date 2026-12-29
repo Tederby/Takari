@@ -7,6 +7,7 @@
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QIcon>
 #include <QImage>
 #include <QMouseEvent>
@@ -193,10 +194,21 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_mediaNameBadge->setMaximumWidth(260);
     m_mediaNameBadge->setVisible(false);
 
-    m_speedBadge = new QLabel(QStringLiteral("1.0x"), this);
-    m_speedBadge->setProperty("badge", QStringLiteral("accent"));
-    m_speedBadge->setFixedWidth(48);
-    m_speedBadge->setAlignment(Qt::AlignCenter);
+    m_speedBadge = new QToolButton(this);
+    m_speedBadge->setText(QStringLiteral("1.0x"));
+    m_speedBadge->setProperty("compact", true);
+    m_speedBadge->setPopupMode(QToolButton::InstantPopup);
+    m_speedBadge->setFixedWidth(54);
+    m_speedBadge->setToolTip(QStringLiteral("Playback speed (click to change — synced with Audio & Sync)"));
+    auto* speedMenu = new QMenu(m_speedBadge);
+    for (const double sp : {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0}) {
+        QString lbl = QString::number(sp, 'f', 2);
+        while (lbl.endsWith(QLatin1Char('0')) && !lbl.endsWith(QStringLiteral(".0"))) lbl.chop(1);
+        speedMenu->addAction(lbl + QLatin1Char('x'), this, [this, sp]() {
+            setPlaybackSpeed(sp);
+        });
+    }
+    m_speedBadge->setMenu(speedMenu);
 
     m_frameBadge = new QLabel(QString(), this);
     m_frameBadge->setProperty("badge", QStringLiteral("info"));
@@ -230,7 +242,13 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     topBar->addWidget(m_frameBadge);
     topBar->addWidget(m_fontsBadge);
     topBar->addWidget(m_loopBadge);
+    auto* safeBtn = new QPushButton(QStringLiteral("Safe"), this);
+    safeBtn->setCheckable(true);
+    safeBtn->setProperty("compact", true);
+    safeBtn->setToolTip(QStringLiteral("Toggle Action Safe (90%) and Title Safe (80%) broadcast margins"));
+
     topBar->addWidget(m_resolutionBadge, 1);
+    topBar->addWidget(safeBtn);
     topBar->addWidget(m_visualToggleBtn);
 
     // Compact On-Video Visual Typesetting Bar (hidden by default in Subtitling; auto-shown in Typesetting)
@@ -279,17 +297,11 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_eyedropperChannelCombo->setFixedWidth(112);
     m_eyedropperChannelCombo->setVisible(false);
 
-    auto* safeBtn = new QPushButton(QStringLiteral("Safe"), m_visualToolBar);
-    safeBtn->setCheckable(true);
-    safeBtn->setProperty("compact", true);
-    safeBtn->setToolTip(QStringLiteral("Toggle Action Safe (90%) and Title Safe (80%) broadcast margins"));
-
     vtLayout->addWidget(m_posMoveToggleBtn);
     vtLayout->addWidget(m_clipInvBtn);
     vtLayout->addWidget(m_clipClearBtn);
     vtLayout->addWidget(m_eyedropperChannelCombo);
     vtLayout->addStretch();
-    vtLayout->addWidget(safeBtn);
     m_visualToolBar->setVisible(false);
 
     // Zero-reflow 2px focus indicator strip (avoids QStyle::unpolish/polish layout jitter)
@@ -466,24 +478,57 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_audioTrackCombo->setMaximumWidth(210);
     m_audioTrackCombo->setVisible(false);
 
-    auto* zoomCombo = new QComboBox(this);
-    zoomCombo->addItem(QStringLiteral("Fit"), 0.0);
-    zoomCombo->addItem(QStringLiteral("50%"), -1.0);
-    zoomCombo->addItem(QStringLiteral("125%"), 0.322);
-    zoomCombo->addItem(QStringLiteral("150%"), 0.585);
-    zoomCombo->addItem(QStringLiteral("200%"), 1.0);
-    zoomCombo->setToolTip(QStringLiteral("Viewport video zoom level"));
-    connect(zoomCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, zoomCombo](int idx) {
-        if (idx >= 0) {
-            const double log2Z = zoomCombo->itemData(idx).toDouble();
-            if (m_videoWidget) {
-                m_videoWidget->setVideoZoom(log2Z);
-            }
-            if (m_visualOverlay) {
-                m_visualOverlay->setZoomFactor(std::pow(2.0, log2Z));
-            }
+    m_handPanBtn = new QPushButton(QStringLiteral("Hand"), this);
+    m_handPanBtn->setCheckable(true);
+    m_handPanBtn->setProperty("compact", true);
+    m_handPanBtn->setToolTip(QStringLiteral("Hand Tool: Drag zoomed preview to pan (or Middle-Mouse drag anytime)"));
+    connect(m_handPanBtn, &QPushButton::toggled, this, [this](bool active) {
+        if (m_viewportFrame) {
+            m_viewportFrame->setCursor(active ? Qt::OpenHandCursor : Qt::ArrowCursor);
         }
     });
+
+    m_zoomCombo = new QComboBox(this);
+    m_zoomCombo->setEditable(true);
+    m_zoomCombo->setInsertPolicy(QComboBox::NoInsert);
+    m_zoomCombo->setFixedWidth(78);
+    m_zoomCombo->addItem(QStringLiteral("Fit"), 0.0);
+    m_zoomCombo->addItem(QStringLiteral("25%"), -2.0);
+    m_zoomCombo->addItem(QStringLiteral("50%"), -1.0);
+    m_zoomCombo->addItem(QStringLiteral("75%"), std::log2(0.75));
+    m_zoomCombo->addItem(QStringLiteral("100%"), 0.0);
+    m_zoomCombo->addItem(QStringLiteral("125%"), std::log2(1.25));
+    m_zoomCombo->addItem(QStringLiteral("150%"), std::log2(1.50));
+    m_zoomCombo->addItem(QStringLiteral("200%"), 1.0);
+    m_zoomCombo->addItem(QStringLiteral("400%"), 2.0);
+    m_zoomCombo->setToolTip(QStringLiteral("Viewport zoom (presets or type custom % e.g. 135%)"));
+    connect(m_zoomCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
+        if (idx >= 0) {
+            applyCustomZoom(m_zoomCombo->itemData(idx).toDouble());
+        }
+    });
+    if (m_zoomCombo->lineEdit()) {
+        connect(m_zoomCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]() {
+            QString txt = m_zoomCombo->currentText().trimmed();
+            if (txt.compare(QStringLiteral("Fit"), Qt::CaseInsensitive) == 0) {
+                applyCustomZoom(0.0);
+                m_zoomCombo->setCurrentIndex(0);
+                return;
+            }
+            txt.remove(QLatin1Char('%'));
+            bool ok = false;
+            const double pct = txt.toDouble(&ok);
+            if (ok && pct > 0.0) {
+                const double clampedPct = std::clamp(pct, 25.0, 400.0);
+                applyCustomZoom(std::log2(clampedPct / 100.0));
+                m_zoomCombo->setEditText(QStringLiteral("%1%").arg(static_cast<int>(std::lround(clampedPct))));
+            }
+        });
+    }
+
+    if (m_viewportFrame) {
+        m_viewportFrame->installEventFilter(this);
+    }
 
     transportBar->addWidget(m_timecodeEdit);
     transportBar->addStretch();
@@ -494,7 +539,8 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     transportBar->addWidget(next5Btn);
     transportBar->addStretch();
     transportBar->addWidget(m_audioTrackCombo);
-    transportBar->addWidget(zoomCombo);
+    transportBar->addWidget(m_handPanBtn);
+    transportBar->addWidget(m_zoomCombo);
 
     rootLayout->addLayout(transportBar);
 
@@ -940,10 +986,75 @@ void ProgramMonitorPanel::stepFrames(int delta) {
     }
 }
 
+void ProgramMonitorPanel::applyCustomZoom(double log2Zoom) {
+    const double clamped = std::clamp(log2Zoom, -2.0, 2.0);
+    m_currentZoomFactor = std::pow(2.0, clamped);
+    if (m_videoWidget) {
+        m_videoWidget->setVideoZoom(clamped);
+        if (m_currentZoomFactor <= 1.01) {
+            m_videoWidget->resetVideoPan();
+        }
+    }
+    if (m_visualOverlay) {
+        m_visualOverlay->setZoomFactor(m_currentZoomFactor);
+        if (m_currentZoomFactor <= 1.01) {
+            m_visualOverlay->setPanOffset(0.0, 0.0);
+        }
+    }
+}
+
+bool ProgramMonitorPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_viewportFrame) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const bool handActive = (m_handPanBtn && m_handPanBtn->isChecked());
+            if ((me->button() == Qt::MiddleButton || (me->button() == Qt::LeftButton && handActive)) &&
+                m_currentZoomFactor > 1.01) {
+                m_panningViewport = true;
+                m_panDragOrigin = me->position().toPoint();
+                m_panOriginX = m_videoWidget ? m_videoWidget->videoPanX() : 0.0;
+                m_panOriginY = m_videoWidget ? m_videoWidget->videoPanY() : 0.0;
+                m_viewportFrame->setCursor(Qt::ClosedHandCursor);
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseMove && m_panningViewport) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const QPoint delta = me->position().toPoint() - m_panDragOrigin;
+            const double w = static_cast<double>(std::max(1, m_viewportFrame->width())) * m_currentZoomFactor;
+            const double h = static_cast<double>(std::max(1, m_viewportFrame->height())) * m_currentZoomFactor;
+            const double newPanX = std::clamp(m_panOriginX + static_cast<double>(delta.x()) / w, -0.75, 0.75);
+            const double newPanY = std::clamp(m_panOriginY + static_cast<double>(delta.y()) / h, -0.75, 0.75);
+            if (m_videoWidget) {
+                m_videoWidget->setVideoPan(newPanX, newPanY);
+            }
+            if (m_visualOverlay) {
+                m_visualOverlay->setPanOffset(newPanX, newPanY);
+            }
+            return true;
+        } else if (event->type() == QEvent::MouseButtonRelease && m_panningViewport) {
+            m_panningViewport = false;
+            const bool handActive = (m_handPanBtn && m_handPanBtn->isChecked());
+            m_viewportFrame->setCursor(handActive ? Qt::OpenHandCursor : Qt::ArrowCursor);
+            return true;
+        } else if (event->type() == QEvent::MouseButtonDblClick) {
+            const bool handActive = (m_handPanBtn && m_handPanBtn->isChecked());
+            if (handActive) {
+                if (m_videoWidget) m_videoWidget->resetVideoPan();
+                if (m_visualOverlay) m_visualOverlay->setPanOffset(0.0, 0.0);
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void ProgramMonitorPanel::setPlaybackSpeed(double speed) {
     if (m_videoWidget) {
         m_videoWidget->setPlaybackSpeed(speed);
+    } else {
+        setPlaybackSpeedBadge(speed);
     }
+    emit playbackSpeedChanged(speed);
 }
 
 bool ProgramMonitorPanel::isMediaLoaded() const noexcept {

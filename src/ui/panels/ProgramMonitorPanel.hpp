@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QToolButton>
 #include <QStackedWidget>
 #include <QVector>
 #include <QWidget>
@@ -123,6 +124,7 @@ public:
 
 signals:
     void positionChanged(int64_t positionMs);
+    void playbackSpeedChanged(double speed);
     void seekRequested(int64_t positionMs);
     void durationChanged(int64_t durationMs);
     void pausedChanged(bool paused);
@@ -133,12 +135,23 @@ signals:
     void openMediaRequested();
     void openSubtitleRequested();
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void updateFrameBadge();
+    void applyCustomZoom(double log2Zoom);
 
     QLabel* m_resolutionBadge{nullptr};
     QLabel* m_mediaNameBadge{nullptr};
-    QLabel* m_speedBadge{nullptr};
+    QToolButton* m_speedBadge{nullptr};
+    QPushButton* m_handPanBtn{nullptr};
+    QComboBox* m_zoomCombo{nullptr};
+    bool m_panningViewport{false};
+    QPoint m_panDragOrigin;
+    double m_panOriginX{0.0};
+    double m_panOriginY{0.0};
+    double m_currentZoomFactor{1.0};
     QLabel* m_frameBadge{nullptr};
     QLabel* m_fontsBadge{nullptr};
     QLabel* m_loopBadge{nullptr};

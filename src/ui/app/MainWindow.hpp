@@ -261,6 +261,7 @@ private:
     [[nodiscard]] QString userLuaScriptsDir() const;
     void resetPremiereLayout();
     void applyWorkspaceLayout(WorkspacePreset preset);
+    void updateEmptyWorkspaceOverlay();
     void saveWorkspaceState() const;
     bool restoreWorkspaceState(WorkspacePreset preset);
     void clampWindowToAvailableScreen();
@@ -324,6 +325,7 @@ private:
     bool m_keyKHeld{false};
     bool m_panelMaximized{false};
     QByteArray m_preMaximizeState;
+    bool m_preMaxPreviewVisible{true};
     bool m_preMaxEffectVisible{true};
     bool m_preMaxGridVisible{true};
     bool m_preMaxRawVisible{true};
@@ -388,6 +390,8 @@ private:
     QAction* m_premiereProfileAction{nullptr};
     QAction* m_aegisubProfileAction{nullptr};
 
+    QWidget* m_emptyWorkspaceWidget{nullptr};
+    QDockWidget* m_programMonitorDock{nullptr};
     QDockWidget* m_effectDock{nullptr};
     QDockWidget* m_gridDock{nullptr};
     QDockWidget* m_rawEditorDock{nullptr};
@@ -397,6 +401,7 @@ private:
     QDockWidget* m_exportDock{nullptr};
     QDockWidget* m_luaLibraryDock{nullptr};
     QDockWidget* m_luaStudioDock{nullptr};
+    TakariDockTitleBar* m_programMonitorTitleBar{nullptr};
     TakariDockTitleBar* m_effectTitleBar{nullptr};
     TakariDockTitleBar* m_gridTitleBar{nullptr};
     TakariDockTitleBar* m_rawEditorTitleBar{nullptr};

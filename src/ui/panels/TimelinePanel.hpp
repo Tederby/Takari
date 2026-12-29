@@ -53,6 +53,10 @@ public:
     void moveMarker(int index, int64_t newMs);
     void renameMarker(int index, const QString& label);
     void clearMarkers();
+    void jumpToNextMarker();
+    void jumpToPrevMarker();
+    void setMarkerColor(int index, const QColor& color);
+    void setMarkerComment(int index, const QString& comment);
     [[nodiscard]] std::vector<int64_t> markersMs() const;
     [[nodiscard]] const std::vector<TimelineMarker>& markers() const noexcept { return m_markers; }
 

@@ -38,11 +38,13 @@ public:
 
 signals:
     void workspaceSelected(aegicut::ui::WorkspacePreset preset);
+    void workspaceResetRequested(aegicut::ui::WorkspacePreset preset);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void leaveEvent(QEvent* event) override;
 
 private:

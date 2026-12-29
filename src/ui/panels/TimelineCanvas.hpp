@@ -40,6 +40,8 @@ enum class AudioDisplayMode {
 struct TimelineMarker {
     int64_t timeMs{0};
     QString label;
+    QString comment;
+    QColor color{88, 206, 138};
 };
 
 // Premiere Pro-style horizontal Zoom Scroll Bar:
