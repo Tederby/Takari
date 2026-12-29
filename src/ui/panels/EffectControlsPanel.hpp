@@ -16,6 +16,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QUndoStack>
+#include <QVBoxLayout>
 #include <QWidget>
 
 #include <array>
@@ -91,6 +92,11 @@ public:
     [[nodiscard]] QPushButton* alignmentButton(int an) const noexcept;
 
 private:
+    void buildTypographySection(QWidget* container, QVBoxLayout* root);
+    void buildAppearanceSection(QWidget* container, QVBoxLayout* root);
+    void buildTransformSection(QWidget* container, QVBoxLayout* root);
+    void buildMotionFadeSection(QWidget* container, QVBoxLayout* root);
+
     void applyAssignedStyleChange(const QString& styleName);
     void saveCurrentLookAsStyle();
     void applySelectedAnimationPreset();

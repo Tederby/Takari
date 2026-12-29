@@ -127,12 +127,16 @@ add_library(aegicut_ui STATIC
     src/ui/widgets/NleWidgets.cpp
     src/ui/widgets/VideoOverlayWidget.cpp
     src/ui/panels/ProgramMonitorPanel.cpp
+    src/ui/panels/TimelineCanvas.cpp
+    src/ui/panels/TimelineInteraction.cpp
     src/ui/panels/TimelinePanel.cpp
     src/ui/panels/SubtitleGridPanel.cpp
     src/ui/panels/EffectControlsPanel.cpp
+    src/ui/panels/EffectControlsSections.cpp
     src/ui/panels/KaraokeWorkbenchPanel.cpp
     src/ui/panels/RawAssEditorPanel.cpp
-    src/ui/panels/ReviewExportPanels.cpp
+    src/ui/panels/QcReviewPanel.cpp
+    src/ui/panels/ExportHubPanel.cpp
     src/ui/dialogs/StyleManagerDialog.cpp
     src/ui/dialogs/TimingToolsDialog.cpp
     src/ui/dialogs/FindReplaceDialog.cpp

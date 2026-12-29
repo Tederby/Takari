@@ -1,0 +1,138 @@
+#include "ui/panels/QcReviewPanel.hpp"
+
+#include "core/AssTime.hpp"
+
+#include <QColor>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+
+namespace aegicut::ui {
+
+QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
+    : QWidget(parent), m_model(model) {
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(6, 6, 6, 6);
+    root->setSpacing(6);
+
+    auto* topRow = new QHBoxLayout();
+    topRow->setSpacing(5);
+
+    m_summaryLabel = new QLabel(QStringLiteral("0 Errors • 0 Warnings"), this);
+    m_summaryLabel->setProperty("badge", QStringLiteral("ok"));
+
+    m_severityFilter = new QComboBox(this);
+    m_severityFilter->addItem(QStringLiteral("All Issues"), -1);
+    m_severityFilter->addItem(QStringLiteral("Errors Only"), static_cast<int>(core::QcSeverity::Error));
+    m_severityFilter->addItem(QStringLiteral("Warnings"), static_cast<int>(core::QcSeverity::Warning));
+    m_severityFilter->setFixedWidth(104);
+
+    auto* rescanBtn = new QPushButton(QStringLiteral("Scan"), this);
+    rescanBtn->setProperty("compact", true);
+
+    topRow->addWidget(m_summaryLabel, 1);
+    topRow->addWidget(m_severityFilter);
+    topRow->addWidget(rescanBtn);
+    root->addLayout(topRow);
+
+    m_issueList = new QListWidget(this);
+    m_issueList->setAlternatingRowColors(true);
+    m_issueList->setToolTip(QStringLiteral("Click any issue to jump the video playhead and select the offending subtitle line"));
+    root->addWidget(m_issueList, 1);
+
+    auto* fixHeader = new QLabel(QStringLiteral("FINISHING TOOLS"), this);
+    fixHeader->setProperty("sectionHeader", true);
+    root->addWidget(fixHeader);
+
+    auto* btnRow = new QHBoxLayout();
+    btnRow->setSpacing(4);
+    auto* cleanBtn = new QPushButton(QStringLiteral("Auto-Clean"), this);
+    cleanBtn->setProperty("compact", true);
+    cleanBtn->setToolTip(QStringLiteral("Trim outer whitespace and fix invalid durations across the entire script"));
+
+    auto* polishBtn = new QPushButton(QStringLiteral("Timing Polish..."), this);
+    polishBtn->setProperty("compact", true);
+    polishBtn->setToolTip(QStringLiteral("Open 3-Stage Timing Post-Processor (Lead-in/out, Close Gaps, Keyframe Snap)"));
+
+    auto* shiftBtn = new QPushButton(QStringLiteral("Shift Times..."), this);
+    shiftBtn->setProperty("compact", true);
+    shiftBtn->setToolTip(QStringLiteral("Shift all or selected subtitles by ms or video frames"));
+
+    btnRow->addWidget(cleanBtn);
+    btnRow->addWidget(polishBtn);
+    btnRow->addWidget(shiftBtn);
+    root->addLayout(btnRow);
+
+    connect(rescanBtn, &QPushButton::clicked, this, &QcAuditorPanel::refreshAudit);
+    connect(m_severityFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { rebuildListView(); });
+    connect(m_issueList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (!item) return;
+        const int row = item->data(Qt::UserRole).toInt();
+        const int64_t ts = item->data(Qt::UserRole + 1).toLongLong();
+        if (row >= 0) {
+            emit issueSelected(row, ts);
+        }
+    });
+    connect(cleanBtn, &QPushButton::clicked, this, &QcAuditorPanel::safeCleanupRequested);
+    connect(polishBtn, &QPushButton::clicked, this, &QcAuditorPanel::timingPostProcessRequested);
+    connect(shiftBtn, &QPushButton::clicked, this, &QcAuditorPanel::shiftTimesRequested);
+
+    if (m_model) {
+        connect(m_model, &SubtitleTableModel::documentReset, this, &QcAuditorPanel::refreshAudit);
+        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
+            if (isVisible()) refreshAudit();
+        });
+    }
+    refreshAudit();
+}
+
+void QcAuditorPanel::refreshAudit() {
+    if (!m_model) {
+        return;
+    }
+    m_report = core::analyzeDocumentQc(m_model->document());
+    m_summaryLabel->setText(
+        QStringLiteral("%1 Err • %2 Warn • %3 Avg CPS")
+            .arg(m_report.errorCount)
+            .arg(m_report.warningCount)
+            .arg(m_report.averageCps, 0, 'f', 1)
+    );
+    rebuildListView();
+}
+
+void QcAuditorPanel::rebuildListView() {
+    m_issueList->clear();
+    const int filterVal = m_severityFilter ? m_severityFilter->currentData().toInt() : -1;
+
+    for (const auto& issue : m_report.issues) {
+        if (filterVal >= 0 && static_cast<int>(issue.severity) != filterVal) {
+            continue;
+        }
+        QString prefix = QStringLiteral("[INFO]");
+        QColor fg(158, 172, 198);
+        if (issue.severity == core::QcSeverity::Error) {
+            prefix = QStringLiteral("[ERR]");
+            fg = QColor(240, 118, 128);
+        } else if (issue.severity == core::QcSeverity::Warning) {
+            prefix = QStringLiteral("[WARN]");
+            fg = QColor(255, 186, 68);
+        }
+        const QString ts = QString::fromStdString(core::AssTime(issue.timestampMs).toString());
+        const QString lineText = QStringLiteral("%1  #%2 (%3) — %4")
+                                     .arg(prefix)
+                                     .arg(issue.row + 1)
+                                     .arg(ts, QString::fromStdString(issue.summary));
+        auto* item = new QListWidgetItem(lineText, m_issueList);
+        item->setForeground(fg);
+        item->setToolTip(QString::fromStdString(issue.detail));
+        item->setData(Qt::UserRole, static_cast<int>(issue.row));
+        item->setData(Qt::UserRole + 1, static_cast<qlonglong>(issue.timestampMs));
+    }
+
+    if (m_issueList->count() == 0) {
+        auto* okItem = new QListWidgetItem(QStringLiteral("No QC issues found — ready for export."), m_issueList);
+        okItem->setForeground(QColor(123, 214, 162));
+        okItem->setData(Qt::UserRole, -1);
+    }
+}
+
+} // namespace aegicut::ui
