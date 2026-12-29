@@ -197,12 +197,11 @@ void MainWindow::nudgeSelectedLines(int frameDelta) {
         return;
     }
 
-    core::AssDocument before = m_model->document();
-    core::AssDocument after = before;
+    const auto& doc = m_model->document();
     int64_t earliestStart = std::numeric_limits<int64_t>::max();
     for (const int r : rows) {
-        if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
-            earliestStart = std::min(earliestStart, after.eventAt(static_cast<size_t>(r)).start.milliseconds());
+        if (r >= 0 && static_cast<size_t>(r) < doc.eventCount()) {
+            earliestStart = std::min(earliestStart, doc.eventAt(static_cast<size_t>(r)).start.milliseconds());
         }
     }
     const int64_t groupDeltaMs = (earliestStart < std::numeric_limits<int64_t>::max())

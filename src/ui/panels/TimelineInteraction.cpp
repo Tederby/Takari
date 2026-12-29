@@ -1211,10 +1211,11 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                     }
                 }
                 if (!changes.empty()) {
+                    const size_t count = changes.size();
                     m_undoStack->push(new BatchEditEventsCommand(
                         m_model,
                         std::move(changes),
-                        QStringLiteral("Trim %1 Subtitle Clips").arg(changes.size())
+                        QStringLiteral("Trim %1 Subtitle Clips").arg(count)
                     ));
                 }
             } else {

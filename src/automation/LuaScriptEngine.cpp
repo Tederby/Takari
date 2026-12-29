@@ -718,7 +718,8 @@ LuaExecutionResult runLuaScript(
                     const int existingIdx = doc.findStyleIndex(parsed.name);
                     if (existingIdx >= 0) {
                         const auto& cur = doc.styles()[static_cast<size_t>(existingIdx)];
-                        if (cur.serialize() != parsed.serialize()) {
+                        const auto styleFmt = core::AssStyle::defaultV4PlusFormat();
+                        if (cur.serialize(styleFmt, true) != parsed.serialize(styleFmt, true)) {
                             doc.setStyle(static_cast<size_t>(existingIdx), std::move(parsed));
                             ++result.stylesModified;
                         }

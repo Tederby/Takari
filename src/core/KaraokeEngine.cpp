@@ -675,9 +675,10 @@ std::vector<KaraokeSyllable> KaraokeTapSession::buildSyllables() const {
         }
         const int diffCs = targetTotalCs - currentSumCs;
         if (diffCs != 0) {
-            const int adjusted = out[longestIdx].durationCs + diffCs;
-            if (adjusted >= 1) {
-                out[longestIdx].durationCs = adjusted;
+            if (out.back().durationCs + diffCs >= 1) {
+                out.back().durationCs += diffCs;
+            } else if (out[longestIdx].durationCs + diffCs >= 1) {
+                out[longestIdx].durationCs += diffCs;
             }
         }
     }

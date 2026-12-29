@@ -377,10 +377,11 @@ void VideoOverlayWidget::commitDragUndo(const QString& description) {
         auto& ch = changes.front();
         m_undoStack->push(new EditEventCommand(m_model, ch.row, std::move(ch.before), std::move(ch.after), description));
     } else {
+        const size_t count = changes.size();
         m_undoStack->push(new BatchEditEventsCommand(
             m_model,
             std::move(changes),
-            QStringLiteral("%1 (%2 clips)").arg(description).arg(changes.size())
+            QStringLiteral("%1 (%2 clips)").arg(description).arg(count)
         ));
     }
 }
@@ -711,9 +712,10 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                         QStringLiteral("Eyedropper Color"), EditMergeGroup::Color
                     ));
                 } else if (changes.size() > 1) {
+                    const size_t count = changes.size();
                     m_undoStack->push(new BatchEditEventsCommand(
                         m_model, std::move(changes),
-                        QStringLiteral("Eyedropper Color (%1 clips)").arg(changes.size()),
+                        QStringLiteral("Eyedropper Color (%1 clips)").arg(count),
                         EditMergeGroup::Color
                     ));
                 }

@@ -65,6 +65,7 @@ public:
 
     void setActiveRow(int row);
     void refreshFromModel();
+    void refreshStyleOptions();
     void focusTextEditor(bool selectAll = false);
     void setEditorMode(SubtitleEditorMode mode);
     [[nodiscard]] SubtitleEditorMode editorMode() const noexcept { return m_mode; }
@@ -92,7 +93,6 @@ public:
     [[nodiscard]] QLabel* validationLabel() const noexcept { return m_validationLabel; }
 
 private:
-    void refreshStyleOptions();
     void insertLineBreak();
     void commitTextChange();
     void commitCleanTextChange();
