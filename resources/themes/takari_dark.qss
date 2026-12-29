@@ -581,34 +581,63 @@ QPushButton[alignCell="true"] {
     font-size: 10px;
 }
 
-/* Tables, Lists & Subtitle Grid (Explicit item:selected prevents OS orange accent bleed) */
-QTableView, QListWidget {
+/* Tables, Lists, Trees & Subtitle Grid (Explicit item:selected prevents OS orange accent bleed) */
+QTableView, QListWidget, QTreeWidget {
     background-color: #14151a;
     alternate-background-color: #181a20;
     gridline-color: #21242d;
-    border: none;
+    border: 1px solid #232630;
+    border-radius: 2px;
     outline: 0px;
     selection-background-color: #214575;
     selection-color: #ffffff;
 }
 
-QTableView::item, QListWidget::item {
-    padding: 2px 4px;
+QTableView::item, QListWidget::item, QTreeWidget::item {
+    padding: 3px 5px;
     border: none;
 }
 
-QTableView::item:selected, QListWidget::item:selected {
+QTableView::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {
     background-color: #214575;
     color: #f4f7fc;
 }
 
-QTableView::item:selected:!active, QListWidget::item:selected:!active {
+QTableView::item:selected:!active, QListWidget::item:selected:!active, QTreeWidget::item:selected:!active {
     background-color: #1c3454;
     color: #d8e2f0;
 }
 
-QTableView::item:hover:!selected, QListWidget::item:hover:!selected {
+QTableView::item:hover:!selected, QListWidget::item:hover:!selected, QTreeWidget::item:hover:!selected {
     background-color: #1e212a;
+}
+
+/* Primary & Subtle Accent Action Buttons (Lua Studio Apply / Stop) */
+QPushButton[primary="true"] {
+    background-color: #2865ae;
+    border: 1px solid #3b8eea;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+QPushButton[primary="true"]:hover {
+    background-color: #3276c9;
+    border-color: #5ca5f7;
+}
+
+QPushButton[primary="true"]:pressed {
+    background-color: #1f508c;
+}
+
+QPushButton[danger="true"] {
+    background-color: #4a2329;
+    border: 1px solid #8a3a45;
+    color: #ffd5da;
+}
+
+QPushButton[danger="true"]:hover {
+    background-color: #632c34;
+    border-color: #b84a58;
 }
 
 QHeaderView::section {

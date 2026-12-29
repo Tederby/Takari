@@ -2,6 +2,7 @@
 
 #include "automation/LuaScriptEngine.hpp"
 #include "automation/VisualLuaRecipe.hpp"
+#include "core/KaraokeEngine.hpp"
 #include "ui/dialogs/AutomationManagerDialog.hpp"
 #include "ui/models/UndoCommands.hpp"
 
@@ -219,8 +220,15 @@ void MainWindow::initAutomationSubsystem() {
             if (m_luaStudioPanel) m_luaStudioPanel->setRunningState(false, QStringLiteral("Cancelling..."));
         });
 
-        // Preload first built-in script cleanly without triggering preview until workspace opens
-        if (!m_luaRegistry.scripts().empty()) {
+        // Preload beginner-friendly Neon Dual-Layer Glow visual recipe (works immediately on any subtitle)
+        const auto starterRecipes = automation::builtinVisualRecipes();
+        if (!starterRecipes.empty()) {
+            m_luaStudioPanel->openVisualRecipe(starterRecipes.front());
+            if (m_luaLibraryPanel) {
+                m_luaLibraryPanel->setActiveScriptParams(starterRecipes.front().params);
+                m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
+            }
+        } else if (!m_luaRegistry.scripts().empty()) {
             const auto& first = m_luaRegistry.scripts().front();
             m_luaStudioPanel->openScriptSource(
                 QString::fromStdString(first.id),
@@ -236,7 +244,55 @@ void MainWindow::initAutomationSubsystem() {
         }
     }
 
+    updateLuaTargetSummary();
     rebuildAutomationMenu();
+}
+
+void MainWindow::updateLuaTargetSummary() {
+    if (!m_luaStudioPanel || !m_model) return;
+    const auto sel = selectedRows();
+    if (sel.empty()) {
+        m_luaStudioPanel->setTargetSummary(
+            QStringLiteral("Target: No lines selected — select clip(s) on Timeline/Grid or click Apply All"),
+            true
+        );
+        return;
+    }
+
+    size_t totalKaraSyls = 0;
+    size_t nonEmptyCount = 0;
+    QString activePreview;
+    const int active = currentGridSourceRow();
+
+    for (const int r : sel) {
+        if (const auto* ev = m_model->eventAt(r)) {
+            const std::string plain = ev->visibleText();
+            if (!plain.empty()) ++nonEmptyCount;
+            if (core::eventHasKaraokeTags(ev->text)) {
+                totalKaraSyls += core::parseKaraokeSyllables(ev->text).size();
+            }
+            if (r == active || activePreview.isEmpty()) {
+                activePreview = QString::fromStdString(plain).simplified();
+                if (activePreview.size() > 34) {
+                    activePreview = activePreview.left(33) + QStringLiteral("…");
+                }
+            }
+        }
+    }
+
+    QString summary;
+    if (sel.size() == 1) {
+        summary = QStringLiteral("Target: Line #%1%2 • %3 karaoke syl(s)")
+                      .arg(sel.front() + 1)
+                      .arg(activePreview.isEmpty() ? QStringLiteral(" (empty text)")
+                                                   : QStringLiteral(" (\"%1\")").arg(activePreview))
+                      .arg(totalKaraSyls);
+    } else {
+        summary = QStringLiteral("Target: %1 selected lines • %2 karaoke syl(s)")
+                      .arg(sel.size())
+                      .arg(totalKaraSyls);
+    }
+    m_luaStudioPanel->setTargetSummary(summary, nonEmptyCount == 0);
 }
 
 QtAutomationSnapshot MainWindow::captureAutomationSnapshot() const {
@@ -558,13 +614,15 @@ void MainWindow::revertActiveLuaScriptFx(const QString& scriptId) {
     statusBar()->showMessage(QStringLiteral("Reverted %1 Lua FX line(s)").arg(touched), 3000);
 }
 
-void MainWindow::saveLuaStudioScript(const QString& suggestedPath, const QString& sourceCode) {
-    QString targetPath = suggestedPath;
+void MainWindow::saveLuaStudioScript(const QString& suggestedPath, const QString& sourceCode, bool forceSaveAs) {
+    QString targetPath = forceSaveAs ? QString() : suggestedPath;
     if (targetPath.isEmpty()) {
         const QString dir = userLuaScriptsDir();
         QDir().mkpath(dir);
-        const QString defName = (m_luaStudioPanel ? m_luaStudioPanel->activeScriptId() : QStringLiteral("takari_script"))
-                                + QStringLiteral(".lua");
+        const QString defName = suggestedPath.isEmpty()
+            ? ((m_luaStudioPanel ? m_luaStudioPanel->activeScriptId() : QStringLiteral("takari_script"))
+               + QStringLiteral(".lua"))
+            : QFileInfo(suggestedPath).fileName();
         targetPath = QFileDialog::getSaveFileName(
             this,
             QStringLiteral("Save Lua Script"),

@@ -225,8 +225,9 @@ private:
     void setupMenusAndToolbar();
     void initAutomationSubsystem();
     void rebuildAutomationMenu();
+    void updateLuaTargetSummary();
     void scheduleLuaLivePreview();
-    void saveLuaStudioScript(const QString& suggestedPath, const QString& sourceCode);
+    void saveLuaStudioScript(const QString& suggestedPath, const QString& sourceCode, bool forceSaveAs);
     void handleLuaWorkerFinished(
         quint64 requestId,
         bool isPreview,

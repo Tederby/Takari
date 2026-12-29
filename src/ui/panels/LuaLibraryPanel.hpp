@@ -4,16 +4,17 @@
 #include "automation/VisualLuaRecipe.hpp"
 #include "ui/widgets/LuaParamsWidget.hpp"
 
+#include <QLabel>
 #include <QLineEdit>
-#include <QTabWidget>
+#include <QSplitter>
 #include <QTreeWidget>
 #include <QWidget>
 
 namespace aegicut::ui {
 
 // Left dockable panel in WorkspacePreset::Lua:
-//   - Tab 1 ("Library"): Categorized Built-in, Visual Recipes, Autoload, and User .lua scripts
-//   - Tab 2 ("Parameters"): Reactive NLE Effect Controls auto-generated from takari.params()
+//   - Top pane: Categorized Visual Pipelines, Built-in, Autoload, and User .lua scripts
+//   - Bottom pane: Always-visible Reactive Parameters auto-generated from takari.params()
 class LuaLibraryPanel : public QWidget {
     Q_OBJECT
 
@@ -44,9 +45,10 @@ signals:
 private:
     void applyFilter(const QString& query);
 
-    QTabWidget* m_tabs{nullptr};
+    QSplitter* m_splitter{nullptr};
     QLineEdit* m_searchEdit{nullptr};
     QTreeWidget* m_tree{nullptr};
+    QLabel* m_descLabel{nullptr};
     LuaParamsWidget* m_paramsWidget{nullptr};
 };
 

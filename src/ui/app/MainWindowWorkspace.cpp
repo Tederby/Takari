@@ -72,6 +72,12 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
         if (m_qcPanel) m_qcPanel->refreshAudit();
         if (m_exportPanel) m_exportPanel->refreshSummary();
     }
+    if (preset == WorkspacePreset::Lua) {
+        updateLuaTargetSummary();
+        if (m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) {
+            scheduleLuaLivePreview();
+        }
+    }
     if (m_programMonitor) {
         if (preset == WorkspacePreset::Typesetting) {
             m_programMonitor->setVisualToolbarVisible(true);
@@ -230,8 +236,8 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_gridDock->show();
             m_timelineDock->raise();
 
-            resizeDocks({m_luaLibraryDock, m_luaStudioDock}, {275, 520}, Qt::Horizontal);
-            resizeDocks({m_timelineDock}, {210}, Qt::Vertical);
+            resizeDocks({m_luaLibraryDock, m_luaStudioDock}, {260, 540}, Qt::Horizontal);
+            resizeDocks({m_timelineDock}, {185}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Review: {

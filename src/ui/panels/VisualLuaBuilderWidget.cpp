@@ -3,6 +3,7 @@
 #include "ui/widgets/ExprFieldWidget.hpp"
 #include "ui/widgets/NleWidgets.hpp"
 
+#include <QColor>
 #include <QCursor>
 #include <QFont>
 #include <QHBoxLayout>
@@ -34,6 +35,48 @@ QString blockKindBadge(automation::PipelineBlockKind k) {
         case automation::PipelineBlockKind::CustomLuaCode:    return QStringLiteral("[LUA]");
     }
     return QStringLiteral("[BLOCK]");
+}
+
+QColor blockKindColor(automation::PipelineBlockKind k) {
+    switch (k) {
+        case automation::PipelineBlockKind::ForEachLine:
+        case automation::PipelineBlockKind::ForEachSyllable:
+        case automation::PipelineBlockKind::ForEachWord:
+        case automation::PipelineBlockKind::ForEachChar:
+        case automation::PipelineBlockKind::ForEachFrameStep:
+        case automation::PipelineBlockKind::RepeatN:
+            return QColor(88, 166, 255); // Steel Blue (Iterators)
+        case automation::PipelineBlockKind::IfCondition:
+        case automation::PipelineBlockKind::SetVariable:
+            return QColor(198, 120, 221); // Soft Purple (Control / State)
+        case automation::PipelineBlockKind::StyleUpsert:
+            return QColor(123, 214, 162); // Mint (Styles)
+        case automation::PipelineBlockKind::EmitLayer:
+            return QColor(255, 178, 36); // Takari Amber (Output Layers)
+        case automation::PipelineBlockKind::CustomLuaCode:
+            return QColor(229, 192, 123); // Gold (Raw Lua Escape Hatch)
+    }
+    return QColor(220, 224, 234);
+}
+
+QString blockSummarySuffix(const automation::PipelineBlock& b) {
+    switch (b.kind) {
+        case automation::PipelineBlockKind::EmitLayer:
+            return QStringLiteral("  (L+%1 • %2 action%3)")
+                .arg(QString::fromStdString(b.layerOffset.value.empty() ? "0" : b.layerOffset.value))
+                .arg(b.actions.size())
+                .arg(b.actions.size() == 1 ? QString() : QStringLiteral("s"));
+        case automation::PipelineBlockKind::RepeatN:
+            return QStringLiteral("  (×%1)").arg(QString::fromStdString(b.countExpr.value.empty() ? "4" : b.countExpr.value));
+        case automation::PipelineBlockKind::ForEachFrameStep:
+            return QStringLiteral("  (%1 ms)").arg(QString::fromStdString(b.stepMsExpr.value.empty() ? "42" : b.stepMsExpr.value));
+        case automation::PipelineBlockKind::SetVariable:
+            return QStringLiteral("  (%1 = ...)").arg(QString::fromStdString(b.varName));
+        case automation::PipelineBlockKind::StyleUpsert:
+            return QStringLiteral("  (%1)").arg(QString::fromStdString(b.styleName));
+        default:
+            return QString();
+    }
 }
 
 bool blockCanHaveChildren(automation::PipelineBlockKind k) {
@@ -128,7 +171,7 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     root->setContentsMargins(6, 6, 6, 6);
     root->setSpacing(6);
 
-    // 1. Starter Recipe Selector & Eject Bar
+    // 1. Starter Recipe Selector (auto-loads on pick) & Eject Bar
     auto* topRow = new QHBoxLayout();
     topRow->setSpacing(4);
     m_presetCombo = new QComboBox(this);
@@ -138,24 +181,39 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     }
     m_presetCombo->addItem(QStringLiteral("+ Blank Visual Pipeline"));
 
-    auto* loadPresetBtn = new QPushButton(QStringLiteral("Load"), this);
-    loadPresetBtn->setProperty("compact", true);
     auto* ejectBtn = new QPushButton(QStringLiteral("Open in Code Mode"), this);
     ejectBtn->setProperty("compact", true);
 
-    topRow->addWidget(new QLabel(QStringLiteral("Recipe:"), this));
+    topRow->addWidget(new QLabel(QStringLiteral("Starter:"), this));
     topRow->addWidget(m_presetCombo, 1);
-    topRow->addWidget(loadPresetBtn);
     topRow->addWidget(ejectBtn);
     root->addLayout(topRow);
 
-    // 2. Metadata & Target Filter Strip
-    auto* metaRow = new QHBoxLayout();
-    metaRow->setSpacing(4);
-    m_nameEdit = new QLineEdit(this);
-    m_nameEdit->setPlaceholderText(QStringLiteral("Recipe Name"));
+    // 2. Collapsible Recipe Settings & Target Filter (clean 2-row form, collapsed by default for maximum workspace)
+    auto* settingsSec = new CollapsibleSection(QStringLiteral("RECIPE SETTINGS & TARGET"), false, this);
+    auto* settingsHost = new QWidget(settingsSec);
+    auto* settingsLayout = new QVBoxLayout(settingsHost);
+    settingsLayout->setContentsMargins(2, 2, 2, 2);
+    settingsLayout->setSpacing(4);
 
-    m_scopeCombo = new QComboBox(this);
+    auto* metaRow1 = new QHBoxLayout();
+    metaRow1->setSpacing(4);
+    m_nameEdit = new QLineEdit(settingsHost);
+    m_nameEdit->setPlaceholderText(QStringLiteral("Recipe Name"));
+    m_sourceModeCombo = new QComboBox(settingsHost);
+    m_sourceModeCombo->addItems({
+        QStringLiteral("Non-Destructive FX"),
+        QStringLiteral("Modify In-Place"),
+        QStringLiteral("Keep & Append")
+    });
+    metaRow1->addWidget(new QLabel(QStringLiteral("Name:"), settingsHost));
+    metaRow1->addWidget(m_nameEdit, 1);
+    metaRow1->addWidget(m_sourceModeCombo);
+    settingsLayout->addLayout(metaRow1);
+
+    auto* metaRow2 = new QHBoxLayout();
+    metaRow2->setSpacing(4);
+    m_scopeCombo = new QComboBox(settingsHost);
     m_scopeCombo->addItems({
         QStringLiteral("Selected Lines"),
         QStringLiteral("All Lines"),
@@ -164,24 +222,17 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
         QStringLiteral("By Effect"),
         QStringLiteral("By Regex")
     });
-    m_filterPatternEdit = new QLineEdit(this);
+    m_filterPatternEdit = new QLineEdit(settingsHost);
     m_filterPatternEdit->setPlaceholderText(QStringLiteral("Filter match..."));
-    m_filterPatternEdit->setMaximumWidth(120);
+    m_skipCommentsCheck = new QCheckBox(QStringLiteral("Skip Comments"), settingsHost);
+    metaRow2->addWidget(new QLabel(QStringLiteral("Target:"), settingsHost));
+    metaRow2->addWidget(m_scopeCombo, 1);
+    metaRow2->addWidget(m_filterPatternEdit, 1);
+    metaRow2->addWidget(m_skipCommentsCheck);
+    settingsLayout->addLayout(metaRow2);
 
-    m_sourceModeCombo = new QComboBox(this);
-    m_sourceModeCombo->addItems({
-        QStringLiteral("Non-Destructive FX"),
-        QStringLiteral("Modify In-Place"),
-        QStringLiteral("Keep & Append")
-    });
-    m_skipCommentsCheck = new QCheckBox(QStringLiteral("Skip Comments"), this);
-
-    metaRow->addWidget(m_nameEdit, 1);
-    metaRow->addWidget(m_scopeCombo);
-    metaRow->addWidget(m_filterPatternEdit);
-    metaRow->addWidget(m_sourceModeCombo);
-    metaRow->addWidget(m_skipCommentsCheck);
-    root->addLayout(metaRow);
+    settingsSec->setContentWidget(settingsHost);
+    root->addWidget(settingsSec);
 
     // 3. Collapsible User Parameters Section (scrollable so expanding N params never stretches QMainWindow)
     auto* paramsSec = new CollapsibleSection(QStringLiteral("USER PARAMETERS (takari.params)"), false, this);
@@ -283,10 +334,9 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     m_luaPreview->setVisible(false);
     root->addWidget(m_luaPreview);
 
-    // Signals
-    connect(loadPresetBtn, &QPushButton::clicked, this, [this]() {
+    // Signals — picking a starter loads it immediately (zero extra click)
+    connect(m_presetCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
         const auto all = automation::builtinVisualRecipes();
-        const int idx = m_presetCombo->currentIndex();
         if (idx >= 0 && static_cast<size_t>(idx) < all.size()) {
             setRecipe(all[static_cast<size_t>(idx)], true);
         } else {
@@ -493,13 +543,16 @@ void VisualLuaBuilderWidget::populateTreeChildren(
         BlockPath curPath = prefix;
         curPath.push_back(i);
 
-        QString text = QStringLiteral("%1 %2")
-            .arg(blockKindBadge(b.kind), QString::fromStdString(b.label.empty() ? "Block" : b.label));
+        QString text = QStringLiteral("%1 %2%3")
+            .arg(blockKindBadge(b.kind),
+                 QString::fromStdString(b.label.empty() ? "Block" : b.label),
+                 blockSummarySuffix(b));
         if (!b.enabled) {
             text.prepend(QStringLiteral("(off) "));
         }
         auto* item = parentItem ? new QTreeWidgetItem(parentItem, {text})
                                 : new QTreeWidgetItem(m_tree, {text});
+        item->setForeground(0, b.enabled ? blockKindColor(b.kind) : QColor(115, 120, 134));
 
         QStringList pathParts;
         for (const size_t idx : curPath) pathParts << QString::number(idx);
@@ -949,16 +1002,43 @@ void VisualLuaBuilderWidget::rebuildBlockInspector() {
                     bl->addWidget(repEdit);
                 }
 
+                auto* actFooter = new QHBoxLayout();
+                actFooter->setSpacing(4);
+                auto* actUpBtn = new QPushButton(QStringLiteral("Up"), body);
+                actUpBtn->setProperty("compact", true);
+                actUpBtn->setEnabled(ai > 0);
+                auto* actDnBtn = new QPushButton(QStringLiteral("Down"), body);
+                actDnBtn->setProperty("compact", true);
+                actDnBtn->setEnabled(ai + 1 < blk->actions.size());
                 auto* rmActBtn = new QPushButton(QStringLiteral("Remove Action"), body);
                 rmActBtn->setProperty("compact", true);
-                connect(rmActBtn, &QPushButton::clicked, this, [this, path, ai]() {
-                    if (auto* b = resolveBlock(path); b && ai < b->actions.size()) {
-                        b->actions.erase(b->actions.begin() + static_cast<std::ptrdiff_t>(ai));
+                connect(actUpBtn, &QPushButton::clicked, this, [this, path, ai]() {
+                    if (auto* b = resolveBlock(path); b && ai > 0 && ai < b->actions.size()) {
+                        std::swap(b->actions[ai], b->actions[ai - 1]);
                         rebuildBlockInspector();
                         notifyRecipeChanged();
                     }
                 });
-                bl->addWidget(rmActBtn);
+                connect(actDnBtn, &QPushButton::clicked, this, [this, path, ai]() {
+                    if (auto* b = resolveBlock(path); b && ai + 1 < b->actions.size()) {
+                        std::swap(b->actions[ai], b->actions[ai + 1]);
+                        rebuildBlockInspector();
+                        notifyRecipeChanged();
+                    }
+                });
+                connect(rmActBtn, &QPushButton::clicked, this, [this, path, ai]() {
+                    if (auto* b = resolveBlock(path); b && ai < b->actions.size()) {
+                        b->actions.erase(b->actions.begin() + static_cast<std::ptrdiff_t>(ai));
+                        rebuildPipelineTree();
+                        rebuildBlockInspector();
+                        notifyRecipeChanged();
+                    }
+                });
+                actFooter->addWidget(actUpBtn);
+                actFooter->addWidget(actDnBtn);
+                actFooter->addStretch();
+                actFooter->addWidget(rmActBtn);
+                bl->addLayout(actFooter);
                 card->setContentWidget(body);
                 m_inspectorLayout->addWidget(card);
             }

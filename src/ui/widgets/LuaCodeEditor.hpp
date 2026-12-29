@@ -39,6 +39,10 @@ public:
     void jumpToLine(int oneBasedLine);
     void insertSnippet(const QString& snippet);
 
+signals:
+    void previewShortcutRequested();
+    void applyShortcutRequested();
+
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;

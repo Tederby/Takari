@@ -1262,7 +1262,133 @@ ExtractedRecipeResult extractVisualRecipeFromLua(std::string_view luaSource) {
 std::vector<VisualLuaRecipe> builtinVisualRecipes() {
     std::vector<VisualLuaRecipe> recipes;
 
-    // 1. Karaskel Syllable Pop + Vector Sparkle Particles
+    // 1. Neon Dual-Layer Glow (works immediately on ANY plain or karaoke subtitle)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_neon_glow_dual";
+        r.name = "Neon Dual-Layer Glow (Any Subtitle)";
+        r.description = "Works on any subtitle line: emits a soft blurred neon underlay + crisp foreground layer.";
+
+        LuaParamDef pGlow{"glow", "Glow Color", "", "Appearance", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pGlow.defaultValue.type = LuaParamType::Color;
+        pGlow.defaultValue.stringVal = "#3B8EEA";
+
+        LuaParamDef pCore{"core", "Core Text Color", "", "Appearance", LuaParamType::Color, {}, 0, 0, 1, {}};
+        pCore.defaultValue.type = LuaParamType::Color;
+        pCore.defaultValue.stringVal = "#FFFFFF";
+
+        LuaParamDef pBlur{"blur", "Glow Blur", "", "Appearance", LuaParamType::Float, {}, 0.5, 24.0, 0.5, {}};
+        pBlur.defaultValue.type = LuaParamType::Float;
+        pBlur.defaultValue.floatVal = 6.5;
+
+        LuaParamDef pSpread{"spread", "Glow Border", "", "Appearance", LuaParamType::Float, {}, 1.0, 18.0, 0.5, {}};
+        pSpread.defaultValue.type = LuaParamType::Float;
+        pSpread.defaultValue.floatVal = 5.5;
+
+        r.params = {pGlow, pCore, pBlur, pSpread};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock glowLayer;
+        glowLayer.kind = PipelineBlockKind::EmitLayer;
+        glowLayer.label = "Neon Glow Underlay";
+        glowLayer.layerOffset = ExprField::literal("0");
+
+        LayerAction glowApp;
+        glowApp.kind = LayerActionKind::Appearance;
+        glowApp.title = "Soft Neon Aura";
+        glowApp.primaryColor = ExprField::expr("P.glow");
+        glowApp.outlineColor = ExprField::expr("P.glow");
+        glowApp.border = ExprField::expr("P.spread");
+        glowApp.shadow = ExprField::literal("0");
+        glowApp.blur = ExprField::expr("P.blur");
+        glowApp.alpha = ExprField::literal("90");
+        glowApp.fadeIn = ExprField::literal("140");
+        glowApp.fadeOut = ExprField::literal("140");
+        glowLayer.actions = {glowApp};
+
+        PipelineBlock coreLayer;
+        coreLayer.kind = PipelineBlockKind::EmitLayer;
+        coreLayer.label = "Crisp Foreground";
+        coreLayer.layerOffset = ExprField::literal("1");
+
+        LayerAction coreApp;
+        coreApp.kind = LayerActionKind::Appearance;
+        coreApp.title = "Sharp Core Text";
+        coreApp.primaryColor = ExprField::expr("P.core");
+        coreApp.outlineColor = ExprField::expr("P.glow");
+        coreApp.border = ExprField::literal("1.8");
+        coreApp.shadow = ExprField::literal("0");
+        coreApp.blur = ExprField::literal("0.6");
+        coreApp.fadeIn = ExprField::literal("140");
+        coreApp.fadeOut = ExprField::literal("140");
+        coreLayer.actions = {coreApp};
+
+        r.blocks = {glowLayer, coreLayer};
+        recipes.push_back(std::move(r));
+    }
+
+    // 2. Cinematic Slide & Pop Title (works immediately on ANY subtitle line)
+    {
+        VisualLuaRecipe r;
+        r.id = "visual_cinematic_pop";
+        r.name = "Cinematic Slide & Pop (Any Subtitle)";
+        r.description = "Smooth fade + overshoot scale pop entrance on any selected subtitle line.";
+
+        LuaParamDef pPeak{"peak_scale", "Pop Peak (%)", "", "Motion", LuaParamType::Float, {}, 100, 150, 1, {}};
+        pPeak.defaultValue.type = LuaParamType::Float;
+        pPeak.defaultValue.floatVal = 110.0;
+
+        LuaParamDef pFade{"fade_ms", "Fade In/Out (ms)", "", "Motion", LuaParamType::Int, {}, 0, 1000, 10, {}};
+        pFade.defaultValue.type = LuaParamType::Int;
+        pFade.defaultValue.intVal = 160;
+
+        r.params = {pPeak, pFade};
+        r.target.scope = RecipeTargetScope::SelectedLines;
+        r.target.sourceMode = RecipeSourceMode::NonDestructiveEmitFx;
+
+        PipelineBlock mainLayer;
+        mainLayer.kind = PipelineBlockKind::EmitLayer;
+        mainLayer.label = "Pop-In Title Layer";
+        mainLayer.layerOffset = ExprField::literal("1");
+
+        LayerAction initTf;
+        initTf.kind = LayerActionKind::Transform;
+        initTf.title = "Start Scale (82%)";
+        initTf.scaleX = ExprField::literal("82");
+        initTf.scaleY = ExprField::literal("82");
+
+        LayerAction fadeApp;
+        fadeApp.kind = LayerActionKind::Appearance;
+        fadeApp.title = "Smooth Fade & Soft Edge";
+        fadeApp.blur = ExprField::literal("0.8");
+        fadeApp.fadeIn = ExprField::expr("P.fade_ms");
+        fadeApp.fadeOut = ExprField::expr("P.fade_ms");
+
+        LayerAction popUp;
+        popUp.kind = LayerActionKind::AnimateT;
+        popUp.title = "Overshoot Pop";
+        popUp.t1 = ExprField::literal("0");
+        popUp.t2 = ExprField::literal("150");
+        popUp.easingId = "ease_out";
+        popUp.scaleX = ExprField::expr("P.peak_scale");
+        popUp.scaleY = ExprField::expr("P.peak_scale");
+
+        LayerAction settle;
+        settle.kind = LayerActionKind::AnimateT;
+        settle.title = "Settle to 100%";
+        settle.t1 = ExprField::literal("150");
+        settle.t2 = ExprField::literal("300");
+        settle.easingId = "ease_in";
+        settle.scaleX = ExprField::literal("100");
+        settle.scaleY = ExprField::literal("100");
+
+        mainLayer.actions = {initTf, fadeApp, popUp, settle};
+        r.blocks = {mainLayer};
+        recipes.push_back(std::move(r));
+    }
+
+    // 3. Karaskel Syllable Pop + Vector Sparkle Particles
     {
         VisualLuaRecipe r;
         r.id = "visual_syl_sparkle_pop";

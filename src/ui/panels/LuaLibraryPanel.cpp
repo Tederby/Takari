@@ -1,5 +1,6 @@
 #include "ui/panels/LuaLibraryPanel.hpp"
 
+#include <QColor>
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -11,6 +12,7 @@ namespace {
 constexpr int kRoleKind = Qt::UserRole + 1;   // 1 = registry script, 2 = built-in visual recipe
 constexpr int kRoleId = Qt::UserRole + 2;     // scriptId or recipe index
 constexpr int kRolePath = Qt::UserRole + 3;   // filePath (empty for built-in)
+constexpr int kRoleDesc = Qt::UserRole + 4;   // human description
 
 } // namespace
 
@@ -20,23 +22,34 @@ LuaLibraryPanel::LuaLibraryPanel(QWidget* parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    m_tabs = new QTabWidget(this);
+    m_splitter = new QSplitter(Qt::Vertical, this);
 
-    // Tab 1: Script Library
-    auto* libPage = new QWidget(m_tabs);
+    // Top Pane: Searchable Library Tree + 1-line description + action strip
+    auto* libPage = new QWidget(m_splitter);
     auto* libLayout = new QVBoxLayout(libPage);
-    libLayout->setContentsMargins(6, 6, 6, 6);
+    libLayout->setContentsMargins(6, 6, 6, 4);
     libLayout->setSpacing(5);
 
+    auto* libHdr = new QLabel(QStringLiteral("SCRIPTS & VISUAL RECIPES"), libPage);
+    libHdr->setProperty("sectionHeader", true);
+    libLayout->addWidget(libHdr);
+
     m_searchEdit = new QLineEdit(libPage);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Filter Lua scripts & recipes..."));
+    m_searchEdit->setPlaceholderText(QStringLiteral("Filter scripts & recipes..."));
     m_searchEdit->setClearButtonEnabled(true);
     libLayout->addWidget(m_searchEdit);
 
     m_tree = new QTreeWidget(libPage);
     m_tree->setHeaderHidden(true);
     m_tree->setIndentation(14);
+    m_tree->setMinimumHeight(72);
     libLayout->addWidget(m_tree, 1);
+
+    m_descLabel = new QLabel(QStringLiteral("Click any script or visual recipe to load."), libPage);
+    m_descLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_descLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_descLabel->setFixedHeight(18);
+    libLayout->addWidget(m_descLabel);
 
     auto* btnRow = new QHBoxLayout();
     btnRow->setSpacing(4);
@@ -55,16 +68,24 @@ LuaLibraryPanel::LuaLibraryPanel(QWidget* parent)
     btnRow->addWidget(mgrBtn);
     libLayout->addLayout(btnRow);
 
-    // Tab 2: Reactive Parameters
-    m_paramsWidget = new LuaParamsWidget(m_tabs);
+    // Bottom Pane: Always-visible Reactive Parameters (zero tab switching!)
+    m_paramsWidget = new LuaParamsWidget(m_splitter);
+    m_paramsWidget->setMinimumHeight(72);
 
-    m_tabs->addTab(libPage, QStringLiteral("Library"));
-    m_tabs->addTab(m_paramsWidget, QStringLiteral("Parameters"));
-    root->addWidget(m_tabs, 1);
+    m_splitter->addWidget(libPage);
+    m_splitter->addWidget(m_paramsWidget);
+    m_splitter->setStretchFactor(0, 3);
+    m_splitter->setStretchFactor(1, 2);
+    root->addWidget(m_splitter, 1);
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, &LuaLibraryPanel::applyFilter);
     connect(m_tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
         if (!item) return;
+        const QString desc = item->data(0, kRoleDesc).toString();
+        if (!desc.isEmpty()) {
+            m_descLabel->setText(desc);
+            m_descLabel->setToolTip(desc);
+        }
         const int kind = item->data(0, kRoleKind).toInt();
         if (kind == 1) {
             emit scriptSelected(item->data(0, kRoleId).toString(), item->data(0, kRolePath).toString());
@@ -84,17 +105,28 @@ LuaLibraryPanel::LuaLibraryPanel(QWidget* parent)
 void LuaLibraryPanel::refreshLibrary(const automation::LuaScriptRegistry& registry) {
     m_tree->clear();
 
-    auto* visualRoot = new QTreeWidgetItem(m_tree, {QStringLiteral("Visual Pipelines (No-Code -> .lua)")});
-    auto* builtinRoot = new QTreeWidgetItem(m_tree, {QStringLiteral("Built-in Lua Scripts")});
-    auto* autoloadRoot = new QTreeWidgetItem(m_tree, {QStringLiteral("Autoload Scripts")});
-    auto* userRoot = new QTreeWidgetItem(m_tree, {QStringLiteral("User Scripts")});
+    auto makeGroup = [&](const QString& title, const QColor& accent) {
+        auto* grp = new QTreeWidgetItem(m_tree, {title});
+        grp->setForeground(0, accent);
+        QFont f = grp->font(0);
+        f.setWeight(QFont::DemiBold);
+        grp->setFont(0, f);
+        return grp;
+    };
+
+    auto* visualRoot = makeGroup(QStringLiteral("Visual Pipelines (No-Code -> .lua)"), QColor(255, 178, 36));
+    auto* builtinRoot = makeGroup(QStringLiteral("Built-in Lua Scripts"), QColor(97, 175, 239));
+    auto* autoloadRoot = makeGroup(QStringLiteral("Autoload Scripts"), QColor(123, 214, 162));
+    auto* userRoot = makeGroup(QStringLiteral("User Scripts"), QColor(198, 120, 221));
 
     const auto recipes = automation::builtinVisualRecipes();
     for (size_t i = 0; i < recipes.size(); ++i) {
         auto* it = new QTreeWidgetItem(visualRoot, {QString::fromStdString(recipes[i].name)});
+        const QString desc = QString::fromStdString(recipes[i].description);
         it->setData(0, kRoleKind, 2);
         it->setData(0, kRoleId, static_cast<int>(i));
-        it->setToolTip(0, QString::fromStdString(recipes[i].description));
+        it->setData(0, kRoleDesc, desc);
+        it->setToolTip(0, desc);
     }
 
     for (const auto& s : registry.scripts()) {
@@ -104,13 +136,15 @@ void LuaLibraryPanel::refreshLibrary(const automation::LuaScriptRegistry& regist
 
         const QString title = QString::fromStdString(s.metadata.scriptName.empty() ? s.id : s.metadata.scriptName);
         const QString label = s.metadata.ok ? title : QStringLiteral("[ERR] %1").arg(title);
+        const QString desc = QString::fromStdString(
+            s.metadata.ok ? s.metadata.scriptDescription : s.metadata.errorMessage
+        );
         auto* it = new QTreeWidgetItem(parent, {label});
         it->setData(0, kRoleKind, 1);
         it->setData(0, kRoleId, QString::fromStdString(s.id));
         it->setData(0, kRolePath, QString::fromStdString(s.filePath));
-        it->setToolTip(0, QString::fromStdString(
-            s.metadata.ok ? s.metadata.scriptDescription : s.metadata.errorMessage
-        ));
+        it->setData(0, kRoleDesc, desc);
+        it->setToolTip(0, desc);
     }
 
     visualRoot->setExpanded(true);
@@ -125,14 +159,12 @@ void LuaLibraryPanel::setActiveScriptParams(
     const automation::LuaParamMap& preservedValues
 ) {
     m_paramsWidget->setParameterDefs(defs, preservedValues);
-    const QString tabTitle = defs.empty()
-        ? QStringLiteral("Parameters")
-        : QStringLiteral("Parameters (%1)").arg(defs.size());
-    m_tabs->setTabText(1, tabTitle);
 }
 
 void LuaLibraryPanel::showParametersTab() {
-    m_tabs->setCurrentIndex(1);
+    if (m_paramsWidget) {
+        m_paramsWidget->setFocus();
+    }
 }
 
 void LuaLibraryPanel::applyFilter(const QString& query) {

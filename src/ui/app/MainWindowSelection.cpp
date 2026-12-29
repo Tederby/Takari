@@ -328,6 +328,11 @@ void MainWindow::onActiveRowChanged(int row) {
         loadKaraokeRow(row, false);
     }
 
+    updateLuaTargetSummary();
+    if (m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) {
+        scheduleLuaLivePreview();
+    }
+
     if (!m_programMonitor || !m_model) {
         return;
     }

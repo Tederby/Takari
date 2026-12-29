@@ -478,6 +478,17 @@ void LuaCodeEditor::keyPressEvent(QKeyEvent* event) {
         return;
     }
 
+    if (event->key() == Qt::Key_F5) {
+        emit previewShortcutRequested();
+        return;
+    }
+
+    if ((event->modifiers() & Qt::ControlModifier) &&
+        (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        emit applyShortcutRequested();
+        return;
+    }
+
     if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_Space) {
         if (!m_completer) return;
         const QString prefix = textUnderCursor();

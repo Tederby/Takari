@@ -2,6 +2,7 @@
 
 #include "automation/LuaScriptEngine.hpp"
 #include "automation/VisualLuaRecipe.hpp"
+#include "ui/panels/RawAssEditorPanel.hpp"
 #include "ui/panels/VisualLuaBuilderWidget.hpp"
 #include "ui/widgets/LuaCodeEditor.hpp"
 
@@ -16,9 +17,9 @@
 namespace aegicut::ui {
 
 // Right dockable panel in WorkspacePreset::Lua hosting BOTH authoring modes:
-//   - Tab 1 ("Code Mode"): Native LuaCodeEditor + Snippets + Diagnostics Console
+//   - Tab 1 ("Code Mode"): Native LuaCodeEditor + Snippets/API Reference + Diagnostics Console
 //   - Tab 2 ("Visual Builder"): Power Structured Pipeline Builder -> .lua
-// Coordinates Non-Destructive Live Preview, Before/After bypass, Apply, and Revert.
+// Coordinates Non-Destructive Live Preview, Before/After bypass, Apply, Save, and Revert.
 class LuaStudioPanel : public QWidget {
     Q_OBJECT
 
@@ -36,6 +37,7 @@ public:
     void createNewScript();
     void insertParamsBoilerplate();
 
+    void setTargetSummary(const QString& summaryText, bool hasWarning = false);
     void displayExecutionResult(const automation::LuaExecutionResult& res, bool wasPreview);
     void setRunningState(bool running, const QString& statusText = {});
 
@@ -58,23 +60,30 @@ signals:
     void previewRequested();
     void applyRequested(bool allLines);
     void revertScriptFxRequested(const QString& scriptId);
-    void saveScriptRequested(const QString& suggestedPath, const QString& sourceCode);
+    void saveScriptRequested(const QString& suggestedPath, const QString& sourceCode, bool forceSaveAs);
     void cancelRunRequested();
 
 private:
     void insertSnippetById(int id);
+    void showApiReferenceMenu();
     void handleConsoleClick();
+    void setConsoleExpanded(bool expanded);
 
     QString m_scriptId{"custom_script"};
     QString m_filePath;
     bool m_syncingCode{false};
+    bool m_consoleExpanded{true};
     int m_lastErrorLine{-1};
 
     QLabel* m_titleLabel{nullptr};
+    FixedBadgeLabel* m_statusBadge{nullptr};
+    QLabel* m_targetLabel{nullptr};
     QLabel* m_metricsLabel{nullptr};
     QCheckBox* m_livePreviewCheck{nullptr};
     QPushButton* m_bypassBtn{nullptr};
     QPushButton* m_cancelBtn{nullptr};
+    QPushButton* m_apiRefBtn{nullptr};
+    QPushButton* m_consoleToggleBtn{nullptr};
 
     QTabWidget* m_modeTabs{nullptr};
     LuaCodeEditor* m_codeEditor{nullptr};
