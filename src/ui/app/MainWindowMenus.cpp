@@ -401,6 +401,8 @@ void MainWindow::setupMenusAndToolbar() {
     insertToolBtn->setDefaultAction(insertAtPlayheadAct);
     insertToolBtn->setMenu(insertMenu);
     insertToolBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    insertToolBtn->setProperty("splitMenu", true);
+    insertToolBtn->setMinimumWidth(42);
     toolbar->addWidget(insertToolBtn);
     toolbar->addAction(deleteAct);
     toolbar->addAction(addEditAct);

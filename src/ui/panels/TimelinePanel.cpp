@@ -68,6 +68,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_snapBtn->setCheckable(true);
     m_snapBtn->setChecked(true);
     m_snapBtn->setProperty("compact", true);
+    m_snapBtn->setFixedHeight(24);
     m_snapBtn->setIcon(QIcon(QStringLiteral(":/icons/snap.svg")));
     m_snapBtn->setToolTip(QStringLiteral("<b>Magnetic Snapping</b> (S)<br>Snap clips to playhead, keyframes, markers, and edges."));
 
@@ -75,16 +76,21 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_followPlayheadBtn->setCheckable(true);
     m_followPlayheadBtn->setChecked(false);
     m_followPlayheadBtn->setProperty("compact", true);
-    m_followPlayheadBtn->setFixedWidth(104);
+    m_followPlayheadBtn->setFixedHeight(24);
+    m_followPlayheadBtn->setMinimumWidth(92);
     m_followPlayheadBtn->setIcon(QIcon(QStringLiteral(":/icons/follow.svg")));
-    m_followPlayheadBtn->setToolTip(QStringLiteral("<b>Selection Follows Playhead</b><br>Automatically select the subtitle clip under the playhead during scrub or playback."));
+    m_followPlayheadBtn->setToolTip(QStringLiteral("<b>Selection Follows Playhead</b><br>Automatically select the subtitle clip under the playhead during scrub or playback.<br>Click any subtitle track header to follow only that track (click again for default)."));
 
-    // Compact Live-Cut / Edit menu button (keeps Q / Ctrl+K / W / Split@M accessible without bar bloat)
+    // Compact Live-Cut / Edit menu button (aligned uniformly with QPushButton[compact="true"])
     auto* editToolBtn = new QToolButton(this);
     editToolBtn->setText(QStringLiteral("Cut"));
     editToolBtn->setIcon(QIcon(QStringLiteral(":/icons/split.svg")));
+    editToolBtn->setIconSize(QSize(14, 14));
     editToolBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     editToolBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    editToolBtn->setProperty("compact", true);
+    editToolBtn->setProperty("splitMenu", true);
+    editToolBtn->setFixedHeight(24);
     editToolBtn->setToolTip(QStringLiteral("<b>Split at Playhead</b> (Ctrl+K) — click arrow for Trim L/R & Split @ Markers"));
     auto* editMenu = new QMenu(editToolBtn);
     editMenu->addAction(QStringLiteral("Split at Playhead\tCtrl+K"), this, &TimelinePanel::liveSplitAtPlayheadRequested);
@@ -98,8 +104,12 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     auto* markerToolBtn = new QToolButton(this);
     markerToolBtn->setText(QStringLiteral("Marker"));
     markerToolBtn->setIcon(QIcon(QStringLiteral(":/icons/marker.svg")));
+    markerToolBtn->setIconSize(QSize(14, 14));
     markerToolBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     markerToolBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    markerToolBtn->setProperty("compact", true);
+    markerToolBtn->setProperty("splitMenu", true);
+    markerToolBtn->setFixedHeight(24);
     markerToolBtn->setToolTip(QStringLiteral("<b>Add Marker</b> (M) — click arrow to split or clear markers"));
     auto* markerMenu = new QMenu(markerToolBtn);
     markerMenu->addAction(QStringLiteral("Add Marker at Playhead\tM"), this, &TimelinePanel::addMarkerOrTapRequested);
@@ -112,6 +122,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_audioModeBtn = new QPushButton(QStringLiteral("Spectrum"), this);
     m_audioModeBtn->setCheckable(true);
     m_audioModeBtn->setProperty("compact", true);
+    m_audioModeBtn->setFixedHeight(24);
     m_audioModeBtn->setIcon(QIcon(QStringLiteral(":/icons/spectrum.svg")));
     m_audioModeBtn->setToolTip(QStringLiteral("<b>Audio Display</b><br>Toggle A1 between PCM Waveform and 64-bin FFT Spectrogram."));
 
@@ -119,27 +130,22 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_audioScrubBtn->setCheckable(true);
     m_audioScrubBtn->setChecked(false);
     m_audioScrubBtn->setProperty("compact", true);
+    m_audioScrubBtn->setFixedHeight(24);
     m_audioScrubBtn->setToolTip(QStringLiteral("<b>Audio Scrubbing</b> (Shift+S)<br>Play short audio grains while dragging the playhead or stepping frames."));
-
-    m_karaokeModeBtn = new QPushButton(QStringLiteral("Karaoke"), this);
-    m_karaokeModeBtn->setObjectName(QStringLiteral("karaokeToggleBtn"));
-    m_karaokeModeBtn->setCheckable(true);
-    m_karaokeModeBtn->setProperty("compact", true);
-    m_karaokeModeBtn->setIcon(QIcon(QStringLiteral(":/icons/karaoke.svg")));
-    m_karaokeModeBtn->setToolTip(QStringLiteral("<b>Karaoke Timing Mode</b><br>Show draggable syllable dividers on A1 and tap beats with [T] (Shift+T Finish, Esc Exit)."));
 
     auto* zoomOutBtn = new QPushButton(QStringLiteral("-"), this);
     zoomOutBtn->setProperty("compact", true);
-    zoomOutBtn->setFixedWidth(24);
+    zoomOutBtn->setFixedSize(24, 24);
     zoomOutBtn->setToolTip(QStringLiteral("<b>Zoom Out</b> (-)"));
 
     auto* zoomInBtn = new QPushButton(QStringLiteral("+"), this);
     zoomInBtn->setProperty("compact", true);
-    zoomInBtn->setFixedWidth(24);
+    zoomInBtn->setFixedSize(24, 24);
     zoomInBtn->setToolTip(QStringLiteral("<b>Zoom In</b> (=)"));
 
     auto* zoomFitBtn = new QPushButton(QStringLiteral("Fit"), this);
     zoomFitBtn->setProperty("compact", true);
+    zoomFitBtn->setFixedHeight(24);
     zoomFitBtn->setToolTip(QStringLiteral("<b>Zoom to Fit</b> (\\)"));
 
     headerBar->addWidget(m_snapBtn);
@@ -150,7 +156,6 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(m_audioModeBtn);
     headerBar->addWidget(m_audioScrubBtn);
-    headerBar->addWidget(m_karaokeModeBtn);
     headerBar->addStretch();
     headerBar->addWidget(zoomOutBtn);
     headerBar->addWidget(zoomInBtn);
@@ -279,17 +284,6 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
         m_canvas->setAudioDisplayMode(checked ? AudioDisplayMode::Spectrogram : AudioDisplayMode::Waveform);
     });
     connect(m_audioScrubBtn, &QPushButton::toggled, this, &TimelinePanel::audioScrubbingToggled);
-    connect(m_karaokeModeBtn, &QPushButton::toggled, this, [this](bool checked) {
-        m_karaokeTapMode = checked;
-        if (m_karaokeWorkbench) {
-            m_karaokeWorkbench->setTapModeActive(checked);
-        }
-        updateFollowButtonForKaraokeMode();
-        if (!checked && m_canvas) {
-            m_canvas->setKaraokeTapMarkers({}, {});
-        }
-        emit karaokeTapModeToggled(checked);
-    });
 
     connect(zoomOutBtn, &QPushButton::clicked, this, &TimelinePanel::zoomOut);
     connect(zoomInBtn, &QPushButton::clicked, this, &TimelinePanel::zoomIn);
@@ -595,10 +589,6 @@ void TimelinePanel::setKaraokeTapMode(bool enabled) {
         return;
     }
     m_karaokeTapMode = enabled;
-    if (m_karaokeModeBtn) {
-        const QSignalBlocker b(m_karaokeModeBtn);
-        m_karaokeModeBtn->setChecked(enabled);
-    }
     if (m_karaokeWorkbench) {
         m_karaokeWorkbench->setTapModeActive(enabled);
     }

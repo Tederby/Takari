@@ -66,11 +66,12 @@ QMenuBar::item:selected {
 QMenu {
     background-color: #1c1e24;
     border: 1px solid #303440;
-    padding: 4px 0px;
+    padding: 4px 4px;
 }
 
 QMenu::item {
-    padding: 5px 26px 5px 30px;
+    padding: 5px 24px 5px 12px;
+    border-radius: 2px;
     color: #e4e6ec;
 }
 
@@ -116,15 +117,32 @@ QToolButton {
     font-size: 11px;
 }
 
-QToolButton:hover {
-    background-color: #252831;
-    border-color: #343846;
+QToolButton[splitMenu="true"] {
+    padding: 3px 19px 3px 7px;
+}
+
+QToolButton[compact="true"] {
+    background-color: #202229;
+    border: 1px solid #2f333e;
+    border-radius: 2px;
+    padding: 2px 7px;
+    color: #dcdff0;
+    font-size: 11px;
+}
+
+QToolButton[compact="true"][splitMenu="true"] {
+    padding: 2px 21px 2px 7px;
+}
+
+QToolButton:hover, QToolButton[compact="true"]:hover {
+    background-color: #282b35;
+    border-color: #434859;
 }
 
 QToolButton:pressed, QToolButton:checked {
-    background-color: #3b8eea;
+    background-color: #1f334d;
     border-color: #3b8eea;
-    color: #ffffff;
+    color: #e9f3ff;
 }
 
 QToolButton:disabled {
@@ -134,9 +152,17 @@ QToolButton:disabled {
 }
 
 QToolButton::menu-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
     border: none;
-    border-left: 1px solid #2b2e39;
-    width: 14px;
+    border-left: 1px solid #2f333e;
+    width: 15px;
+    border-top-right-radius: 2px;
+    border-bottom-right-radius: 2px;
+}
+
+QToolButton::menu-button:hover {
+    background-color: #323644;
 }
 
 /* Dock Widgets */

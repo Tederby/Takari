@@ -626,11 +626,17 @@ void TimelineCanvasWidget::emitSelectionSnapshot() {
 }
 
 void TimelineCanvasWidget::drawAudioTrack(QPainter& p, const QRect& rect) const {
+    if (rect.width() <= 0 || rect.height() <= 0) {
+        return;
+    }
+    p.save();
+    p.setClipRect(rect);
     p.fillRect(rect, QColor(17, 19, 25));
     if (!m_audioData) {
         p.setPen(QColor(102, 108, 128));
         p.drawText(rect.adjusted(10, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft,
                    QStringLiteral("Drop media or open Video/Audio (Ctrl+Shift+O) for Waveform & FFT Spectrogram"));
+        p.restore();
         return;
     }
 
@@ -655,14 +661,16 @@ void TimelineCanvasWidget::drawAudioTrack(QPainter& p, const QRect& rect) const 
                 p.fillRect(x, y, 2, bh, spectrogramHeatColor(val));
             }
         }
+        p.restore();
         return;
     }
 
     if (m_audioData->peakMax.empty()) {
+        p.restore();
         return;
     }
     const int midY = rect.center().y();
-    const double halfH = static_cast<double>(rect.height() - 6) * 0.5;
+    const double halfH = std::max(2.0, static_cast<double>(rect.height() - 6) * 0.5);
     p.setPen(QColor(68, 178, 146));
     const double peaksPerSec = static_cast<double>(m_audioData->peaksPerSecond);
 
@@ -683,16 +691,19 @@ void TimelineCanvasWidget::drawAudioTrack(QPainter& p, const QRect& rect) const 
         float mn = 0.0f;
         float mx = 0.0f;
         for (size_t k = idx0; k < idx1; ++k) {
-            mn = std::min(mn, m_audioData->peakMin[k]);
-            mx = std::max(mx, m_audioData->peakMax[k]);
+            mn = std::min(mn, std::clamp(m_audioData->peakMin[k], -1.0f, 1.0f));
+            mx = std::max(mx, std::clamp(m_audioData->peakMax[k], -1.0f, 1.0f));
         }
-        const int yTop = midY - static_cast<int>(std::lround(static_cast<double>(mx) * halfH));
-        const int yBot = midY - static_cast<int>(std::lround(static_cast<double>(mn) * halfH));
+        const int yTop = std::clamp(midY - static_cast<int>(std::lround(static_cast<double>(mx) * halfH)),
+                                    rect.top() + 1, rect.bottom() - 1);
+        const int yBot = std::clamp(midY - static_cast<int>(std::lround(static_cast<double>(mn) * halfH)),
+                                    rect.top() + 1, rect.bottom() - 1);
         p.drawLine(x, yTop, x, std::max(yTop + 1, yBot));
     }
 
     p.setPen(QColor(46, 98, 84, 150));
     p.drawLine(rect.left(), midY, rect.right(), midY);
+    p.restore();
 }
 
 void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
@@ -951,8 +962,9 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             path.addRoundedRect(QRectF(clipRect), 3.0, 3.0);
             p.fillPath(path, fillColor);
 
-            // Top 2px semantic accent bar
-            p.setClipPath(path);
+            // Top 2px semantic accent bar & edge indicators strictly intersected with subtitle viewport clip
+            p.save();
+            p.setClipPath(path, Qt::IntersectClip);
             p.fillRect(clipRect.left(), clipRect.top(), clipRect.width(), 2, accentColor);
 
             // Overlap awareness left edge indicator (amber pip)
@@ -965,8 +977,8 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                 p.fillRect(clipRect.left(), clipRect.top() + 3, 2, clipRect.height() - 6, QColor(233, 234, 240, 160));
                 p.fillRect(clipRect.right() - 1, clipRect.top() + 3, 2, clipRect.height() - 6, QColor(233, 234, 240, 160));
             }
+            p.restore();
 
-            p.setClipping(false);
             p.setPen(primary ? QColor(233, 234, 240)
                              : (selected ? QColor(125, 188, 255) : QColor(24, 28, 38)));
             p.drawPath(path);
@@ -990,15 +1002,18 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         p.fillRect(vThumb, (m_dragMode == DragMode::ScrollVertical) ? QColor(96, 168, 245) : QColor(72, 78, 96));
     }
 
+    // Crisp horizontal splitter bar separating Subtitle tracks from pinned V1/A1 media tracks
+    p.fillRect(0, videoLaneY - 1, w, 2, QColor(58, 65, 86));
+    p.setPen(QColor(110, 120, 148));
+    p.drawLine(kHeaderWidth / 2 - 14, videoLaneY, kHeaderWidth / 2 + 14, videoLaneY);
+
     // Pinned V1 Video & Keyframes lane
-    p.setPen(QColor(45, 49, 66));
-    p.drawLine(0, videoLaneY, w, videoLaneY);
-    p.fillRect(0, videoLaneY, kHeaderWidth, kVideoLaneHeight, QColor(25, 27, 35));
-    p.fillRect(kHeaderWidth + 1, videoLaneY, w - kHeaderWidth - 1, kVideoLaneHeight, QColor(21, 24, 32));
-    p.setPen(QColor(38, 41, 56));
+    p.fillRect(0, videoLaneY + 1, kHeaderWidth, kVideoLaneHeight - 1, QColor(25, 27, 35));
+    p.fillRect(kHeaderWidth + 1, videoLaneY + 1, w - kHeaderWidth - 1, kVideoLaneHeight - 1, QColor(21, 24, 32));
+    p.setPen(QColor(42, 46, 62));
     p.drawLine(0, videoLaneY + kVideoLaneHeight, w, videoLaneY + kVideoLaneHeight);
     p.setPen(QColor(138, 174, 222));
-    p.drawText(QRect(10, videoLaneY, kHeaderWidth - 14, kVideoLaneHeight), Qt::AlignVCenter | Qt::AlignLeft,
+    p.drawText(QRect(10, videoLaneY + 1, kHeaderWidth - 14, kVideoLaneHeight - 1), Qt::AlignVCenter | Qt::AlignLeft,
                QStringLiteral("V1  Video / KF"));
 
     if (m_audioData) {
@@ -1012,14 +1027,15 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
-    // Pinned A1 Audio Waveform / Spectrogram lane
-    p.fillRect(0, audioLaneY, kHeaderWidth, m_audioLaneHeight, QColor(23, 25, 31));
-    const QRect audioRect(kHeaderWidth + 1, audioLaneY, std::max(1, w - kHeaderWidth - 1), m_audioLaneHeight);
+    // Pinned A1 Audio Waveform / Spectrogram lane (strictly bounded to visible canvas height)
+    const int visibleAudioH = std::max(1, std::min(m_audioLaneHeight, h - audioLaneY));
+    p.fillRect(0, audioLaneY + 1, kHeaderWidth, std::max(1, visibleAudioH - 1), QColor(23, 25, 31));
+    const QRect audioRect(kHeaderWidth + 1, audioLaneY + 1, std::max(1, w - kHeaderWidth - 1), std::max(1, visibleAudioH - 1));
     drawAudioTrack(p, audioRect);
     p.setPen(QColor(38, 41, 56));
-    p.drawLine(0, audioLaneY + m_audioLaneHeight, w, audioLaneY + m_audioLaneHeight);
+    p.drawLine(0, audioLaneY + visibleAudioH, w, audioLaneY + visibleAudioH);
     p.setPen(QColor(110, 196, 162));
-    p.drawText(QRect(10, audioLaneY, kHeaderWidth - 14, m_audioLaneHeight), Qt::AlignVCenter | Qt::AlignLeft,
+    p.drawText(QRect(10, audioLaneY + 1, kHeaderWidth - 14, std::max(1, visibleAudioH - 1)), Qt::AlignVCenter | Qt::AlignLeft,
                m_audioMode == AudioDisplayMode::Waveform ? QStringLiteral("A1  Waveform") : QStringLiteral("A1  Spectrum"));
 
     // Timeline Markers (M) — interactive, selectable, draggable, with optional labels

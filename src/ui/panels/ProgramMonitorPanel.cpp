@@ -2,6 +2,7 @@
 
 #include "core/AssTime.hpp"
 
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -186,6 +187,12 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     auto* titleLabel = new QLabel(QStringLiteral("Program Monitor"), this);
     titleLabel->setObjectName(QStringLiteral("panelTitle"));
 
+    m_mediaNameBadge = new QLabel(QString(), this);
+    m_mediaNameBadge->setProperty("badge", QStringLiteral("info"));
+    m_mediaNameBadge->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_mediaNameBadge->setMaximumWidth(260);
+    m_mediaNameBadge->setVisible(false);
+
     m_speedBadge = new QLabel(QStringLiteral("1.0x"), this);
     m_speedBadge->setProperty("badge", QStringLiteral("accent"));
     m_speedBadge->setFixedWidth(48);
@@ -218,6 +225,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_visualToggleBtn->setToolTip(QStringLiteral("Toggle on-video Visual Typesetting gizmos (\\pos, \\move, \\scale, \\rot, \\clip, Eyedropper)"));
 
     topBar->addWidget(titleLabel);
+    topBar->addWidget(m_mediaNameBadge);
     topBar->addWidget(m_speedBadge);
     topBar->addWidget(m_frameBadge);
     topBar->addWidget(m_fontsBadge);
@@ -801,7 +809,19 @@ bool ProgramMonitorPanel::loadMedia(const QString& filePath) {
     m_viewportStack->setCurrentIndex(1);
     if (!m_videoWidget->loadMedia(filePath)) {
         m_viewportStack->setCurrentIndex(0);
+        if (m_mediaNameBadge) {
+            m_mediaNameBadge->clear();
+            m_mediaNameBadge->setVisible(false);
+        }
         return false;
+    }
+    if (m_mediaNameBadge) {
+        const QFileInfo fi(filePath);
+        const QString fileName = fi.fileName().isEmpty() ? filePath : fi.fileName();
+        const QString elided = m_mediaNameBadge->fontMetrics().elidedText(fileName, Qt::ElideMiddle, 240);
+        m_mediaNameBadge->setText(elided);
+        m_mediaNameBadge->setToolTip(fi.absoluteFilePath());
+        m_mediaNameBadge->setVisible(true);
     }
     updateFrameBadge();
     emit mediaLoaded(filePath);

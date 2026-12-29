@@ -15,7 +15,7 @@ void MainWindow::resetPremiereLayout() {
 void MainWindow::resetActiveWorkspaceLayout() {
     if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
         QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-        settings.remove(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(m_workspace)));
+        settings.remove(QStringLiteral("workspaces/v2/%1/state").arg(workspacePresetKey(m_workspace)));
     }
     applyWorkspaceLayout(m_workspace);
     statusBar()->showMessage(QStringLiteral("Reset %1 workspace layout").arg(workspacePresetName(m_workspace)), 2000);
@@ -98,26 +98,27 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
         case WorkspacePreset::Subtitling: {
             // Default general-purpose workspace:
             // Top: Properties (left) | Program Monitor (center) | Subtitle Editor (right)
-            // Bottom (100% width): Full-width Subtitle Grid stacked cleanly above Timeline
+            // Bottom (100% width): Tabbed Timeline & Subtitle Grid (full comfortable height for both)
             addDockWidget(Qt::LeftDockWidgetArea, m_effectDock);
             addDockWidget(Qt::RightDockWidgetArea, m_rawEditorDock);
-            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
             addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
             addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
-            splitDockWidget(m_gridDock, m_timelineDock, Qt::Vertical);
+            tabifyDockWidget(m_timelineDock, m_gridDock);
 
             m_effectDock->show();
             m_rawEditorDock->show();
-            m_gridDock->show();
             m_timelineDock->show();
+            m_gridDock->show();
             m_karaokeDock->hide();
             m_qcDock->hide();
             m_exportDock->hide();
+            m_timelineDock->raise();
 
-            resizeDocks({m_effectDock, m_rawEditorDock}, {272, 410}, Qt::Horizontal);
-            resizeDocks({m_gridDock, m_timelineDock}, {190, 220}, Qt::Vertical);
+            resizeDocks({m_effectDock, m_rawEditorDock}, {272, 400}, Qt::Horizontal);
+            resizeDocks({m_timelineDock}, {260}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Typesetting: {
@@ -209,7 +210,7 @@ void MainWindow::saveWorkspaceState() const {
         return;
     }
     QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-    settings.setValue(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
+    settings.setValue(QStringLiteral("workspaces/v2/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
 }
 
 bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
@@ -217,7 +218,7 @@ bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
         return false;
     }
     QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-    const QByteArray state = settings.value(QStringLiteral("workspaces/%1/state").arg(workspacePresetKey(preset))).toByteArray();
+    const QByteArray state = settings.value(QStringLiteral("workspaces/v2/%1/state").arg(workspacePresetKey(preset))).toByteArray();
     if (state.isEmpty()) {
         return false;
     }

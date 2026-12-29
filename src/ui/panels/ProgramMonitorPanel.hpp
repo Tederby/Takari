@@ -102,6 +102,7 @@ public:
     [[nodiscard]] QLabel* errorBanner() const noexcept { return m_errorBanner; }
     [[nodiscard]] QComboBox* audioTrackCombo() const noexcept { return m_audioTrackCombo; }
     [[nodiscard]] QLabel* frameBadge() const noexcept { return m_frameBadge; }
+    [[nodiscard]] QLabel* mediaNameBadge() const noexcept { return m_mediaNameBadge; }
     [[nodiscard]] QLabel* fontsBadge() const noexcept { return m_fontsBadge; }
     [[nodiscard]] QFrame* viewportFrame() const noexcept { return m_viewportFrame; }
     [[nodiscard]] QLineEdit* timecodeEdit() const noexcept { return m_timecodeEdit; }
@@ -127,6 +128,7 @@ private:
     void updateFrameBadge();
 
     QLabel* m_resolutionBadge{nullptr};
+    QLabel* m_mediaNameBadge{nullptr};
     QLabel* m_speedBadge{nullptr};
     QLabel* m_frameBadge{nullptr};
     QLabel* m_fontsBadge{nullptr};

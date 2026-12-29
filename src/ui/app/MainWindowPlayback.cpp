@@ -186,6 +186,7 @@ bool MainWindow::openMediaFile(const QString& filePath) {
     }
     m_currentMediaPath = filePath;
     addRecentFile(filePath);
+    updateWindowTitle();
     m_audioExtractor->analyzeFile(filePath);
     scheduleLiveAssSync();
     statusBar()->showMessage(QStringLiteral("Loaded media: %1").arg(QFileInfo(filePath).fileName()), 4000);

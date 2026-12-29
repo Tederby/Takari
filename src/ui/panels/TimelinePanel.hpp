@@ -142,7 +142,6 @@ private:
     QPushButton* m_followPlayheadBtn{nullptr};
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_audioScrubBtn{nullptr};
-    QPushButton* m_karaokeModeBtn{nullptr};
 
     // External Dockable Karaoke Workbench (decoupled from Timeline layout)
     KaraokeWorkbenchPanel* m_karaokeWorkbench{nullptr};

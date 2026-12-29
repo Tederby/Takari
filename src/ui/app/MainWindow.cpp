@@ -110,7 +110,12 @@ MainWindow::MainWindow(QWidget* parent)
     QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
     QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
 
-    setDockNestingEnabled(true);
+    setDockOptions(
+        QMainWindow::AnimatedDocks |
+        QMainWindow::AllowNestedDocks |
+        QMainWindow::AllowTabbedDocks |
+        QMainWindow::GroupedDragging
+    );
     setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
     setAcceptDrops(true);
@@ -306,6 +311,17 @@ void MainWindow::setupDockWorkspace() {
     }
     setCentralWidget(m_programMonitor);
 
+    auto configureDock = [](QDockWidget* dock, int minW, int minH) {
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+        dock->setFeatures(
+            QDockWidget::DockWidgetMovable |
+            QDockWidget::DockWidgetFloatable |
+            QDockWidget::DockWidgetClosable
+        );
+        dock->setMinimumWidth(minW);
+        dock->setMinimumHeight(minH);
+    };
+
     // Properties / Effect Controls (Collapsible NLE Inspector)
     m_effectControls = new EffectControlsPanel(m_model, m_undoStack, this);
     m_effectDock = new QDockWidget(QStringLiteral("Properties"), this);
@@ -313,7 +329,7 @@ void MainWindow::setupDockWorkspace() {
     m_effectTitleBar = new TakariDockTitleBar(QStringLiteral("Properties"), m_effectDock);
     m_effectDock->setTitleBarWidget(m_effectTitleBar);
     m_effectDock->setWidget(m_effectControls);
-    m_effectDock->setMinimumWidth(250);
+    configureDock(m_effectDock, 250, 120);
 
     // Subtitle Grid (Virtualized QTableView + Instant Search/Filter + Context Menu)
     m_gridPanel = new SubtitleGridPanel(m_model, this);
@@ -323,7 +339,7 @@ void MainWindow::setupDockWorkspace() {
     m_gridTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Grid"), m_gridDock);
     m_gridDock->setTitleBarWidget(m_gridTitleBar);
     m_gridDock->setWidget(m_gridPanel);
-    m_gridDock->setMinimumWidth(260);
+    configureDock(m_gridDock, 260, 140);
 
     // Subtitle Editor (Clean Text + Raw ASS dual mode + Translation Reference)
     m_rawAssEditor = new RawAssEditorPanel(m_model, m_undoStack, this);
@@ -332,7 +348,7 @@ void MainWindow::setupDockWorkspace() {
     m_rawEditorTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Editor"), m_rawEditorDock);
     m_rawEditorDock->setTitleBarWidget(m_rawEditorTitleBar);
     m_rawEditorDock->setWidget(m_rawAssEditor);
-    m_rawEditorDock->setMinimumWidth(280);
+    configureDock(m_rawEditorDock, 280, 120);
 
     // Dedicated Karaoke Studio Dock (auto-zoomed audio + Fansub FX generator)
     m_karaokeWorkbench = new KaraokeWorkbenchPanel(this);
@@ -341,7 +357,7 @@ void MainWindow::setupDockWorkspace() {
     m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Karaoke Studio"), m_karaokeDock);
     m_karaokeDock->setTitleBarWidget(m_karaokeTitleBar);
     m_karaokeDock->setWidget(m_karaokeWorkbench);
-    m_karaokeDock->setMinimumWidth(340);
+    configureDock(m_karaokeDock, 340, 140);
 
     // Review & Export Workspace Docks (QC Auditor + Multi-Format Export Hub)
     m_qcPanel = new QcAuditorPanel(m_model, this);
@@ -350,7 +366,7 @@ void MainWindow::setupDockWorkspace() {
     m_qcTitleBar = new TakariDockTitleBar(QStringLiteral("QC Auditor"), m_qcDock);
     m_qcDock->setTitleBarWidget(m_qcTitleBar);
     m_qcDock->setWidget(m_qcPanel);
-    m_qcDock->setMinimumWidth(290);
+    configureDock(m_qcDock, 290, 140);
 
     m_exportPanel = new ExportHubPanel(m_model, this);
     m_exportDock = new QDockWidget(QStringLiteral("Export & Deliver"), this);
@@ -358,7 +374,7 @@ void MainWindow::setupDockWorkspace() {
     m_exportTitleBar = new TakariDockTitleBar(QStringLiteral("Export & Deliver"), m_exportDock);
     m_exportDock->setTitleBarWidget(m_exportTitleBar);
     m_exportDock->setWidget(m_exportPanel);
-    m_exportDock->setMinimumWidth(270);
+    configureDock(m_exportDock, 270, 140);
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
@@ -368,6 +384,7 @@ void MainWindow::setupDockWorkspace() {
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
     m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
     m_timelineDock->setWidget(m_timeline);
+    configureDock(m_timelineDock, 320, 160);
 
     // Style Manager hooks from Properties & Subtitle Editor
     connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
@@ -641,7 +658,12 @@ void MainWindow::updateWindowTitle() {
                              ? QStringLiteral("Untitled.ass")
                              : QFileInfo(m_currentFilePath).fileName();
     const QString dirtyMark = hasUnsavedChanges() ? QStringLiteral("*") : QString();
-    setWindowTitle(QStringLiteral("%1%2 - Takari").arg(name, dirtyMark));
+    if (!m_currentMediaPath.isEmpty()) {
+        const QString mediaName = QFileInfo(m_currentMediaPath).fileName();
+        setWindowTitle(QStringLiteral("%1%2 — %3 - Takari").arg(name, dirtyMark, mediaName));
+    } else {
+        setWindowTitle(QStringLiteral("%1%2 - Takari").arg(name, dirtyMark));
+    }
 }
 
 // ---------------- Phase B Dialogs, Multi-Format I/O & Non-Destructive Karaoke FX ----------------

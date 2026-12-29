@@ -452,8 +452,9 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
             float mn = 0.0f;
             float mx = 0.0f;
             for (size_t i = start; i < end; ++i) {
-                mn = std::min(mn, monoPcm[i]);
-                mx = std::max(mx, monoPcm[i]);
+                const float sample = std::clamp(monoPcm[i], -1.0f, 1.0f);
+                mn = std::min(mn, sample);
+                mx = std::max(mx, sample);
             }
             result->peakMin[b] = mn;
             result->peakMax[b] = mx;
