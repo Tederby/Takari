@@ -31,6 +31,8 @@ public:
     void setSearchText(const QString& text);
     void setStyleFilter(const QString& styleName);
     void setFilterKind(GridFilterKind kind);
+    void setPinnedSourceRow(int sourceRow);
+    [[nodiscard]] int pinnedSourceRow() const noexcept { return m_pinnedSourceRow; }
     void refreshFilter() { invalidateFilter(); }
 
     [[nodiscard]] bool isFilterActive() const noexcept;
@@ -45,6 +47,7 @@ private:
     QString m_searchText;
     QString m_styleFilter;
     GridFilterKind m_kind{GridFilterKind::All};
+    int m_pinnedSourceRow{-1};
 };
 
 class SubtitleGridPanel : public QWidget {
@@ -67,6 +70,8 @@ public:
     void focusSearchBox();
     void clearFilters();
     void refreshStyleOptions();
+    void setPinnedSourceRow(int sourceRow);
+    [[nodiscard]] int pinnedSourceRow() const noexcept;
 
 signals:
     void activeSourceRowChanged(int sourceRow);

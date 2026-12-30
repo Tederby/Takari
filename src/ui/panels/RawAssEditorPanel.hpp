@@ -74,6 +74,7 @@ public:
 
 signals:
     void styleManagerRequested();
+    void editingActiveRowChanged(int sourceRow);
 
 public:
     // Accessors for headless Qt widget tests
@@ -92,7 +93,17 @@ public:
     [[nodiscard]] QLabel* cpsLabel() const noexcept { return m_cpsLabel; }
     [[nodiscard]] QLabel* validationLabel() const noexcept { return m_validationLabel; }
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
+    enum class ActiveCommitSource {
+        None = 0,
+        RawEdit,
+        CleanEdit
+    };
+
+    void updateEditingPinState();
     void insertLineBreak();
     void commitTextChange();
     void commitCleanTextChange();
@@ -103,7 +114,9 @@ private:
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
     int m_activeRow{-1};
+    int m_pinnedEditingRow{-1};
     bool m_syncing{false};
+    ActiveCommitSource m_commitSource{ActiveCommitSource::None};
     bool m_showRef{false};
     SubtitleEditorMode m_mode{SubtitleEditorMode::CleanText};
 

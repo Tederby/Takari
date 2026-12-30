@@ -161,10 +161,10 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
         }
         if (index.column() == ColCps) {
             const double cps = rowCache(index.row()).cps;
-            if (cps > 20.0) {
+            if (cps > kCpsErrorThreshold) {
                 return QBrush(QColor(235, 95, 95));
             }
-            if (cps > 15.0) {
+            if (cps > kCpsWarnThreshold) {
                 return QBrush(QColor(235, 185, 85));
             }
             return QBrush(QColor(115, 200, 130));

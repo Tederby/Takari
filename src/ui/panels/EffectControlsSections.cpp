@@ -639,8 +639,10 @@ void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout*
     addKfBtn->setToolTip(QStringLiteral("Add keyframe at current playhead position"));
     auto* delKfBtn = new QPushButton(QStringLiteral("Del"), kfBody);
     delKfBtn->setProperty("compact", true);
+    delKfBtn->setToolTip(QStringLiteral("Delete selected keyframe"));
     auto* clearKfBtn = new QPushButton(QStringLiteral("Clear"), kfBody);
     clearKfBtn->setProperty("compact", true);
+    clearKfBtn->setToolTip(QStringLiteral("Clear keyframes on the selected property track"));
 
     propRow->addWidget(m_kfPropCombo, 1);
     propRow->addWidget(addKfBtn);
@@ -710,7 +712,7 @@ void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout*
     });
     connect(addKfBtn, &QPushButton::clicked, this, [this]() { addKeyframeAtPlayhead(-1); });
     connect(delKfBtn, &QPushButton::clicked, this, &EffectControlsPanel::removeSelectedKeyframe);
-    connect(clearKfBtn, &QPushButton::clicked, this, &EffectControlsPanel::clearAllKeyframes);
+    connect(clearKfBtn, &QPushButton::clicked, this, &EffectControlsPanel::clearSelectedTrackKeyframes);
     connect(m_kfStrip, &KeyframeTrackStrip::keyframeSelected, this, [this](int idx) {
         m_selectedKfIndex = idx;
         refreshKeyframeUi();

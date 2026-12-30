@@ -7,6 +7,9 @@
 
 namespace aegicut::ui {
 
+inline constexpr double kCpsWarnThreshold = 15.0;
+inline constexpr double kCpsErrorThreshold = 20.0;
+
 enum class GridTagDisplayMode {
     Clean = 0, // Hide all {...} override blocks (readable dialogue, karaoke looks clean)
     Icon,      // Aegisub-style: replace {...} with compact ◆ glyph

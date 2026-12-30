@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <array>
+#include <optional>
 
 class QVBoxLayout;
 
@@ -74,6 +75,7 @@ public:
     explicit ScrubDoubleSpinBox(QWidget* parent = nullptr);
 
     void setScrubSensitivity(double unitsPerPixel) noexcept { m_sensitivity = unitsPerPixel; }
+    void setMixedScrubBaseValue(std::optional<double> baseValue) noexcept { m_mixedScrubBase = baseValue; }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -99,6 +101,7 @@ private:
     double m_accumValue{0.0};
     double m_preEditValue{0.0};
     QString m_preEditSpecialText;
+    std::optional<double> m_mixedScrubBase;
 };
 
 // Integer counterpart of ScrubDoubleSpinBox for Opacity %, Fade ms, etc.
@@ -109,6 +112,7 @@ public:
     explicit ScrubSpinBox(QWidget* parent = nullptr);
 
     void setScrubSensitivity(double unitsPerPixel) noexcept { m_sensitivity = unitsPerPixel; }
+    void setMixedScrubBaseValue(std::optional<int> baseValue) noexcept { m_mixedScrubBase = baseValue; }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -134,6 +138,7 @@ private:
     double m_accumValue{0.0};
     int m_preEditValue{0};
     QString m_preEditSpecialText;
+    std::optional<int> m_mixedScrubBase;
 };
 
 // Flat NLE disclosure section (After Effects / Premiere / Blender style — no bloated cards).

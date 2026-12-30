@@ -6,18 +6,55 @@
 #include "ui/models/UndoCommands.hpp"
 #include "ui/widgets/NleWidgets.hpp"
 
+#include <QApplication>
 #include <QColor>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QTextBlock>
 #include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextLayout>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
+#include <string>
 
 namespace aegicut::ui {
+
+namespace {
+
+bool hasActiveImePreedit(const QPlainTextEdit* edit) {
+    if (!edit) {
+        return false;
+    }
+    const QTextBlock block = edit->textCursor().block();
+    return block.isValid() && block.layout() && !block.layout()->preeditAreaText().isEmpty();
+}
+
+std::u32string qstringToU32(const QString& s) {
+    const QList<uint> ucs4 = s.toUcs4();
+    std::u32string out;
+    out.reserve(static_cast<size_t>(ucs4.size()));
+    for (const uint cp : ucs4) {
+        out.push_back(static_cast<char32_t>(cp));
+    }
+    return out;
+}
+
+std::string u32SliceToUtf8(const std::u32string& s, size_t pos, size_t count) {
+    if (count == 0 || pos >= s.size()) {
+        return {};
+    }
+    const size_t clamped = std::min(count, s.size() - pos);
+    return QString::fromUcs4(s.data() + pos, static_cast<qsizetype>(clamped)).toStdString();
+}
+
+} // namespace
 
 // ---------------- FixedBadgeLabel ----------------
 
@@ -307,6 +344,18 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     refreshStyleOptions();
 
+    // Track focus across editor inputs so SubtitleGridPanel can pin the actively edited row under active filters
+    m_cleanTextEdit->installEventFilter(this);
+    m_textEdit->installEventFilter(this);
+    m_startEdit->installEventFilter(this);
+    m_endEdit->installEventFilter(this);
+    m_actorEdit->installEventFilter(this);
+    m_layerSpin->installEventFilter(this);
+    m_styleCombo->installEventFilter(this);
+    if (m_styleCombo->lineEdit()) {
+        m_styleCombo->lineEdit()->installEventFilter(this);
+    }
+
     connect(m_cleanModeBtn, &QPushButton::clicked, this, [this]() { setEditorMode(SubtitleEditorMode::CleanText); });
     connect(m_rawModeBtn, &QPushButton::clicked, this, [this]() { setEditorMode(SubtitleEditorMode::RawAss); });
     connect(m_refToggleBtn, &QPushButton::toggled, this, &RawAssEditorPanel::setTranslationReferenceVisible);
@@ -393,9 +442,27 @@ void RawAssEditorPanel::updateTranslationReference() {
     }
 }
 
+bool RawAssEditorPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut) {
+        updateEditingPinState();
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void RawAssEditorPanel::updateEditingPinState() {
+    QWidget* fw = QApplication::focusWidget();
+    const bool insidePanel = (fw != nullptr && (fw == this || isAncestorOf(fw)));
+    const int nextPin = (insidePanel && m_activeRow >= 0 && isEnabled()) ? m_activeRow : -1;
+    if (nextPin != m_pinnedEditingRow) {
+        m_pinnedEditingRow = nextPin;
+        emit editingActiveRowChanged(m_pinnedEditingRow);
+    }
+}
+
 void RawAssEditorPanel::setActiveRow(int row) {
     m_activeRow = row;
     refreshFromModel();
+    updateEditingPinState();
 }
 
 void RawAssEditorPanel::setEditorMode(SubtitleEditorMode mode) {
@@ -452,6 +519,7 @@ void RawAssEditorPanel::refreshFromModel() {
         if (m_karaokeGuardLabel) m_karaokeGuardLabel->setVisible(false);
         updateTranslationReference();
         m_syncing = false;
+        updateEditingPinState();
         return;
     }
 
@@ -473,7 +541,9 @@ void RawAssEditorPanel::refreshFromModel() {
     m_actorEdit->setText(QString::fromStdString(ev->actor));
 
     const QString newRaw = QString::fromStdString(ev->text);
-    if (m_textEdit->toPlainText() != newRaw) {
+    if (m_commitSource != ActiveCommitSource::RawEdit &&
+        !hasActiveImePreedit(m_textEdit) &&
+        m_textEdit->toPlainText() != newRaw) {
         const int oldCursor = m_textEdit->textCursor().position();
         m_textEdit->setPlainText(newRaw);
         auto cursor = m_textEdit->textCursor();
@@ -513,7 +583,9 @@ void RawAssEditorPanel::refreshFromModel() {
 
     QString newClean = QString::fromStdString(ev->visibleText());
     newClean.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
-    if (m_cleanTextEdit->toPlainText() != newClean) {
+    if (m_commitSource != ActiveCommitSource::CleanEdit &&
+        !hasActiveImePreedit(m_cleanTextEdit) &&
+        m_cleanTextEdit->toPlainText() != newClean) {
         const int oldCursor = m_cleanTextEdit->textCursor().position();
         m_cleanTextEdit->setPlainText(newClean);
         auto cursor = m_cleanTextEdit->textCursor();
@@ -536,6 +608,38 @@ void RawAssEditorPanel::commitCleanTextChange() {
     }
 
     QString clean = m_cleanTextEdit->toPlainText();
+    // Safely escape literal ASS override delimiters '{' / '}' typed in Clean Text mode
+    // so spoken dialogue is never swallowed as an override block or turned into an unclosed brace.
+    const bool hadBraces = clean.contains(QLatin1Char('{')) || clean.contains(QLatin1Char('}'));
+    if (hadBraces) {
+        if (!hasActiveImePreedit(m_cleanTextEdit)) {
+            m_syncing = true;
+            const QSignalBlocker b(m_cleanTextEdit);
+            QTextCursor savedCur = m_cleanTextEdit->textCursor();
+            const int savedPos = savedCur.position();
+            QTextCursor scan(m_cleanTextEdit->document());
+            scan.beginEditBlock();
+            for (int i = static_cast<int>(clean.size()) - 1; i >= 0; --i) {
+                if (clean[i] == QLatin1Char('{') || clean[i] == QLatin1Char('}')) {
+                    scan.setPosition(i);
+                    scan.setPosition(i + 1, QTextCursor::KeepAnchor);
+                    scan.insertText(clean[i] == QLatin1Char('{')
+                                        ? QString(QChar(u'\uFF5B'))
+                                        : QString(QChar(u'\uFF5D')));
+                }
+            }
+            scan.endEditBlock();
+            const int newLen = static_cast<int>(m_cleanTextEdit->toPlainText().size());
+            savedCur.setPosition(std::clamp(savedPos, 0, newLen));
+            m_cleanTextEdit->setTextCursor(savedCur);
+            m_syncing = false;
+            clean = m_cleanTextEdit->toPlainText();
+        } else {
+            clean.replace(QLatin1Char('{'), QChar(u'\uFF5B'));
+            clean.replace(QLatin1Char('}'), QChar(u'\uFF5D'));
+        }
+    }
+
     clean.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
     clean.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
     clean.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
@@ -558,37 +662,54 @@ void RawAssEditorPanel::commitCleanTextChange() {
         }
         rebuilt = leadingBlock + clean.toStdString();
     } else {
-        // Re-splice clean text across existing non-override text spans while keeping all {...} blocks intact
-        const std::string newPlain = clean.toStdString();
-        const std::string oldPlain = current->visibleText();
-        if (newPlain == oldPlain) {
+        // Re-splice clean text across existing non-override text spans using Unicode codepoint
+        // (UCS-4) offsets so multi-byte UTF-8 and UTF-16 surrogate pairs are never split mid-character.
+        const std::string oldPlainUtf8 = current->visibleText();
+        const QString oldPlainQ = QString::fromUtf8(oldPlainUtf8.data(), static_cast<qsizetype>(oldPlainUtf8.size()));
+        const std::u32string oldCp = qstringToU32(oldPlainQ);
+        const std::u32string newCp = qstringToU32(clean);
+        if (newCp == oldCp) {
             return;
         }
-        // Keep leading override block + append trailing/mid-line blocks preserved around edited text
-        // by preserving common prefix/suffix segments around inline override blocks.
+
         size_t prefixLen = 0;
-        while (prefixLen < oldPlain.size() && prefixLen < newPlain.size() && oldPlain[prefixLen] == newPlain[prefixLen]) {
+        while (prefixLen < oldCp.size() && prefixLen < newCp.size() && oldCp[prefixLen] == newCp[prefixLen]) {
             ++prefixLen;
         }
         size_t suffixLen = 0;
-        while (suffixLen < (oldPlain.size() - prefixLen) &&
-               suffixLen < (newPlain.size() - prefixLen) &&
-               oldPlain[oldPlain.size() - 1 - suffixLen] == newPlain[newPlain.size() - 1 - suffixLen]) {
+        while (suffixLen < (oldCp.size() - prefixLen) &&
+               suffixLen < (newCp.size() - prefixLen) &&
+               oldCp[oldCp.size() - 1 - suffixLen] == newCp[newCp.size() - 1 - suffixLen]) {
             ++suffixLen;
         }
         const size_t editOldStart = prefixLen;
-        const size_t editOldEnd = oldPlain.size() - suffixLen;
-        const std::string inserted = newPlain.substr(prefixLen, newPlain.size() - prefixLen - suffixLen);
+        const size_t editOldEnd = oldCp.size() - suffixLen;
+        const std::string inserted = u32SliceToUtf8(newCp, prefixLen, newCp.size() - prefixLen - suffixLen);
 
         size_t plainCursor = 0;
         bool insertedEmitted = false;
+        int drawingScale = 0;
         for (const auto& seg : rt.segments()) {
             if (seg.isOverrideBlock) {
+                for (const auto& tag : seg.tags) {
+                    if (!tag.isComment && tag.name == "p") {
+                        bool ok = false;
+                        const double pv = QString::fromStdString(tag.value).trimmed().toDouble(&ok);
+                        drawingScale = ok ? static_cast<int>(std::lround(pv)) : 0;
+                    }
+                }
                 rebuilt += seg.serialize();
                 continue;
             }
+            if (drawingScale > 0) {
+                rebuilt += seg.text;
+                continue;
+            }
+
+            const QString segQ = QString::fromUtf8(seg.text.data(), static_cast<qsizetype>(seg.text.size()));
+            const std::u32string segCp = qstringToU32(segQ);
             const size_t segStart = plainCursor;
-            const size_t segEnd = plainCursor + seg.text.size();
+            const size_t segEnd = plainCursor + segCp.size();
             plainCursor = segEnd;
 
             if (segEnd <= editOldStart) {
@@ -601,14 +722,14 @@ void RawAssEditorPanel::commitCleanTextChange() {
                 rebuilt += seg.text;
             } else {
                 if (segStart < editOldStart) {
-                    rebuilt += seg.text.substr(0, editOldStart - segStart);
+                    rebuilt += u32SliceToUtf8(segCp, 0, editOldStart - segStart);
                 }
                 if (!insertedEmitted) {
                     rebuilt += inserted;
                     insertedEmitted = true;
                 }
                 if (segEnd > editOldEnd) {
-                    rebuilt += seg.text.substr(editOldEnd - segStart);
+                    rebuilt += u32SliceToUtf8(segCp, editOldEnd - segStart, segEnd - editOldEnd);
                 }
             }
         }
@@ -624,6 +745,7 @@ void RawAssEditorPanel::commitCleanTextChange() {
     }
 
     updateStatusIndicators(updated);
+    m_commitSource = ActiveCommitSource::CleanEdit;
     m_undoStack->push(new EditEventCommand(
         m_model,
         m_activeRow,
@@ -632,6 +754,14 @@ void RawAssEditorPanel::commitCleanTextChange() {
         QStringLiteral("Edit Subtitle Text"),
         EditMergeGroup::RawText
     ));
+    m_commitSource = ActiveCommitSource::None;
+
+    if (hadBraces && m_karaokeGuardLabel && m_mode == SubtitleEditorMode::CleanText) {
+        m_karaokeGuardLabel->setText(QStringLiteral(
+            "Literal { } escaped to fullwidth ｛ ｝ in Text mode (use Raw ASS for {\\override} tags)."
+        ));
+        m_karaokeGuardLabel->setVisible(true);
+    }
 }
 
 void RawAssEditorPanel::commitTextChange() {
@@ -643,38 +773,53 @@ void RawAssEditorPanel::commitTextChange() {
         return;
     }
 
-    // ASS events are single-line; normalize any accidental newline to \N while preserving exact cursor
+    // ASS events are single-line; normalize any accidental newline to \N via QTextCursor
+    // (never setPlainText, which destroys active IME compositions and document state).
     QString raw = m_textEdit->toPlainText();
     const bool hadNewline = raw.contains(QLatin1Char('\n')) || raw.contains(QLatin1Char('\r'));
-    const int cursorPos = m_textEdit->textCursor().position();
     if (hadNewline) {
-        QString normalized;
-        normalized.reserve(raw.size() + 4);
-        int adjustedCursor = cursorPos;
-        for (int i = 0; i < raw.size(); ++i) {
-            if (raw[i] == QLatin1Char('\r') && i + 1 < raw.size() && raw[i + 1] == QLatin1Char('\n')) {
-                normalized.append(QStringLiteral("\\N"));
-                if (i == cursorPos - 1) {
-                    ++adjustedCursor;
+        if (!hasActiveImePreedit(m_textEdit)) {
+            m_syncing = true;
+            const QSignalBlocker b(m_textEdit);
+            QTextCursor savedCur = m_textEdit->textCursor();
+            const int savedPos = savedCur.position();
+            int adjustedCursor = savedPos;
+
+            QTextCursor scan(m_textEdit->document());
+            scan.beginEditBlock();
+            for (int i = static_cast<int>(raw.size()) - 1; i >= 0; --i) {
+                if (raw[i] == QLatin1Char('\n') || raw[i] == QLatin1Char('\r')) {
+                    int spanStart = i;
+                    int spanLen = 1;
+                    if (raw[i] == QLatin1Char('\n') && i > 0 && raw[i - 1] == QLatin1Char('\r')) {
+                        spanStart = i - 1;
+                        spanLen = 2;
+                        --i;
+                    }
+                    scan.setPosition(spanStart);
+                    scan.setPosition(spanStart + spanLen, QTextCursor::KeepAnchor);
+                    scan.insertText(QStringLiteral("\\N"));
+                    const int delta = 2 - spanLen;
+                    if (spanStart < savedPos) {
+                        if (savedPos < spanStart + spanLen) {
+                            adjustedCursor = spanStart + 2;
+                        } else {
+                            adjustedCursor += delta;
+                        }
+                    }
                 }
-                ++i;
-            } else if (raw[i] == QLatin1Char('\n') || raw[i] == QLatin1Char('\r')) {
-                normalized.append(QStringLiteral("\\N"));
-                if (i < cursorPos) {
-                    ++adjustedCursor;
-                }
-            } else {
-                normalized.append(raw[i]);
             }
+            scan.endEditBlock();
+
+            raw = m_textEdit->toPlainText();
+            savedCur.setPosition(std::clamp(adjustedCursor, 0, static_cast<int>(raw.size())));
+            m_textEdit->setTextCursor(savedCur);
+            m_syncing = false;
+        } else {
+            raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
+            raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+            raw.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
         }
-        raw = std::move(normalized);
-        m_syncing = true;
-        const QSignalBlocker b(m_textEdit);
-        m_textEdit->setPlainText(raw);
-        auto c = m_textEdit->textCursor();
-        c.setPosition(std::clamp(adjustedCursor, 0, static_cast<int>(raw.size())));
-        m_textEdit->setTextCursor(c);
-        m_syncing = false;
     }
 
     core::AssEvent updated = *current;
@@ -684,6 +829,7 @@ void RawAssEditorPanel::commitTextChange() {
     }
 
     updateStatusIndicators(updated);
+    m_commitSource = ActiveCommitSource::RawEdit;
     m_undoStack->push(new EditEventCommand(
         m_model,
         m_activeRow,
@@ -692,6 +838,7 @@ void RawAssEditorPanel::commitTextChange() {
         QStringLiteral("Edit Subtitle Text"),
         EditMergeGroup::RawText
     ));
+    m_commitSource = ActiveCommitSource::None;
 }
 
 void RawAssEditorPanel::commitMetadataChange() {
@@ -758,9 +905,9 @@ void RawAssEditorPanel::commitMetadataChange() {
 void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
     const double cps = ev.charactersPerSecond();
     const QString cpsText = QStringLiteral("%1 CPS").arg(cps, 0, 'f', 1);
-    if (cps > 20.0) {
+    if (cps > kCpsErrorThreshold) {
         m_cpsLabel->setBadge(cpsText, BadgeLevel::Error);
-    } else if (cps > 15.0) {
+    } else if (cps > kCpsWarnThreshold) {
         m_cpsLabel->setBadge(cpsText, BadgeLevel::Warn);
     } else {
         m_cpsLabel->setBadge(cpsText, BadgeLevel::Ok);

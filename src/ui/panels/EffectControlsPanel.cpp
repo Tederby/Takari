@@ -19,13 +19,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <optional>
+#include <string_view>
 
 namespace aegicut::ui {
 
 namespace {
 
 QColor assColorToQColor(const core::AssColor& c) noexcept {
-    return QColor(static_cast<int>(c.r), static_cast<int>(c.g), static_cast<int>(c.b));
+    return QColor(
+        static_cast<int>(c.r),
+        static_cast<int>(c.g),
+        static_cast<int>(c.b),
+        255 - static_cast<int>(c.a)
+    );
 }
 
 core::AssColor qColorToAssColor(const QColor& c) noexcept {
@@ -33,8 +40,41 @@ core::AssColor qColorToAssColor(const QColor& c) noexcept {
     out.r = static_cast<uint8_t>(std::clamp(c.red(), 0, 255));
     out.g = static_cast<uint8_t>(std::clamp(c.green(), 0, 255));
     out.b = static_cast<uint8_t>(std::clamp(c.blue(), 0, 255));
-    out.a = 0;
+    out.a = static_cast<uint8_t>(std::clamp(255 - c.alpha(), 0, 255));
     return out;
+}
+
+std::optional<uint8_t> parseAssAlphaTag(const std::optional<std::string>& raw) {
+    if (!raw || raw->empty()) {
+        return std::nullopt;
+    }
+    std::string_view sv(*raw);
+    if (sv.size() >= 2 && sv[0] == '&' && (sv[1] == 'H' || sv[1] == 'h')) {
+        sv.remove_prefix(2);
+    }
+    if (!sv.empty() && sv.back() == '&') {
+        sv.remove_suffix(1);
+    }
+    if (sv.empty()) {
+        return std::nullopt;
+    }
+    std::string tmp(sv);
+    char* endPtr = nullptr;
+    const unsigned long parsed = std::strtoul(tmp.c_str(), &endPtr, 16);
+    if (endPtr == tmp.c_str()) {
+        return std::nullopt;
+    }
+    return static_cast<uint8_t>(parsed > 255ul ? 255ul : parsed);
+}
+
+std::string_view alphaTagForChannel(int channel) noexcept {
+    switch (channel) {
+        case 1: return "1a";
+        case 2: return "2a";
+        case 3: return "3a";
+        case 4: return "4a";
+        default: return "1a";
+    }
 }
 
 } // namespace
@@ -67,6 +107,20 @@ void ColorSwatchButton::paintEvent(QPaintEvent* event) {
         p.drawRoundedRect(swatchRect, 2.0, 2.0);
         p.drawLine(swatchRect.bottomLeft(), swatchRect.topRight());
     } else {
+        if (m_color.alpha() < 255) {
+            constexpr int kCell = 4;
+            for (int y = swatchRect.top(); y <= swatchRect.bottom(); y += kCell) {
+                for (int x = swatchRect.left(); x <= swatchRect.right(); x += kCell) {
+                    const bool alt = (((x - swatchRect.left()) / kCell + (y - swatchRect.top()) / kCell) % 2) == 0;
+                    const QRect cell(
+                        x, y,
+                        std::min(kCell, swatchRect.right() - x + 1),
+                        std::min(kCell, swatchRect.bottom() - y + 1)
+                    );
+                    p.fillRect(cell, alt ? QColor(58, 62, 74) : QColor(34, 37, 46));
+                }
+            }
+        }
         p.setPen(QColor(72, 78, 102));
         p.setBrush(m_color);
         p.drawRoundedRect(swatchRect, 2.0, 2.0);
@@ -213,19 +267,9 @@ EffectControlsPanel::EffectControlsPanel(
         applyPositionChange(false, false, true);
     });
     connect(m_posX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
-        if (!m_syncing && !m_posEnabled->isChecked()) {
-            const QSignalBlocker b(m_posEnabled);
-            m_posEnabled->setTristate(false);
-            m_posEnabled->setChecked(true);
-        }
         applyPositionChange(true, false, false);
     });
     connect(m_posY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) {
-        if (!m_syncing && !m_posEnabled->isChecked()) {
-            const QSignalBlocker b(m_posEnabled);
-            m_posEnabled->setTristate(false);
-            m_posEnabled->setChecked(true);
-        }
         applyPositionChange(false, true, false);
     });
     connect(m_orgEnabled, &QCheckBox::clicked, this, [this](bool) {
@@ -404,8 +448,13 @@ void EffectControlsPanel::refreshFromModel() {
 
     std::vector<int> targets;
     if (m_model) {
+        if (m_activeRow >= 0 && m_model->eventAt(m_activeRow) != nullptr &&
+            (m_selectedRows.empty() ||
+             std::find(m_selectedRows.begin(), m_selectedRows.end(), m_activeRow) != m_selectedRows.end())) {
+            targets.push_back(m_activeRow);
+        }
         for (const int r : m_selectedRows) {
-            if (m_model->eventAt(r) != nullptr) {
+            if (r != m_activeRow && m_model->eventAt(r) != nullptr) {
                 targets.push_back(r);
             }
         }
@@ -430,6 +479,9 @@ void EffectControlsPanel::refreshFromModel() {
     }
 
     auto setDoubleOrMixed = [](QDoubleSpinBox* spin, double firstVal, bool mixed) {
+        if (auto* scrub = qobject_cast<ScrubDoubleSpinBox*>(spin)) {
+            scrub->setMixedScrubBaseValue(mixed ? std::optional<double>(firstVal) : std::nullopt);
+        }
         if (mixed) {
             spin->setSpecialValueText(QStringLiteral("—"));
             spin->setValue(spin->minimum());
@@ -439,6 +491,9 @@ void EffectControlsPanel::refreshFromModel() {
         }
     };
     auto setIntOrMixed = [](QSpinBox* spin, int firstVal, bool mixed) {
+        if (auto* scrub = qobject_cast<ScrubSpinBox*>(spin)) {
+            scrub->setMixedScrubBaseValue(mixed ? std::optional<int>(firstVal) : std::nullopt);
+        }
         if (mixed) {
             spin->setSpecialValueText(QStringLiteral("—"));
             spin->setValue(spin->minimum());
@@ -480,6 +535,8 @@ void EffectControlsPanel::refreshFromModel() {
     }
 
     bool posEnabledFirst = false, posEnabledMixed = false;
+    bool hasMove = false;
+    std::optional<core::AssMove> firstMove;
     double posXFirst = static_cast<double>(resX) * 0.5;
     double posYFirst = static_cast<double>(resY) * 0.5;
     bool posXMixed = false, posYMixed = false;
@@ -506,10 +563,11 @@ void EffectControlsPanel::refreshFromModel() {
             hasTypoOv = true;
         }
         if (rt.primaryColor() || rt.secondaryColor() || rt.outlineColor() || rt.shadowColor() ||
+            rt.findTagValue("1a") || rt.findTagValue("2a") || rt.findTagValue("3a") || rt.findTagValue("4a") ||
             rt.overallAlpha() || rt.border() || rt.shadow() || rt.blur()) {
             hasAppOv = true;
         }
-        if (rt.pos() || rt.origin() || rt.scaleX() || rt.scaleY() || rt.rotationZ() || rt.alignment()) {
+        if (rt.pos() || rt.move() || rt.origin() || rt.scaleX() || rt.scaleY() || rt.rotationZ() || rt.alignment()) {
             hasTransOv = true;
         }
         if (rt.fade() || rt.rotationX() || rt.rotationY() || rt.move() || !rt.findAllTagValues("t").empty()) {
@@ -532,13 +590,32 @@ void EffectControlsPanel::refreshFromModel() {
         const int fIn = fad ? fad->first : 0;
         const int fOut = fad ? fad->second : 0;
 
-        const QColor c1 = assColorToQColor(rt.primaryColor().value_or(style ? style->primaryColor : core::AssColor{255, 255, 255, 0}));
-        const QColor c2 = assColorToQColor(rt.secondaryColor().value_or(style ? style->secondaryColor : core::AssColor{255, 0, 0, 0}));
-        const QColor c3 = assColorToQColor(rt.outlineColor().value_or(style ? style->outlineColor : core::AssColor{0, 0, 0, 0}));
-        const QColor c4 = assColorToQColor(rt.shadowColor().value_or(style ? style->backColor : core::AssColor{0, 0, 0, 0}));
+        auto resolveChannelColor = [&](const std::optional<core::AssColor>& ovColor,
+                                       std::string_view alphaTag,
+                                       const core::AssColor& fallback) {
+            core::AssColor col = ovColor.value_or(fallback);
+            if (const auto ovAlpha = parseAssAlphaTag(rt.findTagValue(alphaTag))) {
+                col.a = *ovAlpha;
+            } else if (ovColor.has_value()) {
+                col.a = fallback.a;
+            }
+            return assColorToQColor(col);
+        };
+        const QColor c1 = resolveChannelColor(rt.primaryColor(), "1a", style ? style->primaryColor : core::AssColor{255, 255, 255, 0});
+        const QColor c2 = resolveChannelColor(rt.secondaryColor(), "2a", style ? style->secondaryColor : core::AssColor{255, 0, 0, 0});
+        const QColor c3 = resolveChannelColor(rt.outlineColor(), "3a", style ? style->outlineColor : core::AssColor{0, 0, 0, 0});
+        const QColor c4 = resolveChannelColor(rt.shadowColor(), "4a", style ? style->backColor : core::AssColor{0, 0, 0, 0});
 
         const auto pos = rt.pos();
+        const auto mv = rt.move();
         const bool pEn = pos.has_value();
+        const bool mEn = !pEn && mv.has_value();
+        if (mEn) {
+            hasMove = true;
+            if (!firstMove.has_value()) {
+                firstMove = mv;
+            }
+        }
         const int an = rt.alignment().value_or(style ? style->alignment : 2);
         const auto [defAx, defAy] = core::defaultAnchorPosition(
             an, resX, resY,
@@ -546,8 +623,8 @@ void EffectControlsPanel::refreshFromModel() {
             ev->marginR > 0 ? ev->marginR : (style ? style->marginR : 10),
             ev->marginV > 0 ? ev->marginV : (style ? style->marginV : 10)
         );
-        const double px = pEn ? pos->first : defAx;
-        const double py = pEn ? pos->second : defAy;
+        const double px = pEn ? pos->first : (mEn ? mv->x1 : defAx);
+        const double py = pEn ? pos->second : (mEn ? mv->y1 : defAy);
         const auto org = rt.origin();
         const bool oEn = org.has_value();
         const double ox = oEn ? org->first : px;
@@ -669,6 +746,21 @@ void EffectControlsPanel::refreshFromModel() {
     setIntOrMixed(m_fadeInSpin, fadInFirst, fadInMixed);
     setIntOrMixed(m_fadeOutSpin, fadOutFirst, fadOutMixed);
 
+    m_posEnabled->setText(hasMove ? QStringLiteral("Override \\pos (\\move)") : QStringLiteral("Override \\pos"));
+    if (hasMove && firstMove.has_value()) {
+        const QString moveTip = QStringLiteral("Animated \\move(%1, %2 → %3, %4) active — X/Y show start coordinates; editing X/Y adjusts move start without overwriting \\move")
+                                    .arg(firstMove->x1, 0, 'f', 1)
+                                    .arg(firstMove->y1, 0, 'f', 1)
+                                    .arg(firstMove->x2, 0, 'f', 1)
+                                    .arg(firstMove->y2, 0, 'f', 1);
+        m_posEnabled->setToolTip(moveTip);
+        m_posX->setToolTip(moveTip);
+        m_posY->setToolTip(moveTip);
+    } else {
+        m_posEnabled->setToolTip(QStringLiteral("Override static clip position (\\pos)"));
+        m_posX->setToolTip(QStringLiteral("Position X (PlayRes px) — drag to scrub, click to type"));
+        m_posY->setToolTip(QStringLiteral("Position Y (PlayRes px) — drag to scrub, click to type"));
+    }
     if (posEnabledMixed) {
         m_posEnabled->setTristate(true);
         m_posEnabled->setCheckState(Qt::PartiallyChecked);
@@ -824,10 +916,30 @@ void EffectControlsPanel::saveCurrentLookAsStyle() {
     if (const auto u = rt.underline()) newStyle.underline = *u;
     if (const auto s = rt.strikeout()) newStyle.strikeOut = *s;
     if (const auto sp = rt.spacing()) newStyle.spacing = *sp;
-    if (const auto c1 = rt.primaryColor()) newStyle.primaryColor = *c1;
-    if (const auto c2 = rt.secondaryColor()) newStyle.secondaryColor = *c2;
-    if (const auto c3 = rt.outlineColor()) newStyle.outlineColor = *c3;
-    if (const auto c4 = rt.shadowColor()) newStyle.backColor = *c4;
+    if (const auto c1 = rt.primaryColor()) {
+        newStyle.primaryColor.r = c1->r;
+        newStyle.primaryColor.g = c1->g;
+        newStyle.primaryColor.b = c1->b;
+    }
+    if (const auto c2 = rt.secondaryColor()) {
+        newStyle.secondaryColor.r = c2->r;
+        newStyle.secondaryColor.g = c2->g;
+        newStyle.secondaryColor.b = c2->b;
+    }
+    if (const auto c3 = rt.outlineColor()) {
+        newStyle.outlineColor.r = c3->r;
+        newStyle.outlineColor.g = c3->g;
+        newStyle.outlineColor.b = c3->b;
+    }
+    if (const auto c4 = rt.shadowColor()) {
+        newStyle.backColor.r = c4->r;
+        newStyle.backColor.g = c4->g;
+        newStyle.backColor.b = c4->b;
+    }
+    if (const auto a1 = parseAssAlphaTag(rt.findTagValue("1a"))) newStyle.primaryColor.a = *a1;
+    if (const auto a2 = parseAssAlphaTag(rt.findTagValue("2a"))) newStyle.secondaryColor.a = *a2;
+    if (const auto a3 = parseAssAlphaTag(rt.findTagValue("3a"))) newStyle.outlineColor.a = *a3;
+    if (const auto a4 = parseAssAlphaTag(rt.findTagValue("4a"))) newStyle.backColor.a = *a4;
     if (const auto al = rt.overallAlpha()) {
         newStyle.primaryColor.a = *al;
         newStyle.secondaryColor.a = *al;
@@ -963,26 +1075,48 @@ void EffectControlsPanel::applySpacingChange() {
 
 void EffectControlsPanel::pickAndApplyColor(int channel) {
     QColor initial = Qt::white;
+    bool wasMixed = false;
     QString title = QStringLiteral("Pick Color");
     switch (channel) {
-        case 1: initial = m_primaryColorBtn->swatchColor(); title = QStringLiteral("Primary / Fill Color (\\1c)"); break;
-        case 2: initial = m_secondaryColorBtn->swatchColor(); title = QStringLiteral("Secondary / Karaoke Color (\\2c)"); break;
-        case 3: initial = m_outlineColorBtn->swatchColor(); title = QStringLiteral("Outline / Stroke Color (\\3c)"); break;
-        case 4: initial = m_shadowColorBtn->swatchColor(); title = QStringLiteral("Shadow Color (\\4c)"); break;
+        case 1:
+            initial = m_primaryColorBtn->swatchColor();
+            wasMixed = m_primaryColorBtn->isMixed();
+            title = QStringLiteral("Primary / Fill Color (\\1c)");
+            break;
+        case 2:
+            initial = m_secondaryColorBtn->swatchColor();
+            wasMixed = m_secondaryColorBtn->isMixed();
+            title = QStringLiteral("Secondary / Karaoke Color (\\2c)");
+            break;
+        case 3:
+            initial = m_outlineColorBtn->swatchColor();
+            wasMixed = m_outlineColorBtn->isMixed();
+            title = QStringLiteral("Outline / Stroke Color (\\3c)");
+            break;
+        case 4:
+            initial = m_shadowColorBtn->swatchColor();
+            wasMixed = m_shadowColorBtn->isMixed();
+            title = QStringLiteral("Shadow Color (\\4c)");
+            break;
         default: break;
     }
-    const QColor chosen = QColorDialog::getColor(initial, this, title);
+    const QColor chosen = QColorDialog::getColor(initial, this, title, QColorDialog::ShowAlphaChannel);
     if (!chosen.isValid()) {
         return;
     }
     const core::AssColor assCol = qColorToAssColor(chosen);
-    commitRichTextMutation([channel, assCol](core::AssRichText& rt) {
+    const bool alphaChanged = (chosen.alpha() != initial.alpha()) || wasMixed;
+    const std::string_view alphaTag = alphaTagForChannel(channel);
+    commitRichTextMutation([channel, assCol, alphaChanged, alphaTag](core::AssRichText& rt) {
         switch (channel) {
             case 1: rt.setPrimaryColor(assCol); break;
             case 2: rt.setSecondaryColor(assCol); break;
             case 3: rt.setOutlineColor(assCol); break;
             case 4: rt.setShadowColor(assCol); break;
             default: break;
+        }
+        if (assCol.a != 0 || alphaChanged || rt.findTagValue(alphaTag).has_value()) {
+            rt.setTag(alphaTag, assCol.toAssOverrideAlpha());
         }
     }, title, EditMergeGroup::Color);
 }
@@ -1060,12 +1194,13 @@ void EffectControlsPanel::applyPositionChange(bool updateX, bool updateY, bool t
 
     std::vector<BatchEditEventsCommand::RowChange> changes;
     changes.reserve(targets.size());
+    const bool shouldClear = toggleEnabled && !enabled;
     for (const int r : targets) {
         const auto* cur = m_model->eventAt(r);
         if (!cur) continue;
         core::AssEvent updated = *cur;
         auto rt = updated.richText();
-        if (!enabled) {
+        if (shouldClear) {
             rt.clearPos();
         } else {
             const auto* st = m_model->document().findStyle(cur->style);
@@ -1076,14 +1211,34 @@ void EffectControlsPanel::applyPositionChange(bool updateX, bool updateY, bool t
                 cur->marginR > 0 ? cur->marginR : (st ? st->marginR : 10),
                 cur->marginV > 0 ? cur->marginV : (st ? st->marginV : 10)
             );
-            const auto existing = rt.pos();
-            const double curX = existing ? existing->first : defX;
-            const double curY = existing ? existing->second : defY;
+            const auto existingPos = rt.pos();
+            const auto existingMove = rt.move();
+            if (!existingPos.has_value() && existingMove.has_value()) {
+                if (toggleEnabled && targets.size() > 1) {
+                    // Never silently destroy \move on animated clips during multi-select \pos toggle
+                    continue;
+                }
+                const double curX = existingMove->x1;
+                const double curY = existingMove->y1;
+                const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
+                const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
+                if (!toggleEnabled) {
+                    core::AssMove updatedMove = *existingMove;
+                    updatedMove.x1 = nextX;
+                    updatedMove.y1 = nextY;
+                    rt.setMove(updatedMove);
+                } else {
+                    rt.setPos(nextX, nextY);
+                }
+            } else {
+                const double curX = existingPos ? existingPos->first : defX;
+                const double curY = existingPos ? existingPos->second : defY;
 
-            // Never overwrite untouched mixed axis with spinbox minimum (-4096.0)!
-            const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
-            const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
-            rt.setPos(nextX, nextY);
+                // Never overwrite untouched mixed axis with spinbox minimum (-4096.0)!
+                const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
+                const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
+                rt.setPos(nextX, nextY);
+            }
         }
         updated.text = rt.serialize();
         if (updated.text != cur->text) {
@@ -1117,21 +1272,83 @@ void EffectControlsPanel::applyOriginChange(bool updateX, bool updateY, bool tog
     const double uiY = m_orgY->value();
     const bool xMixed = !m_orgX->specialValueText().isEmpty();
     const bool yMixed = !m_orgY->specialValueText().isEmpty();
-    const double fallbackX = m_posX ? m_posX->value() : 960.0;
-    const double fallbackY = m_posY ? m_posY->value() : 540.0;
 
-    commitRichTextMutation([enabled, uiX, uiY, updateX, updateY, toggleEnabled, xMixed, yMixed, fallbackX, fallbackY](core::AssRichText& rt) {
-        if (!enabled) {
+    int resX = 1920;
+    int resY = 1080;
+    if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+        const int v = std::atoi(sx->c_str());
+        if (v > 0) resX = v;
+    }
+    if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+        const int v = std::atoi(sy->c_str());
+        if (v > 0) resY = v;
+    }
+
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) targets.push_back(r);
+    }
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
+        return;
+    }
+
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
+    const bool shouldClear = toggleEnabled && !enabled;
+    for (const int r : targets) {
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) continue;
+        core::AssEvent updated = *cur;
+        auto rt = updated.richText();
+        if (shouldClear) {
             rt.clearOrigin();
-            return;
+        } else {
+            // Compute per-clip fallback anchor directly (never read m_posX/m_posY spinbox minimum -4096.0!)
+            const auto* st = m_model->document().findStyle(cur->style);
+            const int an = rt.alignment().value_or(st ? st->alignment : 2);
+            const auto [defX, defY] = core::defaultAnchorPosition(
+                an, resX, resY,
+                cur->marginL > 0 ? cur->marginL : (st ? st->marginL : 10),
+                cur->marginR > 0 ? cur->marginR : (st ? st->marginR : 10),
+                cur->marginV > 0 ? cur->marginV : (st ? st->marginV : 10)
+            );
+            const auto existingOrg = rt.origin();
+            const auto existingPos = rt.pos();
+            const auto existingMove = rt.move();
+            const double curX = existingOrg
+                                    ? existingOrg->first
+                                    : (existingPos ? existingPos->first : (existingMove ? existingMove->x1 : defX));
+            const double curY = existingOrg
+                                    ? existingOrg->second
+                                    : (existingPos ? existingPos->second : (existingMove ? existingMove->y1 : defY));
+            const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
+            const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
+            rt.setOrigin(nextX, nextY);
         }
-        const auto existing = rt.origin();
-        const double curX = existing ? existing->first : (rt.pos() ? rt.pos()->first : fallbackX);
-        const double curY = existing ? existing->second : (rt.pos() ? rt.pos()->second : fallbackY);
-        const double nextX = (updateX || (!xMixed && !toggleEnabled)) ? uiX : (xMixed ? curX : uiX);
-        const double nextY = (updateY || (!yMixed && !toggleEnabled)) ? uiY : (yMixed ? curY : uiY);
-        rt.setOrigin(nextX, nextY);
-    }, QStringLiteral("Change Pivot Origin"), EditMergeGroup::Pos);
+        updated.text = rt.serialize();
+        if (updated.text != cur->text) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after),
+            QStringLiteral("Change Pivot Origin"), EditMergeGroup::Pos
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes),
+            QStringLiteral("Change Pivot Origin (%1 clips)").arg(targets.size()),
+            EditMergeGroup::Pos
+        ));
+    }
 }
 
 void EffectControlsPanel::triggerStopwatchForProperty(core::KeyframeProperty prop, bool pairPositionXY) {
@@ -1172,40 +1389,126 @@ void EffectControlsPanel::triggerStopwatchForProperty(core::KeyframeProperty pro
                 }
             }
         }
-        commitKeyframeTracks(QStringLiteral("Add Position Keyframe"));
+        commitKeyframeTracks(
+            QStringLiteral("Add Position Keyframe"),
+            {core::KeyframeProperty::PosX, core::KeyframeProperty::PosY}
+        );
         return;
     }
     addKeyframeAtPlayhead(-1);
 }
 
 void EffectControlsPanel::applyScaleXChange() {
+    if (m_syncing || !m_model || !m_undoStack || !m_scaleX) {
+        return;
+    }
     const double val = m_scaleX->value();
     const bool uniform = m_uniformScaleBtn && m_uniformScaleBtn->isChecked();
-    if (uniform && !m_syncing) {
-        const QSignalBlocker b(m_scaleY);
-        m_scaleY->setValue(val);
+
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    commitRichTextMutation([val, uniform](core::AssRichText& rt) {
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
+        return;
+    }
+
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
+    for (const int r : targets) {
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) continue;
+        core::AssEvent updated = *cur;
+        auto rt = updated.richText();
+        const auto* st = m_model->document().findStyle(cur->style);
+        const double curX = rt.scaleX().value_or(st ? st->scaleX : 100.0);
+        const double curY = rt.scaleY().value_or(st ? st->scaleY : 100.0);
         rt.setScaleX(val);
         if (uniform) {
-            rt.setScaleY(val);
+            // Preserve each clip's intentional non-uniform aspect ratio instead of flattening X == Y
+            const double nextY = (curX > 1e-6) ? std::clamp(curY * (val / curX), 1.0, 1000.0) : val;
+            rt.setScaleY(nextY);
         }
-    }, QStringLiteral("Change Scale X"), EditMergeGroup::ScaleX);
+        updated.text = rt.serialize();
+        if (updated.text != cur->text) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after),
+            QStringLiteral("Change Scale X"), EditMergeGroup::ScaleX
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes),
+            QStringLiteral("Change Scale X (%1 clips)").arg(targets.size()),
+            EditMergeGroup::ScaleX
+        ));
+    }
 }
 
 void EffectControlsPanel::applyScaleYChange() {
+    if (m_syncing || !m_model || !m_undoStack || !m_scaleY) {
+        return;
+    }
     const double val = m_scaleY->value();
     const bool uniform = m_uniformScaleBtn && m_uniformScaleBtn->isChecked();
-    if (uniform && !m_syncing) {
-        const QSignalBlocker b(m_scaleX);
-        m_scaleX->setValue(val);
+
+    std::vector<int> targets;
+    for (const int r : m_selectedRows) {
+        if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    commitRichTextMutation([val, uniform](core::AssRichText& rt) {
+    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
+        targets.push_back(m_activeRow);
+    }
+    if (targets.empty()) {
+        return;
+    }
+
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
+    for (const int r : targets) {
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) continue;
+        core::AssEvent updated = *cur;
+        auto rt = updated.richText();
+        const auto* st = m_model->document().findStyle(cur->style);
+        const double curX = rt.scaleX().value_or(st ? st->scaleX : 100.0);
+        const double curY = rt.scaleY().value_or(st ? st->scaleY : 100.0);
         rt.setScaleY(val);
         if (uniform) {
-            rt.setScaleX(val);
+            const double nextX = (curY > 1e-6) ? std::clamp(curX * (val / curY), 1.0, 1000.0) : val;
+            rt.setScaleX(nextX);
         }
-    }, QStringLiteral("Change Scale Y"), EditMergeGroup::ScaleY);
+        updated.text = rt.serialize();
+        if (updated.text != cur->text) {
+            changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after),
+            QStringLiteral("Change Scale Y"), EditMergeGroup::ScaleY
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes),
+            QStringLiteral("Change Scale Y (%1 clips)").arg(targets.size()),
+            EditMergeGroup::ScaleY
+        ));
+    }
 }
 
 void EffectControlsPanel::applyRotationChange() {
@@ -1268,6 +1571,9 @@ double EffectControlsPanel::defaultValueForKeyframeProperty(core::KeyframeProper
         case core::KeyframeProperty::PosY: {
             if (rt.pos()) {
                 return (prop == core::KeyframeProperty::PosX) ? rt.pos()->first : rt.pos()->second;
+            }
+            if (const auto mv = rt.move()) {
+                return (prop == core::KeyframeProperty::PosX) ? mv->x1 : mv->y1;
             }
             int resX = 1920, resY = 1080;
             if (m_model) {
@@ -1346,7 +1652,10 @@ void EffectControlsPanel::refreshKeyframeUi() {
     m_syncing = prevSync;
 }
 
-void EffectControlsPanel::commitKeyframeTracks(const QString& description) {
+void EffectControlsPanel::commitKeyframeTracks(
+    const QString& description,
+    const std::vector<core::KeyframeProperty>& syncedProps
+) {
     if (!m_model || !m_undoStack) return;
     std::vector<int> targets;
     for (const int r : m_selectedRows) {
@@ -1367,23 +1676,33 @@ void EffectControlsPanel::commitKeyframeTracks(const QString& description) {
         if (v > 0) ry = v;
     }
 
-    std::vector<BatchEditEventsCommand::RowChange> changes;
-    changes.reserve(targets.size());
+    const int primaryRow = (m_activeRow >= 0 && m_model->eventAt(m_activeRow) != nullptr)
+                               ? m_activeRow
+                               : targets.front();
     const auto activeProp = m_kfPropCombo
         ? static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt())
         : core::KeyframeProperty::ScaleUniform;
+    const std::vector<core::KeyframeProperty> propsToSync =
+        syncedProps.empty() ? std::vector<core::KeyframeProperty>{activeProp} : syncedProps;
+
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(targets.size());
     for (const int r : targets) {
         const auto* cur = m_model->eventAt(r);
         if (!cur) continue;
         core::AssEvent updated = *cur;
         bool applied = false;
-        if (r == m_activeRow || targets.size() == 1 || m_kfTracks.empty()) {
+        if (r == primaryRow || targets.size() == 1) {
             applied = core::applyKeyframeTracksToEvent(updated, m_kfTracks, rx, ry);
         } else {
+            // Only replace the explicitly modified property track(s) on non-primary clips;
+            // NEVER wipe unrelated tracks on non-primary clips even when active clip's m_kfTracks is empty.
             auto clipTracks = core::extractKeyframeTracksFromEvent(*cur);
-            std::erase_if(clipTracks, [activeProp](const core::KeyframeTrack& t) { return t.property == activeProp; });
-            if (const auto* activeTr = findTrack(activeProp)) {
-                clipTracks.push_back(*activeTr);
+            for (const auto sp : propsToSync) {
+                std::erase_if(clipTracks, [sp](const core::KeyframeTrack& t) { return t.property == sp; });
+                if (const auto* activeTr = findTrack(sp)) {
+                    clipTracks.push_back(*activeTr);
+                }
             }
             applied = core::applyKeyframeTracksToEvent(updated, clipTracks, rx, ry);
         }
@@ -1460,11 +1779,12 @@ void EffectControlsPanel::removeSelectedKeyframe() {
     commitKeyframeTracks(QStringLiteral("Delete Keyframe"));
 }
 
-void EffectControlsPanel::clearAllKeyframes() {
-    if (m_kfTracks.empty()) return;
-    m_kfTracks.clear();
+void EffectControlsPanel::clearSelectedTrackKeyframes() {
+    if (!m_kfPropCombo) return;
+    const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
+    std::erase_if(m_kfTracks, [prop](const core::KeyframeTrack& t) { return t.property == prop; });
     m_selectedKfIndex = -1;
-    commitKeyframeTracks(QStringLiteral("Clear Keyframes"));
+    commitKeyframeTracks(QStringLiteral("Clear Track Keyframes"), {prop});
 }
 
 void EffectControlsPanel::applySelectedKeyframeEdits() {

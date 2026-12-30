@@ -47,6 +47,18 @@ void SubtitleFilterProxyModel::setFilterKind(GridFilterKind kind) {
     invalidateFilter();
 }
 
+void SubtitleFilterProxyModel::setPinnedSourceRow(int sourceRow) {
+    if (m_pinnedSourceRow == sourceRow) {
+        return;
+    }
+    const int prevPinned = m_pinnedSourceRow;
+    const bool needShowNew = (sourceRow >= 0 && mapSourceToProxyRow(sourceRow) < 0);
+    m_pinnedSourceRow = sourceRow;
+    if (isFilterActive() && (prevPinned >= 0 || needShowNew)) {
+        invalidateFilter();
+    }
+}
+
 bool SubtitleFilterProxyModel::isFilterActive() const noexcept {
     return !m_searchText.isEmpty() || !m_styleFilter.isEmpty() || m_kind != GridFilterKind::All;
 }
@@ -71,6 +83,9 @@ bool SubtitleFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex
     if (!isFilterActive()) {
         return true;
     }
+    if (sourceRow >= 0 && sourceRow == m_pinnedSourceRow) {
+        return true;
+    }
     const auto* ev = m_source ? m_source->eventAt(sourceRow) : nullptr;
     if (!ev) {
         return false;
@@ -84,7 +99,7 @@ bool SubtitleFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex
             if (ev->type != core::AssEventType::Comment) return false;
             break;
         case GridFilterKind::HighCps:
-            if (ev->charactersPerSecond() <= 18.0) return false;
+            if (ev->charactersPerSecond() <= kCpsErrorThreshold) return false;
             break;
         case GridFilterKind::All:
         default:
@@ -150,7 +165,10 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     m_kindFilter->addItem(QStringLiteral("All Lines"), static_cast<int>(GridFilterKind::All));
     m_kindFilter->addItem(QStringLiteral("Dialogue"), static_cast<int>(GridFilterKind::DialogueOnly));
     m_kindFilter->addItem(QStringLiteral("Comments"), static_cast<int>(GridFilterKind::CommentsOnly));
-    m_kindFilter->addItem(QStringLiteral("High CPS (>18)"), static_cast<int>(GridFilterKind::HighCps));
+    m_kindFilter->addItem(
+        QStringLiteral("High CPS (>%1)").arg(static_cast<int>(kCpsErrorThreshold)),
+        static_cast<int>(GridFilterKind::HighCps)
+    );
     m_kindFilter->setToolTip(QStringLiteral("Filter rows by line type or reading speed"));
     installWheelScrollGuard(m_kindFilter);
 
@@ -262,13 +280,21 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::documentReset, this, [this]() {
+            m_proxy->setPinnedSourceRow(-1);
             refreshStyleOptions();
             updateCountLabel();
         });
         connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() { updateCountLabel(); });
-        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() { updateCountLabel(); });
-        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
+        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
+            m_proxy->setPinnedSourceRow(-1);
+            updateCountLabel();
+        });
+        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int modifiedRow) {
             if (m_proxy->isFilterActive()) {
+                if (modifiedRow >= 0 && modifiedRow == m_proxy->pinnedSourceRow()) {
+                    updateCountLabel();
+                    return;
+                }
                 m_proxy->refreshFilter();
             }
             updateCountLabel();
@@ -394,6 +420,18 @@ void SubtitleGridPanel::refreshStyleOptions() {
     if (!prev.isEmpty() && restoreIdx == 0 && m_proxy) {
         m_proxy->setStyleFilter(QString());
     }
+}
+
+void SubtitleGridPanel::setPinnedSourceRow(int sourceRow) {
+    if (!m_proxy) {
+        return;
+    }
+    m_proxy->setPinnedSourceRow(sourceRow);
+    updateCountLabel();
+}
+
+int SubtitleGridPanel::pinnedSourceRow() const noexcept {
+    return m_proxy ? m_proxy->pinnedSourceRow() : -1;
 }
 
 void SubtitleGridPanel::updateCountLabel() {

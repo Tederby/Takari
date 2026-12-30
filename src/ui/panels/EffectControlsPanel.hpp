@@ -155,10 +155,13 @@ private:
     void buildKeyframesSection(QWidget* container, QVBoxLayout* root);
 
     void refreshKeyframeUi();
-    void commitKeyframeTracks(const QString& description);
+    void commitKeyframeTracks(
+        const QString& description,
+        const std::vector<core::KeyframeProperty>& syncedProps = {}
+    );
     void addKeyframeAtPlayhead(int64_t explicitRelMs = -1);
     void removeSelectedKeyframe();
-    void clearAllKeyframes();
+    void clearSelectedTrackKeyframes();
     void applySelectedKeyframeEdits();
     [[nodiscard]] double defaultValueForKeyframeProperty(core::KeyframeProperty prop) const;
     [[nodiscard]] core::KeyframeTrack* findTrack(core::KeyframeProperty prop);

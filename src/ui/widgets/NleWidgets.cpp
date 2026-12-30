@@ -227,7 +227,7 @@ void WorkspaceSwitcherBar::leaveEvent(QEvent* /*event*/) {
 ScrubDoubleSpinBox::ScrubDoubleSpinBox(QWidget* parent)
     : QDoubleSpinBox(parent) {
     setButtonSymbols(QAbstractSpinBox::NoButtons);
-    setKeyboardTracking(false); // Direct typing ONLY commits on Enter, never mid-keystroke!
+    setKeyboardTracking(false); // Direct typing commits on Enter or focus loss, never mid-keystroke!
     setLocale(QLocale::c());
     setProperty("nleScrub", true);
     setFocusPolicy(Qt::ClickFocus);
@@ -267,7 +267,7 @@ void ScrubDoubleSpinBox::commitTextEditMode() {
     }
     m_textEditMode = false;
     const QString raw = lineEdit() ? lineEdit()->text().trimmed() : QString();
-    if (raw.isEmpty() && !m_preEditSpecialText.isEmpty()) {
+    if (raw.isEmpty()) {
         const QSignalBlocker b(this);
         setSpecialValueText(m_preEditSpecialText);
         setValue(m_preEditValue);
@@ -311,8 +311,8 @@ void ScrubDoubleSpinBox::focusOutEvent(QFocusEvent* event) {
         m_scrubbing = false;
         releaseMouse();
     }
-    // Revert uncommitted typed text on focus loss so direct typing ONLY applies on Enter
-    cancelTextEditMode();
+    // Commit typed text cleanly on focus loss (e.g. Tab or clicking another control); Escape still cancels.
+    commitTextEditMode();
     QDoubleSpinBox::focusOutEvent(event);
 }
 
@@ -364,7 +364,9 @@ void ScrubDoubleSpinBox::mouseMoveEvent(QMouseEvent* event) {
             m_scrubbing = true;
             if (!specialValueText().isEmpty()) {
                 setSpecialValueText(QString());
-                m_accumValue = 0.0;
+                m_accumValue = m_mixedScrubBase.has_value()
+                                   ? std::clamp(*m_mixedScrubBase, minimum(), maximum())
+                                   : std::clamp(0.0, minimum(), maximum());
             }
         }
         if (m_scrubbing && stepDx != 0) {
@@ -421,7 +423,7 @@ bool ScrubDoubleSpinBox::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
         } else if (event->type() == QEvent::FocusOut) {
-            cancelTextEditMode();
+            commitTextEditMode();
         }
     }
     return QDoubleSpinBox::eventFilter(watched, event);
@@ -432,7 +434,7 @@ bool ScrubDoubleSpinBox::eventFilter(QObject* watched, QEvent* event) {
 ScrubSpinBox::ScrubSpinBox(QWidget* parent)
     : QSpinBox(parent) {
     setButtonSymbols(QAbstractSpinBox::NoButtons);
-    setKeyboardTracking(false); // Direct typing ONLY commits on Enter, never mid-keystroke!
+    setKeyboardTracking(false); // Direct typing commits on Enter or focus loss, never mid-keystroke!
     setLocale(QLocale::c());
     setProperty("nleScrub", true);
     setFocusPolicy(Qt::ClickFocus);
@@ -472,7 +474,7 @@ void ScrubSpinBox::commitTextEditMode() {
     }
     m_textEditMode = false;
     const QString raw = lineEdit() ? lineEdit()->text().trimmed() : QString();
-    if (raw.isEmpty() && !m_preEditSpecialText.isEmpty()) {
+    if (raw.isEmpty()) {
         const QSignalBlocker b(this);
         setSpecialValueText(m_preEditSpecialText);
         setValue(m_preEditValue);
@@ -516,7 +518,7 @@ void ScrubSpinBox::focusOutEvent(QFocusEvent* event) {
         m_scrubbing = false;
         releaseMouse();
     }
-    cancelTextEditMode();
+    commitTextEditMode();
     QSpinBox::focusOutEvent(event);
 }
 
@@ -568,7 +570,11 @@ void ScrubSpinBox::mouseMoveEvent(QMouseEvent* event) {
             m_scrubbing = true;
             if (!specialValueText().isEmpty()) {
                 setSpecialValueText(QString());
-                m_accumValue = 0.0;
+                m_accumValue = static_cast<double>(
+                    m_mixedScrubBase.has_value()
+                        ? std::clamp(*m_mixedScrubBase, minimum(), maximum())
+                        : std::clamp(0, minimum(), maximum())
+                );
             }
         }
         if (m_scrubbing && stepDx != 0) {
@@ -629,7 +635,7 @@ bool ScrubSpinBox::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
         } else if (event->type() == QEvent::FocusOut) {
-            cancelTextEditMode();
+            commitTextEditMode();
         }
     }
     return QSpinBox::eventFilter(watched, event);
