@@ -2,9 +2,14 @@
 
 Native C++20 & Qt 6 subtitle and karaoke editor targeting full Aegisub `.ass`/`.ssa` feature parity with an Adobe Premiere Pro-inspired Non-Linear Editor (NLE) interface.
 
+## Roadmap
+- **[ROADMAP.md](ROADMAP.md)** — The single forward-looking document: locked product decisions, ordered gates, and the current status board.
+
 ## Documentation
+`docs/` describes only what is implemented today (see the [Documentation Guideline](docs/DOCS_GUIDELINE.md)).
 - **[User Guide](docs/USER_GUIDE.md)** — Workspaces, Premiere Pro vs. Aegisub shortcuts, timeline editing, visual typesetting gizmos, karaoke studio, and export workflows.
 - **[Architecture](docs/ARCHITECTURE.md)** — Module map, layer dependency rules (`core` / `media` / `automation` / `ui`), signal/data flow, and Qt/CI gotchas.
+- **[Documentation Guideline](docs/DOCS_GUIDELINE.md)** — Rules for writing and updating docs.
 - **[Contributing](docs/CONTRIBUTING.md)** — Linux & Windows MSYS2 setup, CMake presets, zero-warning C++20/Qt conventions, and testing guide.
 
 ## Tech Stack

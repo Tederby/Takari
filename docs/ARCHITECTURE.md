@@ -1,5 +1,7 @@
 # Takari Architecture
 
+> **Verification pending:** this document predates [DOCS_GUIDELINE.md](DOCS_GUIDELINE.md) and has not had a full verification pass against the code yet (tracked as ROADMAP G0, task 5). Treat its claims as unverified until a grounding stamp replaces this note.
+
 Takari is a native C++20 and Qt 6 subtitle and karaoke Non-Linear Editor (NLE) targeting Aegisub `.ass`/`.ssa` feature parity with Premiere Pro-style timeline ergonomics.
 
 ## 1. Layer Architecture & Dependency Rules
