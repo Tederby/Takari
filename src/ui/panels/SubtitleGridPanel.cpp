@@ -33,40 +33,70 @@ void SubtitleFilterProxyModel::setSearchText(const QString& text) {
     if (m_searchText == trimmed) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+    m_searchText = trimmed;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
     m_searchText = trimmed;
     invalidateFilter();
+#endif
 }
 
 void SubtitleFilterProxyModel::setStyleFilter(const QString& styleName) {
     if (m_styleFilter == styleName) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+    m_styleFilter = styleName;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
     m_styleFilter = styleName;
     invalidateFilter();
+#endif
 }
 
 void SubtitleFilterProxyModel::setLayerFilter(int layer) {
     if (m_layerFilter == layer) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+    m_layerFilter = layer;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
     m_layerFilter = layer;
     invalidateFilter();
+#endif
 }
 
 void SubtitleFilterProxyModel::setActorFilter(const QString& actor) {
     if (m_actorFilter == actor) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+    m_actorFilter = actor;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
     m_actorFilter = actor;
     invalidateFilter();
+#endif
 }
 
 void SubtitleFilterProxyModel::setFilterKind(GridFilterKind kind) {
     if (m_kind == kind) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    beginFilterChange();
+    m_kind = kind;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
     m_kind = kind;
     invalidateFilter();
+#endif
 }
 
 void SubtitleFilterProxyModel::setPinnedSourceRow(int sourceRow) {
@@ -75,10 +105,21 @@ void SubtitleFilterProxyModel::setPinnedSourceRow(int sourceRow) {
     }
     const int prevPinned = m_pinnedSourceRow;
     const bool needShowNew = (sourceRow >= 0 && mapSourceToProxyRow(sourceRow) < 0);
+    const bool shouldRefresh = isFilterActive() && (prevPinned >= 0 || needShowNew);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    if (shouldRefresh) {
+        beginFilterChange();
+    }
     m_pinnedSourceRow = sourceRow;
-    if (isFilterActive() && (prevPinned >= 0 || needShowNew)) {
+    if (shouldRefresh) {
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    }
+#else
+    m_pinnedSourceRow = sourceRow;
+    if (shouldRefresh) {
         invalidateFilter();
     }
+#endif
 }
 
 bool SubtitleFilterProxyModel::isFilterActive() const noexcept {

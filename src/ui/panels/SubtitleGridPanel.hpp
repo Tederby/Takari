@@ -38,7 +38,14 @@ public:
     void setFilterKind(GridFilterKind kind);
     void setPinnedSourceRow(int sourceRow);
     [[nodiscard]] int pinnedSourceRow() const noexcept { return m_pinnedSourceRow; }
-    void refreshFilter() { invalidateFilter(); }
+    void refreshFilter() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        beginFilterChange();
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+        invalidateFilter();
+#endif
+    }
 
     [[nodiscard]] bool isFilterActive() const noexcept;
     [[nodiscard]] int mapProxyToSourceRow(int proxyRow) const;
