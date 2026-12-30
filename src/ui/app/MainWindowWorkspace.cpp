@@ -81,6 +81,9 @@ void MainWindow::setWorkspacePreset(WorkspacePreset preset, bool restoreSavedSta
             scheduleLuaLivePreview();
         }
     }
+    if (m_programMonitor) {
+        m_programMonitor->setVisualToolRailExpanded(preset == WorkspacePreset::Typesetting);
+    }
     setActiveTool(preset == WorkspacePreset::Typesetting ? AppTool::VisualPosition : AppTool::Select);
     clampWindowToAvailableScreen();
     statusBar()->showMessage(QStringLiteral("Workspace: %1").arg(workspacePresetName(preset)), 2000);
@@ -119,7 +122,7 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
 
     switch (preset) {
         case WorkspacePreset::Subtitling: {
-            // Left: Tools (42px) | Top: Properties | Preview | Subtitle Editor
+            // Top: Properties | Preview | Subtitle Editor (ToolsDock hidden by default; reclaimed width)
             // Bottom (100% width): Tabbed Timeline & Subtitle Grid
             addDockWidget(Qt::TopDockWidgetArea, m_effectDock);
             addDockWidget(Qt::TopDockWidgetArea, m_programMonitorDock);
@@ -135,7 +138,7 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::RightDockWidgetArea, m_luaStudioDock);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
-            if (m_toolsDock) m_toolsDock->show();
+            if (m_toolsDock) m_toolsDock->hide();
             m_programMonitorDock->show();
             m_effectDock->show();
             m_rawEditorDock->show();
@@ -148,13 +151,12 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             if (m_luaStudioDock) m_luaStudioDock->hide();
             m_timelineDock->raise();
 
-            if (m_toolsDock) resizeDocks({m_toolsDock}, {42}, Qt::Horizontal);
-            resizeDocks({m_effectDock, m_programMonitorDock, m_rawEditorDock}, {290, 540, 380}, Qt::Horizontal);
-            resizeDocks({m_programMonitorDock, m_timelineDock}, {380, 250}, Qt::Vertical);
+            resizeDocks({m_effectDock, m_programMonitorDock, m_rawEditorDock}, {290, 566, 396}, Qt::Horizontal);
+            resizeDocks({m_programMonitorDock, m_timelineDock}, {360, 230}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Typesetting: {
-            // Left: Tools (42px) | Top: Large Preview + stacked Properties/Editor | Bottom: slim Timeline/Grid
+            // Top: Large Preview (with Visual Tool Rail) + stacked Properties/Editor | Bottom: slim Timeline/Grid
             addDockWidget(Qt::TopDockWidgetArea, m_programMonitorDock);
             addDockWidget(Qt::TopDockWidgetArea, m_effectDock);
             addDockWidget(Qt::TopDockWidgetArea, m_rawEditorDock);
@@ -169,7 +171,7 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::RightDockWidgetArea, m_luaStudioDock);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
-            if (m_toolsDock) m_toolsDock->show();
+            if (m_toolsDock) m_toolsDock->hide();
             m_programMonitorDock->show();
             m_effectDock->show();
             m_rawEditorDock->show();
@@ -182,14 +184,13 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             if (m_luaStudioDock) m_luaStudioDock->hide();
             m_timelineDock->raise();
 
-            if (m_toolsDock) resizeDocks({m_toolsDock}, {42}, Qt::Horizontal);
-            resizeDocks({m_programMonitorDock, m_effectDock}, {800, 340}, Qt::Horizontal);
-            resizeDocks({m_effectDock, m_rawEditorDock}, {360, 180}, Qt::Vertical);
-            resizeDocks({m_programMonitorDock, m_timelineDock}, {440, 195}, Qt::Vertical);
+            resizeDocks({m_programMonitorDock, m_effectDock}, {842, 340}, Qt::Horizontal);
+            resizeDocks({m_effectDock, m_rawEditorDock}, {340, 175}, Qt::Vertical);
+            resizeDocks({m_programMonitorDock, m_timelineDock}, {410, 185}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::AudioSync: {
-            // Left: Tools (42px) | Top: Preview | Tabbed Audio & Sync + Subtitle Editor | Bottom: Timeline/Grid
+            // Top: Preview | Tabbed Audio & Sync + Subtitle Editor | Bottom: Timeline/Grid
             addDockWidget(Qt::TopDockWidgetArea, m_programMonitorDock);
             addDockWidget(Qt::TopDockWidgetArea, m_karaokeDock);
             addDockWidget(Qt::TopDockWidgetArea, m_rawEditorDock);
@@ -204,7 +205,7 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::RightDockWidgetArea, m_luaStudioDock);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
-            if (m_toolsDock) m_toolsDock->show();
+            if (m_toolsDock) m_toolsDock->hide();
             m_effectDock->hide();
             m_qcDock->hide();
             m_exportDock->hide();
@@ -218,13 +219,12 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_karaokeDock->raise();
             m_timelineDock->raise();
 
-            if (m_toolsDock) resizeDocks({m_toolsDock}, {42}, Qt::Horizontal);
-            resizeDocks({m_programMonitorDock, m_karaokeDock}, {500, 660}, Qt::Horizontal);
-            resizeDocks({m_programMonitorDock, m_timelineDock}, {390, 230}, Qt::Vertical);
+            resizeDocks({m_programMonitorDock, m_karaokeDock}, {542, 660}, Qt::Horizontal);
+            resizeDocks({m_programMonitorDock, m_timelineDock}, {365, 220}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Lua: {
-            // Left: Tools (42px) | Top: Lua Library | Preview | Right (Full Height): Lua Studio | Bottom: Timeline/Grid
+            // Top: Lua Library | Preview | Right (Full Height): Lua Studio | Bottom: Timeline/Grid
             addDockWidget(Qt::TopDockWidgetArea, m_luaLibraryDock);
             addDockWidget(Qt::TopDockWidgetArea, m_programMonitorDock);
             splitDockWidget(m_luaLibraryDock, m_programMonitorDock, Qt::Horizontal);
@@ -238,7 +238,7 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
             tabifyDockWidget(m_timelineDock, m_gridDock);
 
-            if (m_toolsDock) m_toolsDock->show();
+            if (m_toolsDock) m_toolsDock->hide();
             m_effectDock->hide();
             m_rawEditorDock->hide();
             m_karaokeDock->hide();
@@ -251,13 +251,12 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_gridDock->show();
             m_timelineDock->raise();
 
-            if (m_toolsDock) resizeDocks({m_toolsDock}, {42}, Qt::Horizontal);
-            resizeDocks({m_luaLibraryDock, m_programMonitorDock, m_luaStudioDock}, {240, 480, 540}, Qt::Horizontal);
-            resizeDocks({m_programMonitorDock, m_timelineDock}, {410, 185}, Qt::Vertical);
+            resizeDocks({m_luaLibraryDock, m_programMonitorDock, m_luaStudioDock}, {240, 502, 560}, Qt::Horizontal);
+            resizeDocks({m_programMonitorDock, m_timelineDock}, {385, 180}, Qt::Vertical);
             break;
         }
         case WorkspacePreset::Review: {
-            // Left: Tools (42px) | Top: QC Auditor | Preview | Export Hub | Bottom: Grid/Timeline
+            // Top: QC Auditor | Preview | Export Hub | Bottom: Grid/Timeline
             addDockWidget(Qt::TopDockWidgetArea, m_qcDock);
             addDockWidget(Qt::TopDockWidgetArea, m_programMonitorDock);
             addDockWidget(Qt::TopDockWidgetArea, m_exportDock);
@@ -272,7 +271,7 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             addDockWidget(Qt::RightDockWidgetArea, m_luaStudioDock);
             tabifyDockWidget(m_gridDock, m_timelineDock);
 
-            if (m_toolsDock) m_toolsDock->show();
+            if (m_toolsDock) m_toolsDock->hide();
             m_effectDock->hide();
             m_rawEditorDock->hide();
             m_karaokeDock->hide();
@@ -285,9 +284,8 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
             m_timelineDock->show();
             m_gridDock->raise();
 
-            if (m_toolsDock) resizeDocks({m_toolsDock}, {42}, Qt::Horizontal);
-            resizeDocks({m_qcDock, m_programMonitorDock, m_exportDock}, {320, 520, 300}, Qt::Horizontal);
-            resizeDocks({m_programMonitorDock, m_gridDock}, {420, 195}, Qt::Vertical);
+            resizeDocks({m_qcDock, m_programMonitorDock, m_exportDock}, {320, 562, 300}, Qt::Horizontal);
+            resizeDocks({m_programMonitorDock, m_gridDock}, {395, 185}, Qt::Vertical);
             break;
         }
     }

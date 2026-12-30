@@ -268,6 +268,12 @@ AssDocument AssDocument::parse(std::string_view content) {
 }
 
 std::string AssDocument::serialize() const {
+    return serializeSkippingEvents({});
+}
+
+std::string AssDocument::serializeSkippingEvents(
+    const std::function<bool(const AssEvent&)>& shouldSkip
+) const {
     std::vector<std::string> outLines;
 
     for (const auto& pre : m_preambleLines) {
@@ -299,7 +305,11 @@ std::string AssDocument::serialize() const {
                     break;
                 case SectionLineKind::EventRef:
                     if (line.refIndex < m_events.size()) {
-                        outLines.push_back(m_events[line.refIndex].serialize(sec.formatFields));
+                        const AssEvent& ev = m_events[line.refIndex];
+                        if (shouldSkip && shouldSkip(ev)) {
+                            break;
+                        }
+                        outLines.push_back(ev.serialize(sec.formatFields));
                     }
                     break;
             }

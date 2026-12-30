@@ -546,6 +546,83 @@ QPushButton[toolPalette="true"]:checked {
     color: #ffffff;
 }
 
+QScrollArea#toolsScrollArea {
+    background-color: transparent;
+    border: none;
+}
+
+QWidget#timelineToolStrip {
+    background-color: #16181e;
+    border: 1px solid #262933;
+    border-radius: 3px;
+}
+
+QPushButton[timelineTool="true"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    padding: 0px;
+}
+
+QPushButton[timelineTool="true"]:hover {
+    background-color: #252831;
+    border-color: #353946;
+}
+
+QPushButton[timelineTool="true"]:checked {
+    background-color: #3b8eea;
+    border-color: #3b8eea;
+    color: #ffffff;
+}
+
+QToolButton[timelineToolMenu="true"] {
+    padding: 1px 6px 1px 4px;
+    font-size: 11px;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+}
+
+QToolButton[timelineToolMenu="true"]:hover {
+    background-color: #252831;
+    border-color: #353946;
+}
+
+QToolButton[timelineToolMenu="true"]:checked {
+    background-color: #3b8eea;
+    border-color: #3b8eea;
+    color: #ffffff;
+}
+
+QWidget#visualToolRail {
+    background-color: #14161c;
+    border-right: 1px solid #252833;
+}
+
+QFrame#visualToolRailDivider {
+    background-color: #2a2d36;
+    border: none;
+    margin: 2px 3px;
+}
+
+QPushButton[visualRailTool="true"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    padding: 0px;
+}
+
+QPushButton[visualRailTool="true"]:hover {
+    background-color: #252831;
+    border-color: #353946;
+}
+
+QPushButton[visualRailTool="true"]:checked {
+    background-color: #3b8eea;
+    border-color: #3b8eea;
+    color: #ffffff;
+}
+
 QPushButton[transport="true"] {
     background-color: #1f2128;
     border: 1px solid #2b2e38;

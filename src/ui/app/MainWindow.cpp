@@ -446,6 +446,7 @@ void MainWindow::setupDockWorkspace() {
     m_programMonitor = new ProgramMonitorPanel(this);
     m_programMonitor->bindVisualOverlay(m_model, m_undoStack);
     syncScriptResolutionToOverlay();
+    connect(m_programMonitor, &ProgramMonitorPanel::appToolSelected, this, &MainWindow::setActiveTool);
     if (m_programMonitor->visualOverlay()) {
         connect(m_programMonitor->visualOverlay(), &VideoOverlayWidget::statusMessage, this,
                 [this](const QString& msg) { statusBar()->showMessage(msg, 3000); });
@@ -868,7 +869,9 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::clipDeleteRequested, this, &MainWindow::deleteSelectedLine);
     connect(m_timeline, &TimelinePanel::clipRippleDeleteRequested, this, &MainWindow::rippleDeleteSelectedLines);
     connect(m_timeline, &TimelinePanel::clipToggleCommentRequested, this, &MainWindow::toggleSelectedComment);
+    connect(m_timeline, &TimelinePanel::appToolSelected, this, &MainWindow::setActiveTool);
     connect(m_timeline, &TimelinePanel::clipAssignStyleRequested, this, &MainWindow::assignStyleToSelected);
+    updateToolTooltips();
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -889,6 +892,7 @@ void MainWindow::setActiveTool(AppTool tool) {
     }
 
     if (m_timeline) {
+        m_timeline->setActiveAppTool(tool);
         TimelineTool tlTool = TimelineTool::Select;
         switch (tool) {
             case AppTool::Select:
@@ -953,6 +957,7 @@ void MainWindow::setActiveTool(AppTool tool) {
                 break;
         }
         m_programMonitor->setVisualToolMode(vMode);
+        m_programMonitor->setActiveAppTool(tool);
     }
 
     const auto& meta = appToolMeta(tool);
@@ -961,6 +966,18 @@ void MainWindow::setActiveTool(AppTool tool) {
             .arg(QString::fromLatin1(meta.label), QString::fromLatin1(meta.defaultShortcut)),
         1500
     );
+}
+
+void MainWindow::updateToolTooltips() {
+    if (m_toolsPanel) {
+        m_toolsPanel->updateToolTooltips(m_keymap);
+    }
+    if (m_timeline) {
+        m_timeline->updateToolTooltips(m_keymap);
+    }
+    if (m_programMonitor) {
+        m_programMonitor->updateToolTooltips(m_keymap);
+    }
 }
 
 void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {

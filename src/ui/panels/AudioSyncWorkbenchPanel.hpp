@@ -13,6 +13,7 @@
 #include <QPushButton>
 #include <QRect>
 #include <QScrollArea>
+#include <QSlider>
 #include <QTabWidget>
 #include <QWidget>
 
@@ -106,6 +107,12 @@ public:
     [[nodiscard]] AudioZoomDisplayMode displayMode() const noexcept { return m_displayMode; }
     void setVerticalGain(double gain);
     [[nodiscard]] double verticalGain() const noexcept { return m_verticalGain; }
+    void setSpectrogramColormap(SpectrogramColormap map);
+    [[nodiscard]] SpectrogramColormap spectrogramColormap() const noexcept { return m_spectrogramCache.colormap(); }
+    void setSpectrogramGainDb(double gainDb);
+    [[nodiscard]] double spectrogramGainDb() const noexcept { return m_spectrogramCache.gainDb(); }
+    void setSpectrogramFloorDb(double floorDb);
+    [[nodiscard]] double spectrogramFloorDb() const noexcept { return m_spectrogramCache.floorDb(); }
     void setShowSubLineDividers(bool show);
     void setPlayheadMs(int64_t ms);
 
@@ -274,6 +281,9 @@ signals:
     void playbackSpeedRequested(double speed);
     void vocalFocusToggled(bool enabled);
     void frameLyricOnTimelineRequested();
+    void spectrogramColormapChanged(aegicut::ui::SpectrogramColormap colormap);
+    void spectrogramGainDbChanged(double gainDb);
+    void spectrogramFloorDbChanged(double floorDb);
 
     // Dialogue Sync actions
     void snapStartToKeyframeRequested();
@@ -318,6 +328,11 @@ private:
     QPushButton* m_vocalEqBtn{nullptr};
     QPushButton* m_specModeBtn{nullptr};
     ScrubDoubleSpinBox* m_gainSpin{nullptr};
+    QComboBox* m_specColormapCombo{nullptr};
+    QSlider* m_specGainSlider{nullptr};
+    QLabel* m_specGainValueLabel{nullptr};
+    QSlider* m_specFloorSlider{nullptr};
+    QLabel* m_specFloorValueLabel{nullptr};
 
     // Tab 1: Dialogue Sync
     QLabel* m_diagBoundsLabel{nullptr};

@@ -3,6 +3,7 @@
 #include "core/AssEvent.hpp"
 #include "core/AssStyle.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,6 +39,9 @@ public:
     [[nodiscard]] static AssDocument createDefault();
     [[nodiscard]] static AssDocument parse(std::string_view content);
     [[nodiscard]] std::string serialize() const;
+    [[nodiscard]] std::string serializeSkippingEvents(
+        const std::function<bool(const AssEvent&)>& shouldSkip
+    ) const;
 
     [[nodiscard]] static std::optional<AssDocument> loadFromFile(
         const std::string& path,

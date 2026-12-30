@@ -19,8 +19,13 @@ size_t spectrogramColumnCount(const AudioFeatureView& view) noexcept {
     return view.spectrogramData.size() / static_cast<size_t>(view.spectrogramBins);
 }
 
-// Compute vocal-band (approx 300Hz-3400Hz for 16kHz/8kHz Nyquist) mean magnitude [0..1] for one spectrogram column.
+// Compute vocal-band (approx 300Hz-3500Hz) mean magnitude [0..1] for one spectrogram column.
+// Prefers dedicated decoupled `vocalBandEnergy` computed directly from linear FFT bins;
+// falls back cleanly to linear spectrogram bins 4%..44% when absent.
 double vocalColumnEnergy(const AudioFeatureView& view, size_t col) noexcept {
+    if (col < view.vocalBandEnergy.size()) {
+        return std::clamp(static_cast<double>(view.vocalBandEnergy[col]), 0.0, 1.0);
+    }
     const size_t bins = static_cast<size_t>(view.spectrogramBins);
     const size_t b0 = std::min(bins - 1, std::max<size_t>(1, (bins * 4u) / 100u));
     const size_t b1 = std::min(bins, std::max(b0 + 1, (bins * 44u) / 100u));
@@ -47,7 +52,7 @@ std::vector<double> extractEnvelopeWindow(
     env.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         const int64_t t = startMs + static_cast<int64_t>(i) * stepMs;
-        if (view.hasSpectrogram()) {
+        if (view.hasVocalBandEnergy() || view.hasSpectrogram()) {
             env.push_back(sampleAudioBandEnergy(view, t, "vocal"));
         } else if (view.hasPeaks()) {
             env.push_back(sampleAudioRms(view, t, stepMs));
@@ -166,6 +171,13 @@ double sampleAudioBandEnergy(
     int64_t timeMs,
     std::string_view bandName
 ) noexcept {
+    if (bandName == "vocal" && view.hasVocalBandEnergy() && timeMs >= 0) {
+        const size_t col = std::min(
+            view.vocalBandEnergy.size() - 1,
+            static_cast<size_t>((timeMs * static_cast<int64_t>(view.spectrogramColsPerSecond)) / 1000)
+        );
+        return std::clamp(static_cast<double>(view.vocalBandEnergy[col]), 0.0, 1.0);
+    }
     if (!view.hasSpectrogram() || timeMs < 0) {
         return sampleAudioRms(view, timeMs, 40);
     }
@@ -263,7 +275,7 @@ double estimateAudioBpm(
                 onsets.push_back(t);
             }
         }
-    } else if (effEnd > effStart && (view.hasSpectrogram() || view.hasPeaks())) {
+    } else if (effEnd > effStart && (view.hasVocalBandEnergy() || view.hasSpectrogram() || view.hasPeaks())) {
         onsets = detectVocalOnsets(view, effStart, effEnd, 0.55, 80);
     }
 
@@ -358,7 +370,34 @@ std::vector<int64_t> detectVocalOnsets(
     std::vector<double> flux;
     std::vector<int64_t> times;
 
-    if (view.hasSpectrogram()) {
+    if (view.hasVocalBandEnergy()) {
+        const size_t numCols = view.vocalBandEnergy.size();
+        const size_t c0 = std::min(
+            numCols,
+            static_cast<size_t>((std::max<int64_t>(0, startMs) * static_cast<int64_t>(view.spectrogramColsPerSecond)) / 1000)
+        );
+        const size_t c1 = std::min(
+            numCols,
+            static_cast<size_t>((endMs * static_cast<int64_t>(view.spectrogramColsPerSecond)) / 1000) + 1
+        );
+        if (c1 <= c0 + 2) {
+            return onsets;
+        }
+        flux.reserve(c1 - c0);
+        times.reserve(c1 - c0);
+
+        for (size_t c = c0; c < c1; ++c) {
+            double f = 0.0;
+            if (c > 0) {
+                const double cur = std::clamp(static_cast<double>(view.vocalBandEnergy[c]), 0.0, 1.0);
+                const double prev = std::clamp(static_cast<double>(view.vocalBandEnergy[c - 1]), 0.0, 1.0);
+                f = std::max(0.0, cur - prev);
+            }
+            flux.push_back(f);
+            const int64_t tMs = (static_cast<int64_t>(c) * 1000) / static_cast<int64_t>(view.spectrogramColsPerSecond);
+            times.push_back(tMs);
+        }
+    } else if (view.hasSpectrogram()) {
         const size_t numCols = spectrogramColumnCount(view);
         const size_t bins = static_cast<size_t>(view.spectrogramBins);
         const size_t b0 = std::min(bins - 1, std::max<size_t>(1, (bins * 4u) / 100u));
@@ -533,7 +572,14 @@ std::vector<SpeechRegion> detectSpeechRegions(
     std::vector<double> energy;
     int64_t hopMs = 20;
 
-    if (view.hasSpectrogram()) {
+    if (view.hasVocalBandEnergy()) {
+        const size_t numCols = view.vocalBandEnergy.size();
+        hopMs = std::max<int64_t>(1, 1000 / std::max(1, view.spectrogramColsPerSecond));
+        energy.resize(numCols);
+        for (size_t c = 0; c < numCols; ++c) {
+            energy[c] = vocalColumnEnergy(view, c);
+        }
+    } else if (view.hasSpectrogram()) {
         const size_t numCols = spectrogramColumnCount(view);
         hopMs = std::max<int64_t>(1, 1000 / std::max(1, view.spectrogramColsPerSecond));
         energy.resize(numCols);
@@ -899,7 +945,7 @@ std::vector<ChorusMatchCandidate> findMatchingChorusLines(
     constexpr int64_t kMaxLagMs = 500;
     const int maxLagSteps = static_cast<int>(kMaxLagMs / kEnvStepMs);
     std::vector<double> srcEnv;
-    if (audio && (audio->hasSpectrogram() || audio->hasPeaks())) {
+    if (audio && (audio->hasVocalBandEnergy() || audio->hasSpectrogram() || audio->hasPeaks())) {
         srcEnv = extractEnvelopeWindow(*audio, srcEv.start.milliseconds(), srcEv.end.milliseconds(), kEnvStepMs);
     }
 

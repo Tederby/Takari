@@ -1,5 +1,7 @@
 #include "media/AudioWaveformExtractor.hpp"
 
+#include "core/AudioSyncAnalyzer.hpp"
+
 #include <QMetaObject>
 
 #include <algorithm>
@@ -22,9 +24,16 @@ namespace {
 
 constexpr int kTargetSampleRate = 16000;
 constexpr int kPeaksPerSecond = 200;
-constexpr int kFftSize = 512;
-constexpr int kSpecBins = 64;
-constexpr int kSpecColsPerSecond = 50;
+constexpr int kFftSize = 1024;
+constexpr int kWindowSize = 512;
+constexpr int kSpecBins = 128;
+constexpr int kSpecColsPerSecond = 100; // 10ms hop
+constexpr float kPreEmphasisCoeff = 0.97f;
+constexpr float kSpecMinHz = 80.0f;
+constexpr float kSpecMaxHz = 8000.0f;
+constexpr float kSpecFloorDb = -90.0f;
+constexpr double kVocalLoHz = 300.0;
+constexpr double kVocalHiHz = 3500.0;
 constexpr size_t kMaxIndexedVideoFrames = 2'000'000;
 
 bool isFontAttachment(const QString& filename, const QString& mimeType) {
@@ -85,46 +94,176 @@ void radix2Fft(std::vector<std::complex<float>>& a) {
     }
 }
 
+struct MelBandFilter {
+    size_t binStart{0};
+    std::vector<float> weights;
+    size_t fallbackLo{0};
+    size_t fallbackHi{0};
+    float fallbackFrac{0.0f};
+};
+
+std::vector<MelBandFilter> buildMelFilterbank(
+    int numBands,
+    int fftSize,
+    int sampleRate,
+    double minHz,
+    double maxHz
+) {
+    std::vector<MelBandFilter> filters(static_cast<size_t>(numBands));
+    const size_t maxBin = static_cast<size_t>(fftSize / 2);
+    const double melMin = core::hzToMel(minHz);
+    const double melMax = core::hzToMel(maxHz);
+    const double hzPerBin = static_cast<double>(sampleRate) / static_cast<double>(fftSize);
+
+    for (int b = 0; b < numBands; ++b) {
+        const double fLeftMel = melMin + (static_cast<double>(b) / static_cast<double>(numBands + 1)) * (melMax - melMin);
+        const double fCenterMel = melMin + (static_cast<double>(b + 1) / static_cast<double>(numBands + 1)) * (melMax - melMin);
+        const double fRightMel = melMin + (static_cast<double>(b + 2) / static_cast<double>(numBands + 1)) * (melMax - melMin);
+
+        const double leftHz = core::melToHz(fLeftMel);
+        const double centerHz = core::melToHz(fCenterMel);
+        const double rightHz = core::melToHz(fRightMel);
+
+        const size_t kStart = std::min(maxBin, static_cast<size_t>(std::floor(leftHz / hzPerBin)));
+        const size_t kEnd = std::min(maxBin, static_cast<size_t>(std::ceil(rightHz / hzPerBin)));
+
+        MelBandFilter filt;
+        filt.binStart = kStart;
+        float weightSum = 0.0f;
+
+        if (kEnd >= kStart) {
+            filt.weights.reserve(kEnd - kStart + 1);
+            for (size_t k = kStart; k <= kEnd; ++k) {
+                const double binHz = static_cast<double>(k) * hzPerBin;
+                float w = 0.0f;
+                if (binHz >= leftHz && binHz <= centerHz && centerHz > leftHz) {
+                    w = static_cast<float>((binHz - leftHz) / (centerHz - leftHz));
+                } else if (binHz > centerHz && binHz <= rightHz && rightHz > centerHz) {
+                    w = static_cast<float>((rightHz - binHz) / (rightHz - centerHz));
+                }
+                filt.weights.push_back(w);
+                weightSum += w;
+            }
+        }
+
+        if (weightSum > 1e-6f) {
+            const float invSum = 1.0f / weightSum;
+            for (float& w : filt.weights) {
+                w *= invSum;
+            }
+        } else {
+            // Narrow low-frequency band fell between integer FFT bins: smooth linear interpolation fallback.
+            filt.weights.clear();
+            const double centerBinF = std::clamp(centerHz / hzPerBin, 0.0, static_cast<double>(maxBin));
+            const size_t lo = static_cast<size_t>(std::floor(centerBinF));
+            const size_t hi = std::min(maxBin, lo + 1);
+            filt.fallbackLo = lo;
+            filt.fallbackHi = hi;
+            filt.fallbackFrac = static_cast<float>(centerBinF - static_cast<double>(lo));
+        }
+
+        filters[static_cast<size_t>(b)] = std::move(filt);
+    }
+
+    return filters;
+}
+
 void computeSpectrogram(const std::vector<float>& monoPcm, AudioAnalysisData& out) {
-    if (monoPcm.size() < static_cast<size_t>(kFftSize)) {
+    if (monoPcm.size() < static_cast<size_t>(kWindowSize)) {
         return;
     }
 
     const size_t hop = static_cast<size_t>(kTargetSampleRate / kSpecColsPerSecond);
-    const size_t numCols = (monoPcm.size() - static_cast<size_t>(kFftSize)) / hop + 1;
+    const size_t numCols = (monoPcm.size() - static_cast<size_t>(kWindowSize)) / hop + 1;
     out.spectrogramBins = kSpecBins;
     out.spectrogramColumnsPerSecond = kSpecColsPerSecond;
+    out.spectrogramMinHz = kSpecMinHz;
+    out.spectrogramMaxHz = kSpecMaxHz;
+    out.spectrogramFloorDb = kSpecFloorDb;
+    out.spectrogramLogScale = true;
     out.spectrogramData.assign(numCols * static_cast<size_t>(kSpecBins), 0);
+    out.vocalBandEnergy.assign(numCols, 0.0f);
 
-    std::vector<float> hann(static_cast<size_t>(kFftSize));
+    std::vector<float> hann(static_cast<size_t>(kWindowSize));
+    float winSum = 0.0f;
     for (size_t i = 0; i < hann.size(); ++i) {
-        hann[i] = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> * static_cast<float>(i) /
-                                          static_cast<float>(kFftSize - 1)));
+        const float w = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> * static_cast<float>(i) /
+                                                  static_cast<float>(kWindowSize - 1)));
+        hann[i] = w;
+        winSum += w;
     }
+    const float winNorm = std::max(1.0f, winSum * 0.5f);
+
+    const auto melFilters = buildMelFilterbank(
+        kSpecBins,
+        kFftSize,
+        kTargetSampleRate,
+        static_cast<double>(kSpecMinHz),
+        static_cast<double>(kSpecMaxHz)
+    );
+
+    const size_t usableBins = static_cast<size_t>(kFftSize / 2) + 1;
+    const size_t vocalK0 = std::max<size_t>(
+        1,
+        static_cast<size_t>(std::floor(kVocalLoHz * static_cast<double>(kFftSize) / static_cast<double>(kTargetSampleRate)))
+    );
+    const size_t vocalK1 = std::min<size_t>(
+        usableBins,
+        static_cast<size_t>(std::ceil(kVocalHiHz * static_cast<double>(kFftSize) / static_cast<double>(kTargetSampleRate)))
+    );
 
     std::vector<std::complex<float>> buf(static_cast<size_t>(kFftSize));
-    const size_t usableBins = static_cast<size_t>(kFftSize / 2);
+    std::vector<float> mag(usableBins, 0.0f);
 
     for (size_t col = 0; col < numCols; ++col) {
         const size_t offset = col * hop;
-        for (size_t i = 0; i < static_cast<size_t>(kFftSize); ++i) {
-            buf[i] = std::complex<float>(monoPcm[offset + i] * hann[i], 0.0f);
+        // Apply first-order pre-emphasis filter y[i] = x[i] - 0.97 * x[i-1] with 512-sample Hann window
+        for (size_t i = 0; i < static_cast<size_t>(kWindowSize); ++i) {
+            const size_t idx = offset + i;
+            const float x = monoPcm[idx];
+            const float prevX = (idx > 0) ? monoPcm[idx - 1] : 0.0f;
+            const float preEmph = x - kPreEmphasisCoeff * prevX;
+            buf[i] = std::complex<float>(preEmph * hann[i], 0.0f);
         }
+        // Zero-pad remaining 512 samples for 1024-pt FFT frequency interpolation
+        for (size_t i = static_cast<size_t>(kWindowSize); i < static_cast<size_t>(kFftSize); ++i) {
+            buf[i] = std::complex<float>(0.0f, 0.0f);
+        }
+
         radix2Fft(buf);
 
-        for (size_t b = 0; b < static_cast<size_t>(kSpecBins); ++b) {
-            const size_t binStart = (b * usableBins) / static_cast<size_t>(kSpecBins);
-            const size_t binEnd = std::max(binStart + 1, ((b + 1) * usableBins) / static_cast<size_t>(kSpecBins));
-            float magSum = 0.0f;
-            for (size_t k = binStart; k < binEnd && k < usableBins; ++k) {
-                magSum += std::abs(buf[k]);
+        for (size_t k = 0; k < usableBins; ++k) {
+            mag[k] = std::abs(buf[k]);
+        }
+
+        // Compute decoupled vocal-band energy (~300Hz-3500Hz) directly from linear FFT bins
+        if (vocalK1 > vocalK0) {
+            float vSum = 0.0f;
+            for (size_t k = vocalK0; k < vocalK1; ++k) {
+                vSum += mag[k];
             }
-            const float avgMag = magSum / static_cast<float>(binEnd - binStart);
-            // Convert magnitude to dB range [-60 dB .. 0 dB] -> [0..255]
-            const float db = 20.0f * std::log10(avgMag / (static_cast<float>(kFftSize) / 4.0f) + 1e-6f);
-            const float norm = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
-            out.spectrogramData[col * static_cast<size_t>(kSpecBins) + b] =
-                static_cast<uint8_t>(std::lround(norm * 255.0f));
+            const float vAvg = vSum / static_cast<float>(vocalK1 - vocalK0);
+            const float vDb = 20.0f * std::log10(vAvg / winNorm + 1e-6f);
+            out.vocalBandEnergy[col] = std::clamp((vDb - kSpecFloorDb) / (-kSpecFloorDb), 0.0f, 1.0f);
+        }
+
+        // Map linear FFT magnitudes through 128-bin Mel triangular filterbank spanning [80 Hz, 8000 Hz]
+        const size_t colBase = col * static_cast<size_t>(kSpecBins);
+        for (size_t b = 0; b < static_cast<size_t>(kSpecBins); ++b) {
+            const MelBandFilter& f = melFilters[b];
+            float melMag = 0.0f;
+            if (!f.weights.empty()) {
+                for (size_t j = 0; j < f.weights.size(); ++j) {
+                    melMag += mag[f.binStart + j] * f.weights[j];
+                }
+            } else {
+                const float m0 = mag[f.fallbackLo];
+                const float m1 = mag[f.fallbackHi];
+                melMag = m0 + (m1 - m0) * f.fallbackFrac;
+            }
+            const float db = 20.0f * std::log10(melMag / winNorm + 1e-6f);
+            const float norm = std::clamp((db - kSpecFloorDb) / (-kSpecFloorDb), 0.0f, 1.0f);
+            out.spectrogramData[colBase + b] = static_cast<uint8_t>(std::lround(norm * 255.0f));
         }
     }
 }

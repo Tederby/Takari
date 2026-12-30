@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QImage>
+#include <QList>
 #include <QPainter>
 #include <QRectF>
 #include <QRgb>
@@ -16,9 +17,16 @@
 
 namespace aegicut::ui {
 
+enum class SpectrogramColormap {
+    AegisubBlue = 0,
+    Inferno = 1,
+    Magma = 2,
+    Grayscale = 3
+};
+
 // Shared pre-rendered QImage tile cache for FFT Spectrogram rendering.
-// Eliminates per-frame QPainter::fillRect storms in both TimelineCanvasWidget and PrecisionAudioZoomWidget
-// by rasterizing spectrogram columns once on setAudioAnalysis() and blitting visible slices via drawImage().
+// Uses QImage::Format_Indexed8 so changing colormap, gain (dB), or noise floor (dB)
+// only swaps the 256-entry color table on each tile (zero FFT cost, zero pixel re-rasterization).
 class SpectrogramCache {
 public:
     static constexpr int kMaxTileCols = 8192;
@@ -27,9 +35,12 @@ public:
         m_tiles.clear();
         m_totalCols = 0;
         m_bins = 0;
-        m_colsPerSec = 50.0;
+        m_colsPerSec = 100.0;
+        m_minHz = 80.0f;
+        m_maxHz = 8000.0f;
+        m_sourceFloorDb = -90.0f;
+        m_logScale = true;
         m_sourcePtr = nullptr;
-        m_highlightVocalBand = false;
     }
 
     [[nodiscard]] bool isValid() const noexcept {
@@ -39,9 +50,44 @@ public:
     [[nodiscard]] int totalColumns() const noexcept { return m_totalCols; }
     [[nodiscard]] int binCount() const noexcept { return m_bins; }
     [[nodiscard]] double columnsPerSecond() const noexcept { return m_colsPerSec; }
+    [[nodiscard]] float minHz() const noexcept { return m_minHz; }
+    [[nodiscard]] float maxHz() const noexcept { return m_maxHz; }
+    [[nodiscard]] bool isLogScale() const noexcept { return m_logScale; }
 
-    void rebuild(const media::AudioAnalysisData* data, bool highlightVocalBand = false) {
-        if (data == m_sourcePtr && highlightVocalBand == m_highlightVocalBand && isValid()) {
+    [[nodiscard]] SpectrogramColormap colormap() const noexcept { return m_colormap; }
+    [[nodiscard]] double gainDb() const noexcept { return m_gainDb; }
+    [[nodiscard]] double floorDb() const noexcept { return m_floorDb; }
+
+    void setColormap(SpectrogramColormap map) {
+        if (m_colormap == map) {
+            return;
+        }
+        m_colormap = map;
+        applyColorTable();
+    }
+
+    void setGainDb(double gainDb) {
+        const double clamped = std::clamp(std::isfinite(gainDb) ? gainDb : 0.0, -24.0, 36.0);
+        if (std::abs(m_gainDb - clamped) < 1e-4) {
+            return;
+        }
+        m_gainDb = clamped;
+        applyColorTable();
+    }
+
+    void setFloorDb(double floorDb) {
+        const double clamped = std::clamp(std::isfinite(floorDb) ? floorDb : -90.0, -90.0, -12.0);
+        if (std::abs(m_floorDb - clamped) < 1e-4) {
+            return;
+        }
+        m_floorDb = clamped;
+        applyColorTable();
+    }
+
+    // `highlightVocalBand` is retained as a no-op parameter for API compatibility;
+    // the artificial dual-LUT color seam has been replaced by a single continuous colormap.
+    void rebuild(const media::AudioAnalysisData* data, bool /*highlightVocalBand*/ = false) {
+        if (data == m_sourcePtr && isValid()) {
             return;
         }
         clear();
@@ -56,34 +102,30 @@ public:
         }
 
         m_sourcePtr = data;
-        m_highlightVocalBand = highlightVocalBand;
         m_bins = data->spectrogramBins;
         m_totalCols = static_cast<int>(numCols);
         m_colsPerSec = static_cast<double>(std::max(1, data->spectrogramColumnsPerSecond));
+        m_minHz = (data->spectrogramMinHz > 0.0f) ? data->spectrogramMinHz : 80.0f;
+        m_maxHz = (data->spectrogramMaxHz > m_minHz) ? data->spectrogramMaxHz : 8000.0f;
+        m_sourceFloorDb = (data->spectrogramFloorDb < -1.0f) ? data->spectrogramFloorDb : -90.0f;
+        m_logScale = data->spectrogramLogScale;
 
-        const auto& normalLut = normalColorLut();
-        const auto& vocalLut = vocalColorLut();
-
-        const size_t vocalB0 = std::max<size_t>(1, (bins * 4u) / 100u);
-        const size_t vocalB1 = std::min(bins, std::max(vocalB0 + 1, (bins * 44u) / 100u));
+        const QList<QRgb> lut = buildColorTable(m_colormap, m_gainDb, m_floorDb, static_cast<double>(m_sourceFloorDb));
 
         const size_t tileCount = (numCols + static_cast<size_t>(kMaxTileCols) - 1u) / static_cast<size_t>(kMaxTileCols);
         m_tiles.reserve(tileCount);
 
         for (size_t tileStart = 0; tileStart < numCols; tileStart += static_cast<size_t>(kMaxTileCols)) {
             const size_t tileCols = std::min<size_t>(static_cast<size_t>(kMaxTileCols), numCols - tileStart);
-            QImage img(static_cast<int>(tileCols), m_bins, QImage::Format_ARGB32_Premultiplied);
-            img.fill(Qt::transparent);
+            QImage img(static_cast<int>(tileCols), m_bins, QImage::Format_Indexed8);
+            img.setColorTable(lut);
 
             for (size_t b = 0; b < bins; ++b) {
                 const int row = m_bins - 1 - static_cast<int>(b);
-                auto* scan = reinterpret_cast<QRgb*>(img.scanLine(row));
-                const bool isVocal = highlightVocalBand && (b >= vocalB0 && b < vocalB1);
-                const auto& lut = isVocal ? vocalLut : normalLut;
+                auto* scan = img.scanLine(row);
                 for (size_t localC = 0; localC < tileCols; ++localC) {
                     const size_t globalC = tileStart + localC;
-                    const uint8_t mag = data->spectrogramData[globalC * bins + b];
-                    scan[localC] = lut[mag];
+                    scan[localC] = data->spectrogramData[globalC * bins + b];
                 }
             }
             m_tiles.push_back(std::move(img));
@@ -117,7 +159,7 @@ public:
         );
 
         painter.save();
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         if (opacity < 0.999) {
             painter.setOpacity(painter.opacity() * std::clamp(opacity, 0.0, 1.0));
         }
@@ -147,81 +189,123 @@ public:
         painter.restore();
     }
 
+    [[nodiscard]] static QList<QRgb> buildColorTable(
+        SpectrogramColormap map,
+        double gainDb = 0.0,
+        double floorDb = -90.0,
+        double sourceFloorDb = -90.0
+    ) {
+        QList<QRgb> lut;
+        lut.resize(256);
+        const double srcFloor = std::min(-6.0, sourceFloorDb);
+        const double srcSpan = -srcFloor;
+        const double effFloor = std::clamp(floorDb, -90.0, -6.0);
+        const double effSpan = std::max(6.0, -effFloor);
+
+        for (int i = 0; i < 256; ++i) {
+            const double rawDb = srcFloor + (static_cast<double>(i) / 255.0) * srcSpan;
+            const double boostedDb = rawDb + gainDb;
+            const double t = std::clamp((boostedDb - effFloor) / effSpan, 0.0, 1.0);
+            lut[i] = evaluateColormap(map, t);
+        }
+        return lut;
+    }
+
 private:
-    static QRgb buildHeatRgb(uint8_t mag, bool vocal) noexcept {
-        if (mag < 18) {
-            return qRgba(0, 0, 0, 0);
-        }
-        const double t = static_cast<double>(mag) / 255.0;
-        int r = 0;
-        int g = 0;
-        int b = 0;
-        if (vocal) {
-            if (t < 0.35) {
-                const double u = t / 0.35;
-                r = static_cast<int>(std::lround(20.0 + u * 80.0));
-                g = static_cast<int>(std::lround(24.0 + u * 50.0));
-                b = static_cast<int>(std::lround(55.0 + u * 95.0));
-            } else if (t < 0.72) {
-                const double u = (t - 0.35) / 0.37;
-                r = static_cast<int>(std::lround(100.0 + u * 145.0));
-                g = static_cast<int>(std::lround(74.0 + u * 92.0));
-                b = static_cast<int>(std::lround(150.0 - u * 115.0));
-            } else {
-                const double u = (t - 0.72) / 0.28;
-                r = 255;
-                g = static_cast<int>(std::lround(166.0 + u * 82.0));
-                b = static_cast<int>(std::lround(35.0 + u * 155.0));
-            }
-        } else {
-            if (t < 0.33) {
-                const double u = t / 0.33;
-                r = static_cast<int>(std::lround(16.0 + u * 30.0));
-                g = static_cast<int>(std::lround(24.0 + u * 72.0));
-                b = static_cast<int>(std::lround(56.0 + u * 118.0));
-            } else if (t < 0.68) {
-                const double u = (t - 0.33) / 0.35;
-                r = static_cast<int>(std::lround(46.0 + u * 184.0));
-                g = static_cast<int>(std::lround(96.0 + u * 76.0));
-                b = static_cast<int>(std::lround(174.0 - u * 134.0));
-            } else {
-                const double u = (t - 0.68) / 0.32;
-                r = static_cast<int>(std::lround(230.0 + u * 25.0));
-                g = static_cast<int>(std::lround(172.0 + u * 72.0));
-                b = static_cast<int>(std::lround(40.0 + u * 140.0));
+    struct RgbStop {
+        double pos;
+        int r;
+        int g;
+        int b;
+    };
+
+    template <size_t N>
+    [[nodiscard]] static QRgb sampleStops(const std::array<RgbStop, N>& stops, double t) noexcept {
+        const double clamped = std::clamp(t, 0.0, 1.0);
+        for (size_t i = 1; i < N; ++i) {
+            if (clamped <= stops[i].pos) {
+                const auto& a = stops[i - 1];
+                const auto& b = stops[i];
+                const double span = std::max(1e-9, b.pos - a.pos);
+                const double u = (clamped - a.pos) / span;
+                const int r = static_cast<int>(std::lround(static_cast<double>(a.r) + u * static_cast<double>(b.r - a.r)));
+                const int g = static_cast<int>(std::lround(static_cast<double>(a.g) + u * static_cast<double>(b.g - a.g)));
+                const int bl = static_cast<int>(std::lround(static_cast<double>(a.b) + u * static_cast<double>(b.b - a.b)));
+                return qRgb(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(bl, 0, 255));
             }
         }
-        return qPremultiply(qRgba(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(b, 0, 255), 245));
+        const auto& last = stops.back();
+        return qRgb(last.r, last.g, last.b);
     }
 
-    static const std::array<QRgb, 256>& normalColorLut() noexcept {
-        static const std::array<QRgb, 256> lut = []() {
-            std::array<QRgb, 256> arr{};
-            for (int i = 0; i < 256; ++i) {
-                arr[static_cast<size_t>(i)] = buildHeatRgb(static_cast<uint8_t>(i), false);
+    [[nodiscard]] static QRgb evaluateColormap(SpectrogramColormap map, double t) noexcept {
+        switch (map) {
+            case SpectrogramColormap::AegisubBlue: {
+                // Continuous dark-navy -> royal blue -> cyan -> bright ice/white (Aegisub-inspired, zero seam)
+                static constexpr std::array<RgbStop, 6> kStops = {{
+                    {0.00,   6,   9,  20},
+                    {0.20,  14,  28,  68},
+                    {0.42,  26,  68, 138},
+                    {0.64,  48, 138, 200},
+                    {0.84, 132, 212, 238},
+                    {1.00, 245, 250, 255}
+                }};
+                return sampleStops(kStops, t);
             }
-            return arr;
-        }();
-        return lut;
+            case SpectrogramColormap::Inferno: {
+                static constexpr std::array<RgbStop, 7> kStops = {{
+                    {0.00,   0,   0,   4},
+                    {0.18,  40,  11,  84},
+                    {0.36, 101,  21, 110},
+                    {0.54, 159,  42,  99},
+                    {0.72, 212,  72,  66},
+                    {0.88, 245, 125,  21},
+                    {1.00, 252, 255, 164}
+                }};
+                return sampleStops(kStops, t);
+            }
+            case SpectrogramColormap::Magma: {
+                static constexpr std::array<RgbStop, 7> kStops = {{
+                    {0.00,   0,   0,   4},
+                    {0.18,  28,  16,  68},
+                    {0.36,  79,  18, 123},
+                    {0.54, 129,  37, 129},
+                    {0.72, 181,  54, 122},
+                    {0.88, 238, 106,  92},
+                    {1.00, 252, 253, 191}
+                }};
+                return sampleStops(kStops, t);
+            }
+            case SpectrogramColormap::Grayscale: {
+                const int v = std::clamp(static_cast<int>(std::lround(std::clamp(t, 0.0, 1.0) * 255.0)), 0, 255);
+                return qRgb(v, v, v);
+            }
+        }
+        return qRgb(0, 0, 0);
     }
 
-    static const std::array<QRgb, 256>& vocalColorLut() noexcept {
-        static const std::array<QRgb, 256> lut = []() {
-            std::array<QRgb, 256> arr{};
-            for (int i = 0; i < 256; ++i) {
-                arr[static_cast<size_t>(i)] = buildHeatRgb(static_cast<uint8_t>(i), true);
-            }
-            return arr;
-        }();
-        return lut;
+    void applyColorTable() {
+        if (m_tiles.empty()) {
+            return;
+        }
+        const QList<QRgb> lut = buildColorTable(m_colormap, m_gainDb, m_floorDb, static_cast<double>(m_sourceFloorDb));
+        for (auto& tile : m_tiles) {
+            tile.setColorTable(lut);
+        }
     }
 
     std::vector<QImage> m_tiles;
     int m_totalCols{0};
     int m_bins{0};
-    double m_colsPerSec{50.0};
+    double m_colsPerSec{100.0};
+    float m_minHz{80.0f};
+    float m_maxHz{8000.0f};
+    float m_sourceFloorDb{-90.0f};
+    bool m_logScale{true};
+    SpectrogramColormap m_colormap{SpectrogramColormap::AegisubBlue};
+    double m_gainDb{0.0};
+    double m_floorDb{-90.0};
     const media::AudioAnalysisData* m_sourcePtr{nullptr};
-    bool m_highlightVocalBand{false};
 };
 
 } // namespace aegicut::ui

@@ -1,9 +1,11 @@
 #include "ui/panels/TimelinePanel.hpp"
+#include "ui/app/KeymapRegistry.hpp"
 
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -16,6 +18,55 @@
 namespace aegicut::ui {
 
 namespace {
+
+constexpr int kTimelineToolBtnSize = 24;
+constexpr int kTrimCollapseWidthThreshold = 920;
+constexpr int kCompactAudioLaneHeightThreshold = 220;
+constexpr int kCompactAudioLaneMaxHeight = 42;
+
+constexpr std::array<AppTool, 9> kTimelineTools{{
+    AppTool::Select,
+    AppTool::TrackSelectForward,
+    AppTool::TrackSelectBackward,
+    AppTool::RippleEdit,
+    AppTool::RollingEdit,
+    AppTool::Razor,
+    AppTool::Slide,
+    AppTool::Hand,
+    AppTool::Zoom,
+}};
+
+bool isSecondaryTrimTool(AppTool tool) noexcept {
+    return tool == AppTool::TrackSelectForward ||
+           tool == AppTool::TrackSelectBackward ||
+           tool == AppTool::RippleEdit ||
+           tool == AppTool::RollingEdit;
+}
+
+int secondaryTrimIndex(AppTool tool) noexcept {
+    switch (tool) {
+        case AppTool::TrackSelectForward: return 0;
+        case AppTool::TrackSelectBackward: return 1;
+        case AppTool::RippleEdit: return 2;
+        case AppTool::RollingEdit: return 3;
+        default: return -1;
+    }
+}
+
+ShortcutAction timelineShortcutAction(AppTool tool) noexcept {
+    switch (tool) {
+        case AppTool::Select: return ShortcutAction::ToolSelect;
+        case AppTool::TrackSelectForward: return ShortcutAction::ToolTrackSelect;
+        case AppTool::TrackSelectBackward: return ShortcutAction::ToolTrackSelectBackward;
+        case AppTool::RippleEdit: return ShortcutAction::ToolRippleEdit;
+        case AppTool::RollingEdit: return ShortcutAction::ToolRollingEdit;
+        case AppTool::Razor: return ShortcutAction::ToolRazor;
+        case AppTool::Slide: return ShortcutAction::ToolSlide;
+        case AppTool::Hand: return ShortcutAction::ToolHand;
+        case AppTool::Zoom: return ShortcutAction::ToolZoom;
+        default: return ShortcutAction::ToolSelect;
+    }
+}
 
 QFrame* makeHeaderDivider(QWidget* parent) {
     auto* sep = new QFrame(parent);
@@ -41,6 +92,85 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->setContentsMargins(2, 0, 2, 0);
     headerBar->setSpacing(4);
 
+    // Surface-local 24x24px segmented NLE Tool Strip (0px added vertical height)
+    m_toolStrip = new QWidget(this);
+    m_toolStrip->setObjectName(QStringLiteral("timelineToolStrip"));
+    m_toolStrip->setFixedHeight(kTimelineToolBtnSize);
+    auto* toolStripLayout = new QHBoxLayout(m_toolStrip);
+    toolStripLayout->setContentsMargins(0, 0, 0, 0);
+    toolStripLayout->setSpacing(1);
+
+    m_toolGroup = new QButtonGroup(this);
+    m_toolGroup->setExclusive(true);
+
+    m_trimMenuBtn = new QToolButton(m_toolStrip);
+    m_trimMenuBtn->setObjectName(QStringLiteral("timelineTrimMenuBtn"));
+    m_trimMenuBtn->setText(QStringLiteral("Trim"));
+    m_trimMenuBtn->setIcon(QIcon(QString::fromLatin1(appToolMeta(AppTool::TrackSelectForward).iconResource)));
+    m_trimMenuBtn->setIconSize(QSize(13, 13));
+    m_trimMenuBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_trimMenuBtn->setPopupMode(QToolButton::InstantPopup);
+    m_trimMenuBtn->setCheckable(true);
+    m_trimMenuBtn->setFocusPolicy(Qt::NoFocus);
+    m_trimMenuBtn->setProperty("compact", true);
+    m_trimMenuBtn->setProperty("timelineToolMenu", true);
+    m_trimMenuBtn->setFixedHeight(kTimelineToolBtnSize);
+    m_trimMenuBtn->setToolTip(QStringLiteral("<b>Secondary Trim Tools</b><br>Track Select (A / Shift+A), Ripple (B), Rolling (N)"));
+    auto* trimMenu = new QMenu(m_trimMenuBtn);
+    m_trimMenuBtn->setMenu(trimMenu);
+
+    for (size_t i = 0; i < kTimelineTools.size(); ++i) {
+        const AppTool tool = kTimelineTools[i];
+        const auto& meta = appToolMeta(tool);
+        auto* btn = new QPushButton(m_toolStrip);
+        btn->setCheckable(true);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setProperty("timelineTool", true);
+        btn->setFixedSize(kTimelineToolBtnSize, kTimelineToolBtnSize);
+        btn->setIcon(QIcon(QString::fromLatin1(meta.iconResource)));
+        btn->setIconSize(QSize(14, 14));
+        btn->setToolTip(QStringLiteral("<b>%1</b> (%2)<br>%3")
+                            .arg(QString::fromLatin1(meta.label),
+                                 QString::fromLatin1(meta.defaultShortcut),
+                                 QString::fromLatin1(meta.tooltip)));
+        m_toolButtons[i] = btn;
+        m_toolGroup->addButton(btn, static_cast<int>(tool));
+        toolStripLayout->addWidget(btn);
+
+        if (isSecondaryTrimTool(tool)) {
+            const int trimIdx = secondaryTrimIndex(tool);
+            auto* act = trimMenu->addAction(
+                QIcon(QString::fromLatin1(meta.iconResource)),
+                QStringLiteral("%1\t%2").arg(QString::fromLatin1(meta.label),
+                                             QString::fromLatin1(meta.defaultShortcut)),
+                this,
+                [this, tool]() {
+                    m_activeAppTool = tool;
+                    setActiveAppTool(tool);
+                    emit appToolSelected(tool);
+                }
+            );
+            act->setCheckable(true);
+            if (trimIdx >= 0 && static_cast<size_t>(trimIdx) < m_trimMenuActions.size()) {
+                m_trimMenuActions[static_cast<size_t>(trimIdx)] = act;
+            }
+            if (trimIdx == 3) {
+                toolStripLayout->addWidget(m_trimMenuBtn);
+            }
+        }
+    }
+    m_trimMenuBtn->setVisible(false);
+    if (m_toolButtons[0]) {
+        m_toolButtons[0]->setChecked(true);
+    }
+
+    connect(m_toolGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        const auto tool = static_cast<AppTool>(id);
+        m_activeAppTool = tool;
+        updateTrimMenuButtonState();
+        emit appToolSelected(tool);
+    });
+
     m_snapBtn = new QPushButton(QStringLiteral("Snap"), this);
     m_snapBtn->setCheckable(true);
     m_snapBtn->setChecked(true);
@@ -54,7 +184,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_followPlayheadBtn->setChecked(false);
     m_followPlayheadBtn->setProperty("compact", true);
     m_followPlayheadBtn->setFixedHeight(24);
-    m_followPlayheadBtn->setMinimumWidth(92);
+    m_followPlayheadBtn->setMinimumWidth(82);
     m_followPlayheadBtn->setIcon(QIcon(QStringLiteral(":/icons/follow.svg")));
     m_followPlayheadBtn->setToolTip(QStringLiteral("<b>Selection Follows Playhead</b><br>Automatically select the subtitle clip under the playhead during scrub or playback.<br>Click any subtitle track header to follow only that track (click again for default)."));
 
@@ -128,6 +258,8 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     zoomFitBtn->setFixedHeight(24);
     zoomFitBtn->setToolTip(QStringLiteral("<b>Zoom to Fit</b> (\\)"));
 
+    headerBar->addWidget(m_toolStrip);
+    headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(m_snapBtn);
     headerBar->addWidget(m_followPlayheadBtn);
     headerBar->addWidget(makeHeaderDivider(this));
@@ -141,7 +273,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(zoomInBtn);
     headerBar->addWidget(zoomFitBtn);
 
-    // Full-width Timeline Canvas + Horizontal Zoom Scroll Bar (Tools moved to standalone dockable ToolsPanel)
+    // Full-width Timeline Canvas + Horizontal Zoom Scroll Bar
     m_canvas = new TimelineCanvasWidget(model, undoStack, this);
     m_zoomScrollBar = new TimelineZoomScrollBar(this);
 
@@ -240,6 +372,130 @@ void TimelinePanel::setTool(TimelineTool tool) {
 
 TimelineTool TimelinePanel::tool() const noexcept {
     return m_canvas ? m_canvas->tool() : TimelineTool::Select;
+}
+
+void TimelinePanel::setActiveAppTool(AppTool tool) {
+    m_activeAppTool = tool;
+    if (m_toolGroup) {
+        const QSignalBlocker blocker(m_toolGroup);
+        bool matched = false;
+        for (size_t i = 0; i < kTimelineTools.size(); ++i) {
+            if (kTimelineTools[i] == tool && m_toolButtons[i]) {
+                m_toolGroup->setExclusive(true);
+                m_toolButtons[i]->setChecked(true);
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            if (auto* checked = m_toolGroup->checkedButton()) {
+                m_toolGroup->setExclusive(false);
+                checked->setChecked(false);
+                m_toolGroup->setExclusive(true);
+            }
+        }
+    }
+    updateTrimMenuButtonState();
+}
+
+void TimelinePanel::updateToolTooltips(const KeymapRegistry& keymap) {
+    for (size_t i = 0; i < kTimelineTools.size(); ++i) {
+        const AppTool tool = kTimelineTools[i];
+        const auto& meta = appToolMeta(tool);
+        QString sc = keymap.shortcutHint(timelineShortcutAction(tool));
+        if (sc.isEmpty()) {
+            sc = QString::fromLatin1(meta.defaultShortcut);
+        }
+        if (m_toolButtons[i]) {
+            m_toolButtons[i]->setToolTip(
+                QStringLiteral("<b>%1</b> (%2)<br>%3")
+                    .arg(QString::fromLatin1(meta.label),
+                         sc,
+                         QString::fromLatin1(meta.tooltip))
+            );
+        }
+        const int trimIdx = secondaryTrimIndex(tool);
+        if (trimIdx >= 0 && static_cast<size_t>(trimIdx) < m_trimMenuActions.size() && m_trimMenuActions[static_cast<size_t>(trimIdx)]) {
+            m_trimMenuActions[static_cast<size_t>(trimIdx)]->setText(
+                QStringLiteral("%1\t%2").arg(QString::fromLatin1(meta.label), sc)
+            );
+        }
+    }
+}
+
+QPushButton* TimelinePanel::toolButton(AppTool tool) const noexcept {
+    for (size_t i = 0; i < kTimelineTools.size(); ++i) {
+        if (kTimelineTools[i] == tool) {
+            return m_toolButtons[i];
+        }
+    }
+    return nullptr;
+}
+
+void TimelinePanel::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    const int w = event ? event->size().width() : width();
+    const int h = event ? event->size().height() : height();
+    updateTrimToolCollapse(w);
+    clampAudioLaneForHeight(h);
+}
+
+void TimelinePanel::updateTrimToolCollapse(int panelWidth) {
+    const bool collapse = panelWidth < kTrimCollapseWidthThreshold;
+    if (collapse == m_trimToolsCollapsed) {
+        return;
+    }
+    m_trimToolsCollapsed = collapse;
+    for (size_t i = 0; i < kTimelineTools.size(); ++i) {
+        if (isSecondaryTrimTool(kTimelineTools[i]) && m_toolButtons[i]) {
+            m_toolButtons[i]->setVisible(!collapse);
+        }
+    }
+    if (m_trimMenuBtn) {
+        m_trimMenuBtn->setVisible(collapse);
+    }
+    updateTrimMenuButtonState();
+}
+
+void TimelinePanel::updateTrimMenuButtonState() {
+    const int activeTrimIdx = secondaryTrimIndex(m_activeAppTool);
+    for (size_t i = 0; i < m_trimMenuActions.size(); ++i) {
+        if (m_trimMenuActions[i]) {
+            const QSignalBlocker b(m_trimMenuActions[i]);
+            m_trimMenuActions[i]->setChecked(static_cast<int>(i) == activeTrimIdx);
+        }
+    }
+    if (m_trimMenuBtn) {
+        const QSignalBlocker b(m_trimMenuBtn);
+        m_trimMenuBtn->setChecked(activeTrimIdx >= 0);
+        if (activeTrimIdx >= 0) {
+            const auto& meta = appToolMeta(m_activeAppTool);
+            m_trimMenuBtn->setIcon(QIcon(QString::fromLatin1(meta.iconResource)));
+        } else {
+            m_trimMenuBtn->setIcon(QIcon(QString::fromLatin1(appToolMeta(AppTool::TrackSelectForward).iconResource)));
+        }
+    }
+}
+
+void TimelinePanel::clampAudioLaneForHeight(int panelHeight) {
+    if (!m_canvas) {
+        return;
+    }
+    const int current = m_canvas->audioLaneHeight();
+    if (panelHeight > 0 && panelHeight < kCompactAudioLaneHeightThreshold) {
+        if (m_unclampedAudioLaneHeight < 0) {
+            m_unclampedAudioLaneHeight = current;
+        }
+        if (current > kCompactAudioLaneMaxHeight) {
+            m_canvas->setAudioLaneHeight(kCompactAudioLaneMaxHeight);
+        }
+    } else if (m_unclampedAudioLaneHeight >= 0) {
+        const int restore = m_unclampedAudioLaneHeight;
+        m_unclampedAudioLaneHeight = -1;
+        if (current == kCompactAudioLaneMaxHeight && restore > kCompactAudioLaneMaxHeight) {
+            m_canvas->setAudioLaneHeight(restore);
+        }
+    }
 }
 
 void TimelinePanel::setSnappingEnabled(bool enabled) {

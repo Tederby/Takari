@@ -1,12 +1,12 @@
 #include "media/MpvVideoWidget.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QMetaObject>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
-#include <QSaveFile>
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -109,12 +109,13 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_set_option_string(m_mpv, "sub-auto", "no");
     mpv_set_option_string(m_mpv, "sub-ass", "yes");
     mpv_set_option_string(m_mpv, "sub-ass-override", "no");
+    mpv_set_option_string(m_mpv, "sub-visibility", "yes");
     mpv_set_option_string(m_mpv, "embeddedfonts", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
     mpv_set_option_string(m_mpv, "audio-client-name", "Takari");
 
-    mpv_request_log_messages(m_mpv, "error");
+    mpv_request_log_messages(m_mpv, "warn");
 
     const int initErr = mpv_initialize(m_mpv);
     if (initErr < 0) {
@@ -132,6 +133,9 @@ void MpvVideoWidget::initMpvHandle() {
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "container-fps", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 7, "aid", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 8, "sid", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 9, "sub-visibility", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 10, "track-list", MPV_FORMAT_NONE);
 
     mpv_set_wakeup_callback(m_mpv, &MpvVideoWidget::onMpvWakeup, this);
 }
@@ -158,10 +162,9 @@ void MpvVideoWidget::cleanupMpv() {
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
     }
-    for (auto& slot : m_liveAssTempFiles) {
-        slot.reset();
-    }
-    m_liveAssNextSlot = 0;
+    resetLiveSubState(false);
+    cleanupRetiredLiveAssFiles();
+    m_liveAssTempDir.reset();
 }
 
 void* MpvVideoWidget::getProcAddress(void* /*ctx*/, const char* name) {
@@ -350,6 +353,66 @@ void MpvVideoWidget::refreshAudioTracksFromMpv() {
     emit audioTracksChanged(m_audioTracks, m_activeAudioTrackId);
 }
 
+void MpvVideoWidget::refreshLiveSubTrackIdFromMpv() {
+    if (!m_mpv || m_activeLiveAssPath.isEmpty()) {
+        return;
+    }
+
+    mpv_node trackList{};
+    if (mpv_get_property(m_mpv, "track-list", MPV_FORMAT_NODE, &trackList) < 0) {
+        return;
+    }
+
+    const QString targetNorm = QDir::cleanPath(QDir::fromNativeSeparators(m_activeLiveAssPath));
+    int64_t matchedId = -1;
+
+    if (trackList.format == MPV_FORMAT_NODE_ARRAY && trackList.u.list) {
+        for (int i = 0; i < trackList.u.list->num; ++i) {
+            const mpv_node& entry = trackList.u.list->values[i];
+            if (entry.format != MPV_FORMAT_NODE_MAP || !entry.u.list) {
+                continue;
+            }
+            bool isSub = false;
+            bool isExternal = false;
+            int64_t id = -1;
+            QString extFile;
+            for (int k = 0; k < entry.u.list->num; ++k) {
+                const char* key = entry.u.list->keys ? entry.u.list->keys[k] : nullptr;
+                const mpv_node& val = entry.u.list->values[k];
+                if (!key) {
+                    continue;
+                }
+                if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    isSub = (std::strcmp(val.u.string, "sub") == 0);
+                } else if (std::strcmp(key, "external") == 0 && val.format == MPV_FORMAT_FLAG) {
+                    isExternal = (val.u.flag != 0);
+                } else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) {
+                    id = val.u.int64;
+                } else if (std::strcmp(key, "external-filename") == 0 && val.format == MPV_FORMAT_STRING && val.u.string) {
+                    extFile = QString::fromUtf8(val.u.string);
+                }
+            }
+            if (isSub && isExternal && id > 0 && !extFile.isEmpty()) {
+                const QString extNorm = QDir::cleanPath(QDir::fromNativeSeparators(extFile));
+#ifdef _WIN32
+                if (extNorm.compare(targetNorm, Qt::CaseInsensitive) == 0) {
+#else
+                if (extNorm == targetNorm) {
+#endif
+                    matchedId = id;
+                    break;
+                }
+            }
+        }
+    }
+
+    mpv_free_node_contents(&trackList);
+
+    if (matchedId > 0) {
+        m_liveSubTrackId = matchedId;
+    }
+}
+
 void MpvVideoWidget::handleMpvEvents() {
     if (!m_mpv) {
         return;
@@ -357,6 +420,7 @@ void MpvVideoWidget::handleMpvEvents() {
     int lastWidth = 0;
     int lastHeight = 0;
     bool resChanged = false;
+    bool needLiveSubRedraw = false;
 
     while (true) {
         mpv_event* ev = mpv_wait_event(m_mpv, 0.0);
@@ -365,15 +429,19 @@ void MpvVideoWidget::handleMpvEvents() {
         }
         if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             m_fileLoaded = true;
-            m_subTrackAdded = false;
+            resetLiveSubState(false);
             emit mediaErrorCleared();
             refreshAudioTracksFromMpv();
-            applyPendingSubtitle();
+            if (!m_pendingAssUtf8.isEmpty()) {
+                m_hasPendingAssUpdate = true;
+                applyPendingSubtitle();
+            }
             continue;
         }
         if (ev->event_id == MPV_EVENT_END_FILE) {
             m_fileLoaded = false;
-            m_subTrackAdded = false;
+            resetLiveSubState(false);
+            cleanupRetiredLiveAssFiles();
             if (const auto* eof = static_cast<const mpv_event_end_file*>(ev->data);
                 eof && eof->reason == MPV_END_FILE_REASON_ERROR) {
                 const QString errStr = QString::fromUtf8(mpv_error_string(eof->error));
@@ -381,21 +449,69 @@ void MpvVideoWidget::handleMpvEvents() {
             }
             continue;
         }
+        if (ev->event_id == MPV_EVENT_COMMAND_REPLY) {
+            const uint64_t ud = ev->reply_userdata;
+            if (ud != 0 && ud == m_inFlightSubAddUserdata) {
+                const QString addedPath = m_inFlightLiveAssPath;
+                m_subAddInFlight = false;
+                m_inFlightSubAddUserdata = 0;
+                m_inFlightLiveAssPath.clear();
+                if (ev->error < 0) {
+                    emit mediaDiagnostic(QStringLiteral("[sub] sub-add failed: %1 (%2)")
+                                             .arg(QString::fromUtf8(mpv_error_string(ev->error)), addedPath));
+                    if (!addedPath.isEmpty()) {
+                        if (m_activeLiveAssPath == addedPath) {
+                            m_activeLiveAssPath.clear();
+                            m_liveSubTrackId = -1;
+                        }
+                        m_retiredLiveAssPaths.push_back(addedPath);
+                    }
+                } else {
+                    refreshLiveSubTrackIdFromMpv();
+                    if (!m_subVisible) {
+                        int vis = 1;
+                        mpv_set_property_async(m_mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &vis);
+                    }
+                    needLiveSubRedraw = true;
+                }
+                cleanupRetiredLiveAssFiles();
+                if (m_hasPendingAssUpdate) {
+                    applyPendingSubtitle();
+                }
+            } else if (ud != 0 && m_inFlightSubRemovePaths.contains(ud)) {
+                const QString retiredPath = m_inFlightSubRemovePaths.take(ud);
+                if (ev->error < 0) {
+                    emit mediaDiagnostic(QStringLiteral("[sub] sub-remove failed: %1 (%2)")
+                                             .arg(QString::fromUtf8(mpv_error_string(ev->error)), retiredPath));
+                }
+                if (!retiredPath.isEmpty()) {
+                    m_retiredLiveAssPaths.push_back(retiredPath);
+                }
+                cleanupRetiredLiveAssFiles();
+            }
+            continue;
+        }
         if (ev->event_id == MPV_EVENT_LOG_MESSAGE) {
             if (const auto* logMsg = static_cast<const mpv_event_log_message*>(ev->data);
-                logMsg && logMsg->text &&
-                logMsg->log_level > MPV_LOG_LEVEL_NONE &&
-                logMsg->log_level <= MPV_LOG_LEVEL_ERROR) {
+                logMsg && logMsg->text && logMsg->log_level > MPV_LOG_LEVEL_NONE) {
                 const QString prefix = logMsg->prefix ? QString::fromUtf8(logMsg->prefix) : QStringLiteral("mpv");
-                const QString msg = QString::fromUtf8(logMsg->text).trimmed();
-                if (!msg.isEmpty()) {
-                    const QString formatted = QStringLiteral("[%1] %2").arg(prefix, msg);
-                    if (logMsg->log_level <= MPV_LOG_LEVEL_FATAL) {
-                        emit mediaError(formatted);
-                    } else {
-                        // Non-fatal driver/GL/decoder warnings stay in diagnostics so they
-                        // never cover a working video viewport with a red error banner.
-                        emit mediaDiagnostic(formatted);
+                const bool isSubWarn =
+                    (logMsg->log_level <= MPV_LOG_LEVEL_WARN) &&
+                    (prefix == QLatin1String("sub") || prefix == QLatin1String("libass"));
+                if (logMsg->log_level <= MPV_LOG_LEVEL_ERROR || isSubWarn) {
+                    const QString msg = QString::fromUtf8(logMsg->text).trimmed();
+                    if (!msg.isEmpty()) {
+                        const QString formatted = QStringLiteral("[%1] %2").arg(prefix, msg);
+                        if (logMsg->log_level <= MPV_LOG_LEVEL_FATAL) {
+                            emit mediaError(formatted);
+                        } else if (!isSubWarn || formatted != m_lastSubDiagnostic) {
+                            if (isSubWarn) {
+                                m_lastSubDiagnostic = formatted;
+                            }
+                            // Non-fatal driver/GL/decoder/sub warnings stay in diagnostics so they
+                            // never cover a working video viewport with a red error banner.
+                            emit mediaDiagnostic(formatted);
+                        }
                     }
                 }
             }
@@ -403,7 +519,34 @@ void MpvVideoWidget::handleMpvEvents() {
         }
         if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             const auto* prop = static_cast<const mpv_event_property*>(ev->data);
-            if (!prop || !prop->data) {
+            if (!prop) {
+                continue;
+            }
+            if (ev->reply_userdata == 10) {
+                refreshLiveSubTrackIdFromMpv();
+                continue;
+            }
+            if (ev->reply_userdata == 8) {
+                const int64_t newSid =
+                    (prop->format == MPV_FORMAT_INT64 && prop->data)
+                        ? *static_cast<const int64_t*>(prop->data)
+                        : -1;
+                if (newSid != m_activeSid) {
+                    m_activeSid = newSid;
+                    if (m_activeSid <= 0 && m_liveSubTrackId > 0 && !m_subAddInFlight) {
+                        const QString diag = QStringLiteral("[sub] Active subtitle track deselected (sid=%1, live=%2)")
+                                                 .arg(m_activeSid)
+                                                 .arg(m_liveSubTrackId);
+                        if (diag != m_lastSubDiagnostic) {
+                            m_lastSubDiagnostic = diag;
+                            emit mediaDiagnostic(diag);
+                        }
+                    }
+                    needLiveSubRedraw = true;
+                }
+                continue;
+            }
+            if (!prop->data) {
                 continue;
             }
             if (ev->reply_userdata == 1 && prop->format == MPV_FORMAT_DOUBLE) {
@@ -444,7 +587,17 @@ void MpvVideoWidget::handleMpvEvents() {
                     m_activeAudioTrackId = aid;
                     emit activeAudioTrackChanged(m_activeAudioTrackId);
                 }
+            } else if (ev->reply_userdata == 9 && prop->format == MPV_FORMAT_FLAG) {
+                m_subVisible = (*static_cast<const int*>(prop->data)) != 0;
+                needLiveSubRedraw = true;
             }
+        }
+    }
+
+    if (needLiveSubRedraw) {
+        requestRenderUpdate();
+        if (!m_offscreenMode) {
+            update();
         }
     }
 
@@ -490,7 +643,8 @@ bool MpvVideoWidget::loadMedia(const QString& filePath) {
     m_currentMediaPath = filePath;
     m_pendingMediaPath.clear();
     m_fileLoaded = false;
-    m_subTrackAdded = false;
+    resetLiveSubState(false);
+    cleanupRetiredLiveAssFiles();
     m_frameIndex = core::FrameTimeIndex{};
     m_audioTracks.clear();
     m_activeAudioTrackId = 0;
@@ -535,7 +689,8 @@ void MpvVideoWidget::closeMedia() {
     }
     m_mediaLoaded = false;
     m_fileLoaded = false;
-    m_subTrackAdded = false;
+    resetLiveSubState(false);
+    cleanupRetiredLiveAssFiles();
     m_frameIndex = core::FrameTimeIndex{};
     m_audioTracks.clear();
     m_activeAudioTrackId = 0;
@@ -575,8 +730,75 @@ void MpvVideoWidget::setAudioTrack(int mpvTrackId) {
     emit activeAudioTrackChanged(m_activeAudioTrackId);
 }
 
+void MpvVideoWidget::ensureLiveAssTempDir() {
+    if (m_liveAssTempDir && m_liveAssTempDir->isValid()) {
+        return;
+    }
+    m_liveAssTempDir = std::make_unique<QTemporaryDir>(
+        QDir::tempPath() + QStringLiteral("/takari_live_XXXXXX")
+    );
+    if (!m_liveAssTempDir->isValid()) {
+        emit mediaDiagnostic(QStringLiteral("[sub] Failed to create temporary directory for live subtitles: %1")
+                                 .arg(m_liveAssTempDir->errorString()));
+        m_liveAssTempDir.reset();
+        return;
+    }
+    m_liveAssTempDir->setAutoRemove(true);
+}
+
+void MpvVideoWidget::cleanupRetiredLiveAssFiles() {
+    if (m_retiredLiveAssPaths.isEmpty()) {
+        return;
+    }
+    QStringList stillLocked;
+    for (const QString& path : m_retiredLiveAssPaths) {
+        if (path.isEmpty() || path == m_activeLiveAssPath || path == m_inFlightLiveAssPath) {
+            continue;
+        }
+        if (QFile::exists(path) && !QFile::remove(path)) {
+            stillLocked.push_back(path);
+        }
+    }
+    m_retiredLiveAssPaths = std::move(stillLocked);
+}
+
+void MpvVideoWidget::resetLiveSubState(bool removeActiveTrack) {
+    if (removeActiveTrack && m_mpv && m_liveSubTrackId > 0) {
+        const QByteArray idStr = QByteArray::number(m_liveSubTrackId);
+        const char* removeCmd[] = {"sub-remove", idStr.constData(), nullptr};
+        const uint64_t rmUserdata = ++m_nextSubCmdUserdata;
+        if (mpv_command_async(m_mpv, rmUserdata, removeCmd) >= 0 && !m_activeLiveAssPath.isEmpty()) {
+            m_inFlightSubRemovePaths.insert(rmUserdata, m_activeLiveAssPath);
+        } else if (!m_activeLiveAssPath.isEmpty()) {
+            m_retiredLiveAssPaths.push_back(m_activeLiveAssPath);
+        }
+    } else if (!m_activeLiveAssPath.isEmpty()) {
+        m_retiredLiveAssPaths.push_back(m_activeLiveAssPath);
+    }
+
+    for (auto it = m_inFlightSubRemovePaths.cbegin(); it != m_inFlightSubRemovePaths.cend(); ++it) {
+        if (!it.value().isEmpty()) {
+            m_retiredLiveAssPaths.push_back(it.value());
+        }
+    }
+    m_inFlightSubRemovePaths.clear();
+
+    if (!m_inFlightLiveAssPath.isEmpty()) {
+        m_retiredLiveAssPaths.push_back(m_inFlightLiveAssPath);
+    }
+    m_inFlightLiveAssPath.clear();
+    m_activeLiveAssPath.clear();
+    m_liveSubTrackId = -1;
+    m_activeSid = -1;
+    m_subAddInFlight = false;
+    m_inFlightSubAddUserdata = 0;
+    m_hasPendingAssUpdate = false;
+    m_lastSubDiagnostic.clear();
+}
+
 void MpvVideoWidget::updateAssSubtitleContent(const QByteArray& assUtf8) {
     m_pendingAssUtf8 = assUtf8;
+    m_hasPendingAssUpdate = true;
     applyPendingSubtitle();
 }
 
@@ -584,44 +806,84 @@ void MpvVideoWidget::applyPendingSubtitle() {
     if (!m_mpv || !m_mediaLoaded || !m_fileLoaded || m_pendingAssUtf8.isEmpty()) {
         return;
     }
+    // Coalesce rapid updates while a sub-add command is in flight so the latest subtitle always wins.
+    if (m_subAddInFlight) {
+        m_hasPendingAssUpdate = true;
+        return;
+    }
 
-    // Double-/multi-buffered temp files + atomic QSaveFile commit prevent libmpv's background
-    // reader from ever observing a truncated or partially written .ass file during rapid edits.
-    const size_t slot = m_liveAssNextSlot;
-    auto& slotFile = m_liveAssTempFiles[slot];
-    if (!slotFile) {
-        slotFile = std::make_unique<QTemporaryFile>(
-            QDir::tempPath() + QStringLiteral("/takari_live_XXXXXX.ass")
-        );
-        slotFile->setAutoRemove(true);
-        if (!slotFile->open()) {
-            slotFile.reset();
-            return;
+    ensureLiveAssTempDir();
+    if (!m_liveAssTempDir || !m_liveAssTempDir->isValid()) {
+        return;
+    }
+
+    const qint64 pid = QCoreApplication::applicationPid();
+    const uint64_t seq = ++m_liveAssSeq;
+    const QString targetPath = m_liveAssTempDir->filePath(
+        QStringLiteral("takari_live_%1_%2.ass").arg(pid).arg(seq)
+    );
+
+    QFile file(targetPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        emit mediaDiagnostic(QStringLiteral("[sub] Failed to open live subtitle file %1: %2")
+                                 .arg(targetPath, file.errorString()));
+        return;
+    }
+    const qint64 written = file.write(m_pendingAssUtf8);
+    const bool flushed = file.flush();
+    const auto writeErr = file.error();
+    const QString writeErrStr = file.errorString();
+    file.close();
+    if (written != static_cast<qint64>(m_pendingAssUtf8.size()) || !flushed || writeErr != QFileDevice::NoError) {
+        QFile::remove(targetPath);
+        emit mediaDiagnostic(QStringLiteral("[sub] Failed to write live subtitle file %1: %2")
+                                 .arg(targetPath, writeErrStr));
+        return;
+    }
+
+    // Remove ONLY our explicitly tracked live subtitle track so embedded MKV subtitles are never deleted.
+    if (m_liveSubTrackId > 0) {
+        const QByteArray idStr = QByteArray::number(m_liveSubTrackId);
+        const char* removeCmd[] = {"sub-remove", idStr.constData(), nullptr};
+        const uint64_t rmUserdata = ++m_nextSubCmdUserdata;
+        const int rmRc = mpv_command_async(m_mpv, rmUserdata, removeCmd);
+        if (rmRc < 0) {
+            emit mediaDiagnostic(QStringLiteral("[sub] Failed to queue sub-remove (id=%1): %2")
+                                     .arg(m_liveSubTrackId)
+                                     .arg(QString::fromUtf8(mpv_error_string(rmRc))));
+            if (!m_activeLiveAssPath.isEmpty()) {
+                m_retiredLiveAssPaths.push_back(m_activeLiveAssPath);
+            }
+        } else if (!m_activeLiveAssPath.isEmpty()) {
+            m_inFlightSubRemovePaths.insert(rmUserdata, m_activeLiveAssPath);
         }
-        slotFile->close();
+        m_liveSubTrackId = -1;
+    } else if (!m_activeLiveAssPath.isEmpty()) {
+        m_retiredLiveAssPaths.push_back(m_activeLiveAssPath);
     }
 
-    const QString targetPath = slotFile->fileName();
-    QSaveFile saveFile(targetPath);
-    if (!saveFile.open(QIODevice::WriteOnly)) {
-        return;
-    }
-    const qint64 written = saveFile.write(m_pendingAssUtf8);
-    if (written != static_cast<qint64>(m_pendingAssUtf8.size()) || !saveFile.commit()) {
-        saveFile.cancelWriting();
-        return;
-    }
-
-    m_liveAssNextSlot = (slot + 1) % kLiveAssSlotCount;
-
+#ifdef _WIN32
+    const QByteArray subPath = QDir::toNativeSeparators(targetPath).toUtf8();
+#else
     const QByteArray subPath = targetPath.toUtf8();
-    if (m_subTrackAdded) {
-        const char* removeCmd[] = {"sub-remove", nullptr};
-        mpv_command_async(m_mpv, 0, removeCmd);
-    }
+#endif
     const char* addCmd[] = {"sub-add", subPath.constData(), "select", nullptr};
-    mpv_command_async(m_mpv, 0, addCmd);
-    m_subTrackAdded = true;
+    const uint64_t addUserdata = ++m_nextSubCmdUserdata;
+    const int addRc = mpv_command_async(m_mpv, addUserdata, addCmd);
+    if (addRc < 0) {
+        emit mediaDiagnostic(QStringLiteral("[sub] Failed to queue sub-add (%1): %2")
+                                 .arg(targetPath, QString::fromUtf8(mpv_error_string(addRc))));
+        m_retiredLiveAssPaths.push_back(targetPath);
+        m_activeLiveAssPath.clear();
+        cleanupRetiredLiveAssFiles();
+        return;
+    }
+
+    m_hasPendingAssUpdate = false;
+    m_subAddInFlight = true;
+    m_inFlightSubAddUserdata = addUserdata;
+    m_inFlightLiveAssPath = targetPath;
+    m_activeLiveAssPath = targetPath;
 }
 
 void MpvVideoWidget::setPaused(bool paused) {

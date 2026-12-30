@@ -38,10 +38,15 @@ struct AudioAnalysisData {
     std::vector<float> peakMax;              // [ 0.0 .. 1.0]
     std::shared_ptr<const std::vector<int16_t>> scrubPcm16; // 16kHz mono PCM for zero-latency audio scrubbing
 
-    // Compact FFT Spectrogram (normalized 0..255 dB magnitudes)
-    int spectrogramBins{64};
-    int spectrogramColumnsPerSecond{50};     // 20ms hop
+    // High-Resolution Mel FFT Spectrogram (normalized 0..255 dB magnitudes)
+    int spectrogramBins{128};
+    int spectrogramColumnsPerSecond{100};    // 10ms hop
+    float spectrogramMinHz{80.0f};
+    float spectrogramMaxHz{8000.0f};
+    float spectrogramFloorDb{-90.0f};
+    bool spectrogramLogScale{true};
     std::vector<uint8_t> spectrogramData;    // column-major: col * spectrogramBins + bin
+    std::vector<float> vocalBandEnergy;      // 1 value per col: linear FFT ~300Hz-3500Hz energy [0..1]
 
     // Video I-frame / keyframe timestamps and full per-frame display-order timestamps (CFR/VFR)
     std::vector<int64_t> keyframeTimesMs;

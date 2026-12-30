@@ -1222,26 +1222,103 @@ private slots:
         MainWindow win;
         win.show();
 
-        // 1. DockEntry registry covers all 11 docks including standalone ToolsDock
+        // 1. DockEntry registry covers all 11 docks including standalone ToolsDock (hidden by default)
         QCOMPARE(win.allDocks().size(), size_t{11});
         QVERIFY(win.toolsPanel() != nullptr);
-        QVERIFY(win.findChild<QDockWidget*>(QStringLiteral("ToolsDock")) != nullptr);
+        auto* toolsDock = win.findChild<QDockWidget*>(QStringLiteral("ToolsDock"));
+        QVERIFY(toolsDock != nullptr);
+        for (const WorkspacePreset ws : {
+                 WorkspacePreset::Subtitling,
+                 WorkspacePreset::Typesetting,
+                 WorkspacePreset::AudioSync,
+                 WorkspacePreset::Lua,
+                 WorkspacePreset::Review}) {
+            win.setWorkspacePreset(ws, false);
+            QVERIFY2(
+                toolsDock->isHidden(),
+                qPrintable(QStringLiteral("ToolsDock should be hidden by default in workspace %1")
+                               .arg(workspacePresetName(ws)))
+            );
+            QVERIFY2(
+                win.minimumSizeHint().height() <= 680,
+                qPrintable(QStringLiteral("Workspace %1 minimumSizeHint().height() too tall: %2")
+                               .arg(workspacePresetName(ws))
+                               .arg(win.minimumSizeHint().height()))
+            );
+            if (ws == WorkspacePreset::Typesetting) {
+                QVERIFY(win.programMonitor()->isVisualToolRailExpanded());
+            } else {
+                QVERIFY(!win.programMonitor()->isVisualToolRailExpanded());
+            }
+        }
+        // Toggleable via dock registry / show()
+        win.setWorkspacePreset(WorkspacePreset::Subtitling, false);
+        toolsDock->toggleViewAction()->trigger();
+        QVERIFY(!toolsDock->isHidden());
+        toolsDock->toggleViewAction()->trigger();
+        QVERIFY(toolsDock->isHidden());
 
-        // 2. Unified AppTool single-writer flow across ToolsPanel, TimelinePanel, and ProgramMonitorPanel
+        // 2. Surface-local Timeline NLE tool strip & Program Monitor visual tool rail exist and sync
+        QVERIFY(win.timeline()->toolStripWidget() != nullptr);
+        QVERIFY(win.programMonitor()->visualToolRail() != nullptr);
+        QVERIFY(win.programMonitor()->visualToolsToggleButton() != nullptr);
+
+        // Unified AppTool single-writer flow across ToolsPanel, TimelinePanel, and ProgramMonitorPanel
         win.setActiveTool(AppTool::Razor);
         QCOMPARE(win.activeTool(), AppTool::Razor);
         QCOMPARE(win.toolsPanel()->activeTool(), AppTool::Razor);
+        QCOMPARE(win.timeline()->activeAppTool(), AppTool::Razor);
         QCOMPARE(win.timeline()->tool(), TimelineTool::Razor);
+        QVERIFY(win.timeline()->toolButton(AppTool::Razor)->isChecked());
         QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::Off);
         QVERIFY(!win.programMonitor()->isHandPanActive());
 
+        // Clicking Timeline strip button updates MainWindow::activeTool()
+        win.timeline()->toolButton(AppTool::Slide)->click();
+        QCOMPARE(win.activeTool(), AppTool::Slide);
+        QCOMPARE(win.timeline()->tool(), TimelineTool::Slide);
+        QCOMPARE(win.toolsPanel()->activeTool(), AppTool::Slide);
+
+        // Activating a visual tool auto-expands the Monitor visual tool rail
+        QVERIFY(!win.programMonitor()->isVisualToolRailExpanded());
         win.setActiveTool(AppTool::VisualPosition);
         QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::PositionMove);
         QCOMPARE(win.timeline()->tool(), TimelineTool::Select);
+        QVERIFY(win.programMonitor()->isVisualToolRailExpanded());
+        QVERIFY(win.programMonitor()->visualToolButton(AppTool::VisualPosition)->isChecked());
+
+        // Clicking Monitor rail button updates MainWindow::activeTool()
+        win.programMonitor()->visualToolButton(AppTool::VisualScale)->click();
+        QCOMPARE(win.activeTool(), AppTool::VisualScale);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::Scale);
+        QCOMPARE(win.toolsPanel()->activeTool(), AppTool::VisualScale);
 
         win.setActiveTool(AppTool::Hand);
         QVERIFY(win.programMonitor()->isHandPanActive());
         QCOMPARE(win.timeline()->tool(), TimelineTool::Hand);
+        QVERIFY(win.timeline()->toolButton(AppTool::Hand)->isChecked());
+        QVERIFY(win.programMonitor()->visualToolButton(AppTool::Hand)->isChecked());
+
+        // Monitor Tools toggle button collapses/expands the visual rail
+        win.programMonitor()->visualToolsToggleButton()->click();
+        QVERIFY(!win.programMonitor()->isVisualToolRailExpanded());
+        win.programMonitor()->visualToolsToggleButton()->click();
+        QVERIFY(win.programMonitor()->isVisualToolRailExpanded());
+
+        // Timeline secondary trim tools auto-collapse below 920px
+        {
+            QResizeEvent narrowEv(QSize(860, 260), win.timeline()->size());
+            QCoreApplication::sendEvent(win.timeline(), &narrowEv);
+            QVERIFY(win.timeline()->areSecondaryTrimToolsCollapsed());
+            QVERIFY(!win.timeline()->trimMenuButton()->isHidden());
+            QVERIFY(win.timeline()->toolButton(AppTool::RippleEdit)->isHidden());
+
+            QResizeEvent wideEv(QSize(1024, 260), QSize(860, 260));
+            QCoreApplication::sendEvent(win.timeline(), &wideEv);
+            QVERIFY(!win.timeline()->areSecondaryTrimToolsCollapsed());
+            QVERIFY(win.timeline()->trimMenuButton()->isHidden());
+            QVERIFY(!win.timeline()->toolButton(AppTool::RippleEdit)->isHidden());
+        }
 
         // Visual tool shortcuts (P, Y, R, Shift+C, E)
         QKeyEvent keyP(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier);

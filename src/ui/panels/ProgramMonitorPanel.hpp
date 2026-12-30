@@ -3,6 +3,7 @@
 #include "core/FrameTimeIndex.hpp"
 #include "media/AudioScrubEngine.hpp"
 #include "media/MpvVideoWidget.hpp"
+#include "ui/app/AppTool.hpp"
 #include "ui/widgets/VideoOverlayWidget.hpp"
 
 #include <QButtonGroup>
@@ -16,11 +17,14 @@
 #include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 namespace aegicut::ui {
+
+class KeymapRegistry;
 
 // Premiere Pro-style independent mini scrub timeline inside Program Monitor.
 // Displays full media/sequence span regardless of Sequence Timeline zoom level.
@@ -74,6 +78,14 @@ public:
     void setVisualSelectedRows(const std::vector<int>& rows, int primaryRow);
     void setVisualToolbarVisible(bool visible);
     void setVisualToolMode(VisualToolMode mode);
+    void setActiveAppTool(AppTool tool);
+    [[nodiscard]] AppTool activeAppTool() const noexcept { return m_activeAppTool; }
+    void updateToolTooltips(const KeymapRegistry& keymap);
+    void setVisualToolRailExpanded(bool expanded);
+    [[nodiscard]] bool isVisualToolRailExpanded() const noexcept { return m_visualToolRailExpanded; }
+    [[nodiscard]] QWidget* visualToolRail() const noexcept { return m_visualToolRail; }
+    [[nodiscard]] QPushButton* visualToolButton(AppTool tool) const noexcept;
+    [[nodiscard]] QPushButton* visualToolsToggleButton() const noexcept { return m_visualToolsToggleBtn; }
     void setPlaybackSpeedBadge(double speed);
     void setLoopRangeBadge(int64_t inMs, int64_t outMs);
     void setEmbeddedFontCount(int count);
@@ -134,6 +146,7 @@ public:
     [[nodiscard]] int64_t precisePositionMs() const;
 
 signals:
+    void appToolSelected(aegicut::ui::AppTool tool);
     void positionChanged(int64_t positionMs);
     void playbackSpeedChanged(double speed);
     void userPlaybackSpeedSelected(double speed);
@@ -181,6 +194,12 @@ private:
     QLabel* m_loopBadge{nullptr};
     QLabel* m_errorBanner{nullptr};
     QFrame* m_viewportFrame{nullptr};
+    QWidget* m_visualToolRail{nullptr};
+    QButtonGroup* m_visualToolGroup{nullptr};
+    std::array<QPushButton*, 6> m_visualToolButtons{};
+    QPushButton* m_visualToolsToggleBtn{nullptr};
+    AppTool m_activeAppTool{AppTool::Select};
+    bool m_visualToolRailExpanded{false};
     QWidget* m_focusBar{nullptr};
     QString m_lastDiagnostic;
     int64_t m_lastDisplayedMs{0};

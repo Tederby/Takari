@@ -5,13 +5,14 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QOpenGLWidget>
 #include <QString>
-#include <QTemporaryFile>
+#include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QVector>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -104,9 +105,13 @@ private:
     bool dispatchLoadFile(const QString& filePath);
     void handleMpvEvents();
     void refreshAudioTracksFromMpv();
+    void refreshLiveSubTrackIdFromMpv();
     void requestRenderUpdate();
     void releaseGlContext();
     void applyPendingSubtitle();
+    void ensureLiveAssTempDir();
+    void cleanupRetiredLiveAssFiles();
+    void resetLiveSubState(bool removeActiveTrack);
     void cleanupMpv();
 
     mpv_handle* m_mpv{nullptr};
@@ -118,7 +123,11 @@ private:
     bool m_audioScrubEnabled{false};
     bool m_vocalFocusEnabled{false};
     bool m_scrubBurstActive{false};
-    bool m_subTrackAdded{false};
+    bool m_subVisible{true};
+    bool m_subAddInFlight{false};
+    bool m_hasPendingAssUpdate{false};
+    int64_t m_liveSubTrackId{-1};
+    int64_t m_activeSid{-1};
     int64_t m_positionMs{0};
     QElapsedTimer m_positionClock;
     QElapsedTimer m_scrubThrottleClock;
@@ -135,9 +144,15 @@ private:
     QString m_currentMediaPath;
     QString m_pendingMediaPath;
     QByteArray m_pendingAssUtf8;
-    static constexpr size_t kLiveAssSlotCount = 4;
-    std::array<std::unique_ptr<QTemporaryFile>, kLiveAssSlotCount> m_liveAssTempFiles;
-    size_t m_liveAssNextSlot{0};
+    std::unique_ptr<QTemporaryDir> m_liveAssTempDir;
+    uint64_t m_liveAssSeq{0};
+    uint64_t m_nextSubCmdUserdata{1000};
+    uint64_t m_inFlightSubAddUserdata{0};
+    QString m_activeLiveAssPath;
+    QString m_inFlightLiveAssPath;
+    QHash<uint64_t, QString> m_inFlightSubRemovePaths;
+    QStringList m_retiredLiveAssPaths;
+    QString m_lastSubDiagnostic;
 };
 
 } // namespace aegicut::media

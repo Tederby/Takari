@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPolygonF>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -344,6 +345,29 @@ void PrecisionAudioZoomWidget::setVerticalGain(double gain) {
     }
 }
 
+void PrecisionAudioZoomWidget::setSpectrogramColormap(SpectrogramColormap map) {
+    if (m_spectrogramCache.colormap() != map) {
+        m_spectrogramCache.setColormap(map);
+        update();
+    }
+}
+
+void PrecisionAudioZoomWidget::setSpectrogramGainDb(double gainDb) {
+    const double prev = m_spectrogramCache.gainDb();
+    m_spectrogramCache.setGainDb(gainDb);
+    if (std::abs(m_spectrogramCache.gainDb() - prev) > 1e-4) {
+        update();
+    }
+}
+
+void PrecisionAudioZoomWidget::setSpectrogramFloorDb(double floorDb) {
+    const double prev = m_spectrogramCache.floorDb();
+    m_spectrogramCache.setFloorDb(floorDb);
+    if (std::abs(m_spectrogramCache.floorDb() - prev) > 1e-4) {
+        update();
+    }
+}
+
 void PrecisionAudioZoomWidget::setShowSubLineDividers(bool show) {
     if (m_showDividers != show) {
         m_showDividers = show;
@@ -578,13 +602,51 @@ void PrecisionAudioZoomWidget::paintEvent(QPaintEvent* /*event*/) {
 
     const QRect waveRect(1, kSylHeaderH + 1, std::max(1, w - 2), std::max(1, h - kSylHeaderH - 2));
 
-    // 1. Spectrogram background (for Spectrogram or HybridOverlay modes) — cached QImage blit
-    if (m_spectrogramCache.isValid() &&
-        (m_displayMode == AudioZoomDisplayMode::Spectrogram || m_displayMode == AudioZoomDisplayMode::HybridOverlay)) {
+    // 1. Spectrogram background (opaque in both Spectrogram and HybridOverlay modes) — cached Indexed8 QImage blit
+    const bool showSpectrogram =
+        m_spectrogramCache.isValid() &&
+        (m_displayMode == AudioZoomDisplayMode::Spectrogram || m_displayMode == AudioZoomDisplayMode::HybridOverlay);
+    if (showSpectrogram) {
         const double viewStartSec = static_cast<double>(m_viewStartMs) / 1000.0;
         const double viewEndSec = static_cast<double>(m_viewEndMs) / 1000.0;
-        const double opacity = (m_displayMode == AudioZoomDisplayMode::HybridOverlay) ? 0.65 : 1.0;
-        m_spectrogramCache.draw(p, QRectF(waveRect), viewStartSec, viewEndSec, opacity);
+        m_spectrogramCache.draw(p, QRectF(waveRect), viewStartSec, viewEndSec, 1.0);
+
+        // 1b. Faint Hz reference gridlines positioned accurately on the log/mel axis
+        static constexpr std::array<std::pair<double, const char*>, 6> kFreqTicks = {{
+            {200.0, "200 Hz"},
+            {500.0, "500 Hz"},
+            {1000.0, "1 kHz"},
+            {2000.0, "2 kHz"},
+            {4000.0, "4 kHz"},
+            {8000.0, "8 kHz"}
+        }};
+        const double minHz = static_cast<double>(m_spectrogramCache.minHz());
+        const double maxHz = static_cast<double>(m_spectrogramCache.maxHz());
+        const bool logScale = m_spectrogramCache.isLogScale();
+
+        QFont hzFont = p.font();
+        hzFont.setPointSizeF(7.0);
+        p.setFont(hzFont);
+
+        for (const auto& [hz, label] : kFreqTicks) {
+            if (hz < minHz - 1.0 || hz > maxHz + 1.0) {
+                continue;
+            }
+            const double normY = logScale
+                                     ? core::hzToSpectrogramNormY(hz, minHz, maxHz)
+                                     : std::clamp((hz - minHz) / std::max(1.0, maxHz - minHz), 0.0, 1.0);
+            const int gy = static_cast<int>(
+                std::lround(static_cast<double>(waveRect.bottom()) - normY * static_cast<double>(waveRect.height()))
+            );
+            if (gy < waveRect.top() || gy > waveRect.bottom()) {
+                continue;
+            }
+            p.setPen(QColor(255, 255, 255, 30));
+            p.drawLine(waveRect.left(), gy, waveRect.right(), gy);
+            const int textY = std::clamp(gy - 2, waveRect.top() + 9, waveRect.bottom() - 2);
+            p.setPen(QColor(232, 238, 248, 130));
+            p.drawText(waveRect.right() - 48, textY - 9, 44, 11, Qt::AlignRight | Qt::AlignBottom, QString::fromLatin1(label));
+        }
     }
 
     // 2. VAD speech regions subtle shading (binary search to visible window)
@@ -625,13 +687,13 @@ void PrecisionAudioZoomWidget::paintEvent(QPaintEvent* /*event*/) {
         p.fillRect(lx1, waveRect.top(), lx2 - lx1, waveRect.height(), QColor(255, 178, 36, 22));
     }
 
-    // 5. PCM Waveform (for Waveform or HybridOverlay modes)
+    // 5. PCM Waveform (solid fill in Waveform mode; crisp polyline outline in HybridOverlay mode)
     if (m_audio && !m_audio->peakMax.empty()) {
-        if (m_displayMode == AudioZoomDisplayMode::Waveform || m_displayMode == AudioZoomDisplayMode::HybridOverlay) {
+        if (m_displayMode == AudioZoomDisplayMode::Waveform) {
             const int midY = waveRect.center().y();
             const double halfH = static_cast<double>(waveRect.height() - 10) * 0.5;
             const double peaksPerSec = static_cast<double>(m_audio->peaksPerSecond);
-            p.setPen((m_displayMode == AudioZoomDisplayMode::HybridOverlay) ? QColor(126, 232, 200, 195) : QColor(68, 178, 146));
+            p.setPen(QColor(68, 178, 146));
             for (int x = waveRect.left(); x < waveRect.right(); ++x) {
                 const double t0 = static_cast<double>(xToMs(x)) / 1000.0;
                 const double t1 = static_cast<double>(xToMs(x + 1)) / 1000.0;
@@ -655,6 +717,52 @@ void PrecisionAudioZoomWidget::paintEvent(QPaintEvent* /*event*/) {
             }
             p.setPen(QColor(46, 98, 84, 130));
             p.drawLine(waveRect.left(), midY, waveRect.right(), midY);
+        } else if (m_displayMode == AudioZoomDisplayMode::HybridOverlay) {
+            const double midY = static_cast<double>(waveRect.center().y());
+            const double halfH = static_cast<double>(waveRect.height() - 10) * 0.5;
+            const double peaksPerSec = static_cast<double>(m_audio->peaksPerSecond);
+
+            QPolygonF upperLine;
+            QPolygonF lowerLine;
+            const int reserveCount = std::max(0, waveRect.width());
+            upperLine.reserve(reserveCount);
+            lowerLine.reserve(reserveCount);
+
+            for (int x = waveRect.left(); x < waveRect.right(); ++x) {
+                const double t0 = static_cast<double>(xToMs(x)) / 1000.0;
+                const double t1 = static_cast<double>(xToMs(x + 1)) / 1000.0;
+                const size_t idx0 = static_cast<size_t>(std::max(0.0, t0 * peaksPerSec));
+                const size_t idx1 = std::min(
+                    m_audio->peakMax.size(),
+                    std::max(idx0 + 1, static_cast<size_t>(std::max(0.0, t1 * peaksPerSec)))
+                );
+                if (idx0 >= m_audio->peakMax.size()) break;
+                float mn = 0.0f;
+                float mx = 0.0f;
+                for (size_t k = idx0; k < idx1; ++k) {
+                    mn = std::min(mn, m_audio->peakMin[k]);
+                    mx = std::max(mx, m_audio->peakMax[k]);
+                }
+                const double scaledMx = std::clamp(static_cast<double>(mx) * m_verticalGain, -1.0, 1.0);
+                const double scaledMn = std::clamp(static_cast<double>(mn) * m_verticalGain, -1.0, 1.0);
+                const double xd = static_cast<double>(x);
+                upperLine.append(QPointF(xd, midY - scaledMx * halfH));
+                lowerLine.append(QPointF(xd, midY - scaledMn * halfH));
+            }
+
+            if (upperLine.size() >= 2) {
+                p.save();
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setPen(QPen(QColor(0, 0, 0, 150), 2.2));
+                p.drawPolyline(upperLine);
+                p.drawPolyline(lowerLine);
+                p.setPen(QPen(QColor(112, 245, 206, 235), 1.1));
+                p.drawPolyline(upperLine);
+                p.drawPolyline(lowerLine);
+                p.restore();
+            }
+            p.setPen(QColor(112, 245, 206, 75));
+            p.drawLine(waveRect.left(), static_cast<int>(std::lround(midY)), waveRect.right(), static_cast<int>(std::lround(midY)));
         }
     } else {
         p.setPen(QColor(96, 102, 118));
@@ -1061,6 +1169,56 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     transportRow->addWidget(frameBtn);
     root->addLayout(transportRow);
 
+    // Compact live spectrogram LUT control row (zero-FFT-cost dynamic colormap/gain/floor)
+    auto* specRow = new QHBoxLayout();
+    specRow->setSpacing(6);
+
+    auto* specMapLbl = new QLabel(QStringLiteral("Spec:"), this);
+    specMapLbl->setObjectName(QStringLiteral("subtleLabel"));
+    m_specColormapCombo = new QComboBox(this);
+    installWheelScrollGuard(m_specColormapCombo);
+    m_specColormapCombo->addItem(QStringLiteral("Aegisub Blue"), static_cast<int>(SpectrogramColormap::AegisubBlue));
+    m_specColormapCombo->addItem(QStringLiteral("Inferno"), static_cast<int>(SpectrogramColormap::Inferno));
+    m_specColormapCombo->addItem(QStringLiteral("Magma"), static_cast<int>(SpectrogramColormap::Magma));
+    m_specColormapCombo->addItem(QStringLiteral("Grayscale"), static_cast<int>(SpectrogramColormap::Grayscale));
+    m_specColormapCombo->setFixedWidth(104);
+    m_specColormapCombo->setToolTip(QStringLiteral("Perceptually uniform spectrogram colormap (instant LUT swap, no FFT recompute)"));
+
+    auto* gainLbl = new QLabel(QStringLiteral("Gain"), this);
+    gainLbl->setObjectName(QStringLiteral("subtleLabel"));
+    m_specGainSlider = new QSlider(Qt::Horizontal, this);
+    m_specGainSlider->setRange(-18, 24);
+    m_specGainSlider->setValue(0);
+    m_specGainSlider->setFixedWidth(84);
+    m_specGainSlider->setToolTip(QStringLiteral("Spectrogram brightness gain in dB (live LUT update)"));
+    m_specGainValueLabel = new QLabel(QStringLiteral("0 dB"), this);
+    m_specGainValueLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_specGainValueLabel->setFixedWidth(36);
+
+    auto* floorLbl = new QLabel(QStringLiteral("Floor"), this);
+    floorLbl->setObjectName(QStringLiteral("subtleLabel"));
+    m_specFloorSlider = new QSlider(Qt::Horizontal, this);
+    m_specFloorSlider->setRange(-90, -24);
+    m_specFloorSlider->setValue(-90);
+    m_specFloorSlider->setFixedWidth(84);
+    m_specFloorSlider->setToolTip(QStringLiteral("Spectrogram noise floor / contrast cutoff in dB (live LUT update)"));
+    m_specFloorValueLabel = new QLabel(QStringLiteral("-90 dB"), this);
+    m_specFloorValueLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_specFloorValueLabel->setFixedWidth(42);
+
+    specRow->addWidget(specMapLbl);
+    specRow->addWidget(m_specColormapCombo);
+    specRow->addSpacing(6);
+    specRow->addWidget(gainLbl);
+    specRow->addWidget(m_specGainSlider);
+    specRow->addWidget(m_specGainValueLabel);
+    specRow->addSpacing(6);
+    specRow->addWidget(floorLbl);
+    specRow->addWidget(m_specFloorSlider);
+    specRow->addWidget(m_specFloorValueLabel);
+    specRow->addStretch();
+    root->addLayout(specRow);
+
     // ===== BOTTOM HALF: 2-MODE WORKBENCH TABS (ALL SCROLLABLE & COMPACT) =====
     m_tabs = new QTabWidget(this);
 
@@ -1307,6 +1465,28 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     connect(m_specModeBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::cycleAudioDisplayMode);
     connect(m_gainSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double g) {
         if (m_zoomedAudio) m_zoomedAudio->setVerticalGain(g);
+    });
+    connect(m_specColormapCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx < 0) return;
+        const auto map = static_cast<SpectrogramColormap>(m_specColormapCombo->itemData(idx).toInt());
+        if (m_zoomedAudio) m_zoomedAudio->setSpectrogramColormap(map);
+        emit spectrogramColormapChanged(map);
+    });
+    connect(m_specGainSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_specGainValueLabel) {
+            m_specGainValueLabel->setText(QStringLiteral("%1%2 dB").arg(val > 0 ? QStringLiteral("+") : QString()).arg(val));
+        }
+        const double db = static_cast<double>(val);
+        if (m_zoomedAudio) m_zoomedAudio->setSpectrogramGainDb(db);
+        emit spectrogramGainDbChanged(db);
+    });
+    connect(m_specFloorSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_specFloorValueLabel) {
+            m_specFloorValueLabel->setText(QStringLiteral("%1 dB").arg(val));
+        }
+        const double db = static_cast<double>(val);
+        if (m_zoomedAudio) m_zoomedAudio->setSpectrogramFloorDb(db);
+        emit spectrogramFloorDbChanged(db);
     });
     connect(frameBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::frameLyricOnTimelineRequested);
 

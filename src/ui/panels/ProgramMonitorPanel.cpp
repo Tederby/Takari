@@ -1,4 +1,5 @@
 #include "ui/panels/ProgramMonitorPanel.hpp"
+#include "ui/app/KeymapRegistry.hpp"
 
 #include "core/AssTime.hpp"
 
@@ -25,6 +26,30 @@
 namespace aegicut::ui {
 
 namespace {
+
+constexpr int kVisualRailWidth = 30;
+constexpr int kVisualRailBtnSize = 24;
+
+constexpr std::array<AppTool, 6> kMonitorVisualTools{{
+    AppTool::VisualPosition,
+    AppTool::VisualScale,
+    AppTool::VisualRotateOrigin,
+    AppTool::VisualRectClip,
+    AppTool::VisualEyedropper,
+    AppTool::Hand,
+}};
+
+ShortcutAction monitorShortcutAction(AppTool tool) noexcept {
+    switch (tool) {
+        case AppTool::VisualPosition: return ShortcutAction::ToolVisualPosition;
+        case AppTool::VisualScale: return ShortcutAction::ToolVisualScale;
+        case AppTool::VisualRotateOrigin: return ShortcutAction::ToolVisualRotateOrigin;
+        case AppTool::VisualRectClip: return ShortcutAction::ToolVisualRectClip;
+        case AppTool::VisualEyedropper: return ShortcutAction::ToolVisualEyedropper;
+        case AppTool::Hand: return ShortcutAction::ToolHand;
+        default: return ShortcutAction::ToolVisualPosition;
+    }
+}
 
 QString formatAudioTrackLabel(const media::AudioTrackInfo& track) {
     QString label = QStringLiteral("A%1").arg(track.mpvTrackId);
@@ -243,7 +268,16 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     safeBtn->setProperty("compact", true);
     safeBtn->setToolTip(QStringLiteral("Toggle Action Safe (90%) and Title Safe (80%) broadcast margins"));
 
+    m_visualToolsToggleBtn = new QPushButton(QStringLiteral("Tools"), this);
+    m_visualToolsToggleBtn->setObjectName(QStringLiteral("monitorToolsToggleBtn"));
+    m_visualToolsToggleBtn->setCheckable(true);
+    m_visualToolsToggleBtn->setChecked(false);
+    m_visualToolsToggleBtn->setProperty("compact", true);
+    m_visualToolsToggleBtn->setToolTip(QStringLiteral("Toggle Visual Typesetting Tool Rail (P, Y, R, Shift+C, E, H)"));
+    connect(m_visualToolsToggleBtn, &QPushButton::toggled, this, &ProgramMonitorPanel::setVisualToolRailExpanded);
+
     topBar->addWidget(m_resolutionBadge, 1);
+    topBar->addWidget(m_visualToolsToggleBtn);
     topBar->addWidget(safeBtn);
 
     // Compact contextual options strip shown only when an on-video Visual Tool with sub-options is active
@@ -381,7 +415,58 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     frameLayout->addWidget(m_viewportStack, 0, 0);
     frameLayout->addWidget(m_visualOverlay, 0, 0);
     m_visualOverlay->raise();
-    rootLayout->addWidget(m_viewportFrame, 1);
+
+    // Frameless 30px-wide collapsible vertical rail for Visual Typesetting tools (left edge of viewport)
+    m_visualToolRail = new QWidget(this);
+    m_visualToolRail->setObjectName(QStringLiteral("visualToolRail"));
+    m_visualToolRail->setFixedWidth(kVisualRailWidth);
+    auto* railLayout = new QVBoxLayout(m_visualToolRail);
+    railLayout->setContentsMargins(2, 4, 2, 4);
+    railLayout->setSpacing(2);
+
+    m_visualToolGroup = new QButtonGroup(this);
+    m_visualToolGroup->setExclusive(true);
+
+    for (size_t i = 0; i < kMonitorVisualTools.size(); ++i) {
+        if (i == 5) {
+            auto* div = new QFrame(m_visualToolRail);
+            div->setObjectName(QStringLiteral("visualToolRailDivider"));
+            div->setFrameShape(QFrame::HLine);
+            div->setFixedHeight(1);
+            railLayout->addWidget(div);
+        }
+        const AppTool tool = kMonitorVisualTools[i];
+        const auto& meta = appToolMeta(tool);
+        auto* btn = new QPushButton(m_visualToolRail);
+        btn->setCheckable(true);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setProperty("visualRailTool", true);
+        btn->setFixedSize(kVisualRailBtnSize, kVisualRailBtnSize);
+        btn->setIcon(QIcon(QString::fromLatin1(meta.iconResource)));
+        btn->setIconSize(QSize(14, 14));
+        btn->setToolTip(QStringLiteral("<b>%1</b> (%2)<br>%3")
+                            .arg(QString::fromLatin1(meta.label),
+                                 QString::fromLatin1(meta.defaultShortcut),
+                                 QString::fromLatin1(meta.tooltip)));
+        m_visualToolButtons[i] = btn;
+        m_visualToolGroup->addButton(btn, static_cast<int>(tool));
+        railLayout->addWidget(btn, 0, Qt::AlignHCenter);
+    }
+    railLayout->addStretch(1);
+    m_visualToolRail->setVisible(false);
+
+    connect(m_visualToolGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        const auto tool = static_cast<AppTool>(id);
+        m_activeAppTool = tool;
+        emit appToolSelected(tool);
+    });
+
+    auto* viewportRow = new QHBoxLayout();
+    viewportRow->setContentsMargins(0, 0, 0, 0);
+    viewportRow->setSpacing(0);
+    viewportRow->addWidget(m_visualToolRail);
+    viewportRow->addWidget(m_viewportFrame, 1);
+    rootLayout->addLayout(viewportRow, 1);
 
     connect(m_posMoveToggleBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::togglePosMoveOnActiveLine);
     connect(m_clipInvBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::toggleClipInverseOnActiveLine);
@@ -660,6 +745,75 @@ void ProgramMonitorPanel::setVisualToolMode(VisualToolMode mode) {
     if (m_clipInvBtn) m_clipInvBtn->setVisible(mode == VisualToolMode::RectClip);
     if (m_clipClearBtn) m_clipClearBtn->setVisible(mode == VisualToolMode::RectClip);
     if (m_eyedropperChannelCombo) m_eyedropperChannelCombo->setVisible(mode == VisualToolMode::Eyedropper);
+    if (mode != VisualToolMode::Off && !m_visualToolRailExpanded) {
+        setVisualToolRailExpanded(true);
+    }
+}
+
+void ProgramMonitorPanel::setActiveAppTool(AppTool tool) {
+    m_activeAppTool = tool;
+    if (m_visualToolGroup) {
+        const QSignalBlocker blocker(m_visualToolGroup);
+        bool matched = false;
+        for (size_t i = 0; i < kMonitorVisualTools.size(); ++i) {
+            if (kMonitorVisualTools[i] == tool && m_visualToolButtons[i]) {
+                m_visualToolGroup->setExclusive(true);
+                m_visualToolButtons[i]->setChecked(true);
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            if (auto* checked = m_visualToolGroup->checkedButton()) {
+                m_visualToolGroup->setExclusive(false);
+                checked->setChecked(false);
+                m_visualToolGroup->setExclusive(true);
+            }
+        }
+    }
+    if (isVisualAppTool(tool) && !m_visualToolRailExpanded) {
+        setVisualToolRailExpanded(true);
+    }
+}
+
+void ProgramMonitorPanel::updateToolTooltips(const KeymapRegistry& keymap) {
+    for (size_t i = 0; i < kMonitorVisualTools.size(); ++i) {
+        if (!m_visualToolButtons[i]) {
+            continue;
+        }
+        const AppTool tool = kMonitorVisualTools[i];
+        const auto& meta = appToolMeta(tool);
+        QString sc = keymap.shortcutHint(monitorShortcutAction(tool));
+        if (sc.isEmpty()) {
+            sc = QString::fromLatin1(meta.defaultShortcut);
+        }
+        m_visualToolButtons[i]->setToolTip(
+            QStringLiteral("<b>%1</b> (%2)<br>%3")
+                .arg(QString::fromLatin1(meta.label),
+                     sc,
+                     QString::fromLatin1(meta.tooltip))
+        );
+    }
+}
+
+void ProgramMonitorPanel::setVisualToolRailExpanded(bool expanded) {
+    m_visualToolRailExpanded = expanded;
+    if (m_visualToolRail) {
+        m_visualToolRail->setVisible(expanded);
+    }
+    if (m_visualToolsToggleBtn) {
+        const QSignalBlocker b(m_visualToolsToggleBtn);
+        m_visualToolsToggleBtn->setChecked(expanded);
+    }
+}
+
+QPushButton* ProgramMonitorPanel::visualToolButton(AppTool tool) const noexcept {
+    for (size_t i = 0; i < kMonitorVisualTools.size(); ++i) {
+        if (kMonitorVisualTools[i] == tool) {
+            return m_visualToolButtons[i];
+        }
+    }
+    return nullptr;
 }
 
 void ProgramMonitorPanel::setPreviewSubtitleText(const QString& text) {

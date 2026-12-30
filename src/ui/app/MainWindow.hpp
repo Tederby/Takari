@@ -173,6 +173,7 @@ public:
     [[nodiscard]] WorkspacePreset activeWorkspace() const noexcept { return m_workspace; }
     void resetActiveWorkspaceLayout();
     void setActiveTool(AppTool tool);
+    void updateToolTooltips();
     [[nodiscard]] AppTool activeTool() const noexcept { return m_activeTool; }
     [[nodiscard]] std::span<const DockEntry> allDocks() const noexcept { return m_dockEntries; }
 

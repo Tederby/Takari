@@ -1,18 +1,25 @@
 #pragma once
 
+#include "ui/app/AppTool.hpp"
 #include "ui/panels/TimelineCanvas.hpp"
 
+#include <QAction>
+#include <QButtonGroup>
 #include <QPushButton>
+#include <QToolButton>
 #include <QUndoStack>
 #include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <set>
 #include <vector>
 
 namespace aegicut::ui {
+
+class KeymapRegistry;
 
 class TimelinePanel : public QWidget {
     Q_OBJECT
@@ -28,6 +35,14 @@ public:
 
     void setTool(TimelineTool tool);
     [[nodiscard]] TimelineTool tool() const noexcept;
+    void setActiveAppTool(AppTool tool);
+    [[nodiscard]] AppTool activeAppTool() const noexcept { return m_activeAppTool; }
+    void updateToolTooltips(const KeymapRegistry& keymap);
+    [[nodiscard]] QWidget* toolStripWidget() const noexcept { return m_toolStrip; }
+    [[nodiscard]] QPushButton* toolButton(AppTool tool) const noexcept;
+    [[nodiscard]] QToolButton* trimMenuButton() const noexcept { return m_trimMenuBtn; }
+    [[nodiscard]] bool areSecondaryTrimToolsCollapsed() const noexcept { return m_trimToolsCollapsed; }
+
     void setSnappingEnabled(bool enabled);
     void toggleSnapping();
     void setSelectionFollowsPlayhead(bool enabled);
@@ -74,6 +89,7 @@ public:
     [[nodiscard]] TimelineZoomScrollBar* zoomScrollBar() const noexcept { return m_zoomScrollBar; }
 
 signals:
+    void appToolSelected(aegicut::ui::AppTool tool);
     void playheadScrubbed(int64_t ms);
     void playheadScrubFinished(int64_t ms);
     void followTargetLayerChanged(int assLayer);
@@ -100,12 +116,28 @@ signals:
     void clipToggleCommentRequested();
     void clipAssignStyleRequested(const QString& styleName);
 
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+
 private:
     void syncScrollBar();
     void updateFollowButtonForKaraokeMode();
+    void updateTrimToolCollapse(int panelWidth);
+    void updateTrimMenuButtonState();
+    void clampAudioLaneForHeight(int panelHeight);
 
     TimelineCanvasWidget* m_canvas{nullptr};
     TimelineZoomScrollBar* m_zoomScrollBar{nullptr};
+
+    // Surface-local NLE tool strip (left side of headerBar)
+    QWidget* m_toolStrip{nullptr};
+    QButtonGroup* m_toolGroup{nullptr};
+    std::array<QPushButton*, 9> m_toolButtons{};
+    std::array<QAction*, 4> m_trimMenuActions{};
+    QToolButton* m_trimMenuBtn{nullptr};
+    AppTool m_activeAppTool{AppTool::Select};
+    bool m_trimToolsCollapsed{false};
+    int m_unclampedAudioLaneHeight{-1};
 
     // Top Header Controls
     QPushButton* m_snapBtn{nullptr};

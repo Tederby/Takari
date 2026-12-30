@@ -15,8 +15,23 @@
 #include <iterator>
 #include <limits>
 #include <set>
+#include <unordered_map>
 
 namespace aegicut::ui {
+
+namespace {
+
+struct LiveAssSyncCacheEntry {
+    std::string lastSerialized;
+    bool hasValue{false};
+};
+
+std::unordered_map<const MainWindow*, LiveAssSyncCacheEntry>& liveAssSyncCache() {
+    static std::unordered_map<const MainWindow*, LiveAssSyncCacheEntry> s_cache;
+    return s_cache;
+}
+
+} // namespace
 
 void MainWindow::clearLoopRange() {
     m_loopInMs = -1;
@@ -198,6 +213,7 @@ bool MainWindow::openMediaFile(const QString& filePath) {
     addRecentFile(filePath);
     updateWindowTitle();
     m_audioExtractor->analyzeFile(filePath);
+    liveAssSyncCache().erase(this);
     scheduleLiveAssSync();
     statusBar()->showMessage(QStringLiteral("Loaded media: %1").arg(QFileInfo(filePath).fileName()), 4000);
     return true;
@@ -287,7 +303,7 @@ void MainWindow::syncLiveAssToPlayer() {
             ? *m_luaPreviewDoc
             : m_model->document();
 
-    // Respect hidden track toggles (Eyeball) in live preview without mutating the document
+    // Respect hidden track toggles (Eyeball) in live preview without copying or mutating the document
     const auto& hidden = (m_timeline && m_timeline->canvas())
                              ? m_timeline->canvas()->hiddenLayers()
                              : std::set<int>{};
@@ -295,16 +311,23 @@ void MainWindow::syncLiveAssToPlayer() {
     if (hidden.empty()) {
         serialized = sourceDoc.serialize();
     } else {
-        core::AssDocument previewDoc = sourceDoc;
-        for (size_t i = 0; i < previewDoc.eventCount(); ++i) {
-            auto ev = previewDoc.eventAt(i);
-            if (hidden.contains(ev.layer) && ev.type == core::AssEventType::Dialogue) {
-                ev.type = core::AssEventType::Comment;
-                previewDoc.setEvent(i, std::move(ev));
-            }
-        }
-        serialized = previewDoc.serialize();
+        serialized = sourceDoc.serializeSkippingEvents([&hidden](const core::AssEvent& ev) {
+            return ev.type == core::AssEventType::Dialogue && hidden.contains(ev.layer);
+        });
     }
+
+    auto& cache = liveAssSyncCache()[this];
+    const bool isDragging =
+        m_timeline && m_timeline->canvas() && m_timeline->canvas()->isDraggingClipsOrMarquee();
+    if (isDragging && cache.hasValue && cache.lastSerialized == serialized) {
+        return;
+    }
+    if (cache.hasValue && cache.lastSerialized == serialized) {
+        return;
+    }
+
+    cache.lastSerialized = serialized;
+    cache.hasValue = true;
     m_programMonitor->updateAssSubtitleContent(QByteArray(serialized.data(), static_cast<qsizetype>(serialized.size())));
 }
 

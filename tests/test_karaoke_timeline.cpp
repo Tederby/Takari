@@ -779,3 +779,85 @@ TEST(AudioSyncAnalyzerTest, OnsetsVadChorusCloneAndLinearDrift) {
     EXPECT_EQ(doc.eventAt(0).start.milliseconds(), 1500);
     EXPECT_EQ(doc.eventAt(1).start.milliseconds(), 4800);
 }
+
+TEST(AudioSyncAnalyzerTest, VocalBandEnergyDecoupling) {
+    // 100 cols/s (10 ms hop) for 4 seconds = 400 cols.
+    // Deliberately leave spectrogramData completely EMPTY to prove zero reliance on bin indices.
+    constexpr int kColsPerSec = 100;
+    constexpr size_t kCols = 400;
+    std::vector<float> vocalEnergy(kCols, 0.03f);
+
+    auto paintVocal = [&](int64_t startMs, int64_t durMs, float val) {
+        const size_t c0 = static_cast<size_t>((startMs * kColsPerSec) / 1000);
+        const size_t c1 = std::min(kCols, static_cast<size_t>(((startMs + durMs) * kColsPerSec) / 1000));
+        for (size_t c = c0; c < c1; ++c) {
+            vocalEnergy[c] = val;
+        }
+    };
+
+    paintVocal(500, 250, 0.85f);
+    paintVocal(850, 250, 0.90f);
+    paintVocal(1200, 300, 0.80f);
+    paintVocal(2500, 600, 0.88f);
+
+    AudioFeatureView view;
+    view.durationMs = 4000;
+    view.spectrogramBins = 128;
+    view.spectrogramColsPerSecond = kColsPerSec;
+    view.vocalBandEnergy = vocalEnergy;
+
+    EXPECT_TRUE(view.hasVocalBandEnergy());
+    EXPECT_FALSE(view.hasSpectrogram());
+
+    // Direct band energy sampling
+    EXPECT_NEAR(sampleAudioBandEnergy(view, 600, "vocal"), 0.85, 1e-5);
+    EXPECT_NEAR(sampleAudioBandEnergy(view, 2000, "vocal"), 0.03, 1e-5);
+
+    // Onset detection operates directly on vocalBandEnergy
+    const auto onsets = detectVocalOnsets(view, 400, 1600, 0.6, 150);
+    ASSERT_GE(onsets.size(), 2u);
+    EXPECT_LE(std::abs(onsets.front() - 500), 20);
+
+    // VAD detects 2 speech regions purely from vocalBandEnergy
+    const auto regions = detectSpeechRegions(view, 0.5, 120, 200);
+    ASSERT_EQ(regions.size(), 2u);
+    EXPECT_LE(std::abs(regions[0].startMs - 500), 20);
+    EXPECT_LE(std::abs(regions[1].startMs - 2500), 20);
+}
+
+TEST(AudioSyncAnalyzerTest, MelBinFrequencyMappingMonotonicAndBounded) {
+    constexpr int kNumBins = 128;
+    constexpr double kMinHz = 80.0;
+    constexpr double kMaxHz = 8000.0;
+
+    double prevHz = -1.0;
+    double prevNormY = -1.0;
+    for (int b = 0; b < kNumBins; ++b) {
+        const double hz = spectrogramBinCenterHz(b, kNumBins, kMinHz, kMaxHz);
+        EXPECT_GE(hz, kMinHz);
+        EXPECT_LE(hz, kMaxHz);
+        EXPECT_GT(hz, prevHz);
+
+        const double normY = hzToSpectrogramNormY(hz, kMinHz, kMaxHz);
+        EXPECT_GE(normY, 0.0);
+        EXPECT_LE(normY, 1.0);
+        EXPECT_GT(normY, prevNormY);
+
+        // Round-trip inverse check
+        EXPECT_NEAR(melToHz(hzToMel(hz)), hz, 1e-6);
+
+        prevHz = hz;
+        prevNormY = normY;
+    }
+
+    EXPECT_NEAR(spectrogramBinCenterHz(0, kNumBins, kMinHz, kMaxHz), kMinHz, 1e-6);
+    EXPECT_NEAR(spectrogramBinCenterHz(kNumBins - 1, kNumBins, kMinHz, kMaxHz), kMaxHz, 1e-6);
+    EXPECT_NEAR(hzToSpectrogramNormY(kMinHz, kMinHz, kMaxHz), 0.0, 1e-6);
+    EXPECT_NEAR(hzToSpectrogramNormY(kMaxHz, kMinHz, kMaxHz), 1.0, 1e-6);
+    // Reference ticks must be strictly ordered on the Mel axis
+    EXPECT_LT(hzToSpectrogramNormY(200.0, kMinHz, kMaxHz), hzToSpectrogramNormY(500.0, kMinHz, kMaxHz));
+    EXPECT_LT(hzToSpectrogramNormY(500.0, kMinHz, kMaxHz), hzToSpectrogramNormY(1000.0, kMinHz, kMaxHz));
+    EXPECT_LT(hzToSpectrogramNormY(1000.0, kMinHz, kMaxHz), hzToSpectrogramNormY(2000.0, kMinHz, kMaxHz));
+    EXPECT_LT(hzToSpectrogramNormY(2000.0, kMinHz, kMaxHz), hzToSpectrogramNormY(4000.0, kMinHz, kMaxHz));
+    EXPECT_LT(hzToSpectrogramNormY(4000.0, kMinHz, kMaxHz), hzToSpectrogramNormY(8000.0, kMinHz, kMaxHz));
+}

@@ -3,6 +3,8 @@
 #include "core/AssDocument.hpp"
 #include "core/KaraokeEngine.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -11,14 +13,56 @@
 
 namespace aegicut::core {
 
+// Standard HTK Mel scale conversions (pure C++20, zero media/Qt deps).
+[[nodiscard]] inline double hzToMel(double hz) noexcept {
+    return 2595.0 * std::log10(1.0 + std::max(0.0, hz) / 700.0);
+}
+
+[[nodiscard]] inline double melToHz(double mel) noexcept {
+    return 700.0 * (std::pow(10.0, std::max(0.0, mel) / 2595.0) - 1.0);
+}
+
+// Center frequency (Hz) for spectrogram bin `bin` in [0, numBins - 1] on a uniform Mel scale.
+[[nodiscard]] inline double spectrogramBinCenterHz(
+    int bin,
+    int numBins,
+    double minHz = 80.0,
+    double maxHz = 8000.0
+) noexcept {
+    if (numBins <= 1) {
+        return minHz;
+    }
+    const double hiHz = std::max(minHz, maxHz);
+    const double melMin = hzToMel(minHz);
+    const double melMax = hzToMel(hiHz);
+    const double frac = std::clamp(static_cast<double>(bin) / static_cast<double>(numBins - 1), 0.0, 1.0);
+    return std::clamp(melToHz(melMin + frac * (melMax - melMin)), minHz, hiHz);
+}
+
+// Normalized vertical position [0.0 = minHz (bottom) .. 1.0 = maxHz (top)] on a uniform Mel scale.
+[[nodiscard]] inline double hzToSpectrogramNormY(
+    double hz,
+    double minHz = 80.0,
+    double maxHz = 8000.0
+) noexcept {
+    const double melMin = hzToMel(minHz);
+    const double melMax = hzToMel(std::max(minHz, maxHz));
+    const double denom = melMax - melMin;
+    if (denom <= 1e-9) {
+        return 0.0;
+    }
+    return std::clamp((hzToMel(hz) - melMin) / denom, 0.0, 1.0);
+}
+
 // Non-owning view over audio waveform peaks and compact FFT spectrogram (pure C++20, zero media/Qt deps).
 struct AudioFeatureView {
     int64_t durationMs{0};
     int peaksPerSecond{200};
     std::span<const float> peakMax;
-    int spectrogramBins{64};
-    int spectrogramColsPerSecond{50};
+    int spectrogramBins{128};
+    int spectrogramColsPerSecond{100};
     std::span<const uint8_t> spectrogramData; // column-major: col * spectrogramBins + bin
+    std::span<const float> vocalBandEnergy;   // optional: 1 value per col (~300Hz-3500Hz linear FFT energy [0..1])
     int sampleRateHz{16000};                  // FFT analysis sample rate (Nyquist = sampleRateHz / 2)
 
     [[nodiscard]] bool hasPeaks() const noexcept {
@@ -27,6 +71,9 @@ struct AudioFeatureView {
     [[nodiscard]] bool hasSpectrogram() const noexcept {
         return spectrogramBins > 0 && spectrogramColsPerSecond > 0 &&
                spectrogramData.size() >= static_cast<size_t>(spectrogramBins);
+    }
+    [[nodiscard]] bool hasVocalBandEnergy() const noexcept {
+        return spectrogramColsPerSecond > 0 && !vocalBandEnergy.empty();
     }
 };
 
