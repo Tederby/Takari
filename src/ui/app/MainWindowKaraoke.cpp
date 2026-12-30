@@ -22,8 +22,51 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <string_view>
+#include <vector>
 
 namespace aegicut::ui {
+
+namespace {
+
+// Returns the starting byte offset of each UTF-8 codepoint in `utf8`.
+std::vector<size_t> utf8CodepointOffsets(std::string_view utf8) {
+    std::vector<size_t> offsets;
+    offsets.reserve(utf8.size());
+    size_t i = 0;
+    while (i < utf8.size()) {
+        offsets.push_back(i);
+        const unsigned char lead = static_cast<unsigned char>(utf8[i]);
+        size_t len = 1;
+        if ((lead & 0x80u) == 0x00u) {
+            len = 1;
+        } else if ((lead & 0xE0u) == 0xC0u) {
+            len = 2;
+        } else if ((lead & 0xF0u) == 0xE0u) {
+            len = 3;
+        } else if ((lead & 0xF8u) == 0xF0u) {
+            len = 4;
+        }
+        size_t adv = 1;
+        while (adv < len && (i + adv) < utf8.size() &&
+               (static_cast<unsigned char>(utf8[i + adv]) & 0xC0u) == 0x80u) {
+            ++adv;
+        }
+        i += adv;
+    }
+    return offsets;
+}
+
+// Returns the byte offset at the UTF-8 codepoint midpoint (count / 2), or 0 if < 2 codepoints.
+size_t utf8CodepointMidpointByteOffset(std::string_view utf8) {
+    const auto offsets = utf8CodepointOffsets(utf8);
+    if (offsets.size() < 2) {
+        return 0;
+    }
+    return offsets[offsets.size() / 2];
+}
+
+} // namespace
 
 void MainWindow::addTimelineMarker() {
     m_timeline->addMarkerAt(m_playheadMs);
@@ -89,6 +132,14 @@ void MainWindow::handleKaraokeHoldRelease() {
     if (!m_karaokeSession.isActive() || !m_timeline || !m_timeline->isKaraokeTapMode()) {
         return;
     }
+    if (m_karaokeSession.isComplete()) {
+        return;
+    }
+    const size_t minTaps = m_karaokeSession.isStartAnchored() ? 1u : 0u;
+    if (m_karaokeSession.tapCount() <= minTaps) {
+        return;
+    }
+
     const int64_t rawMs = (m_programMonitor && m_programMonitor->isMediaLoaded())
                               ? m_programMonitor->precisePositionMs()
                               : m_playheadMs;
@@ -96,7 +147,46 @@ void MainWindow::handleKaraokeHoldRelease() {
                                       ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
                                       : 0;
     const int64_t relMs = std::max<int64_t>(0, rawMs + latencyOffset);
-    (void)m_karaokeSession.holdReleaseTap(core::AssTime(relMs), 120);
+
+    // Releasing [T] while holding the final syllable commits the line end and advances cleanly.
+    if (m_karaokeSession.tapCount() == m_karaokeSession.syllableCount()) {
+        const auto lastTap = m_karaokeSession.lastTapTime();
+        if (!lastTap.has_value() || relMs <= lastTap->milliseconds() + 10) {
+            statusBar()->showMessage(
+                QStringLiteral("Hold release too short (<=10ms) — hold [T] longer or press Shift+T to finish"),
+                1800
+            );
+            return;
+        }
+        if (m_karaokeSession.finalize(core::AssTime(relMs))) {
+            if (m_audioSyncWorkbench && m_audioSyncWorkbench->zoomedAudio()) {
+                m_audioSyncWorkbench->zoomedAudio()->clearPendingHoldRelease();
+            }
+            m_timeline->updateKaraokeHud(m_karaokeSession);
+            syncKaraokeSessionToModel(QStringLiteral("Karaoke Hold Release (Finalize)"), true);
+            if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
+                m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
+                scheduleLuaLivePreview();
+            }
+            advanceKaraokeToNextLine();
+        }
+        return;
+    }
+
+    if (!m_karaokeSession.holdReleaseTap(core::AssTime(relMs), 120)) {
+        statusBar()->showMessage(QStringLiteral("Hold release ignored (<=10ms after tap)"), 1500);
+        return;
+    }
+
+    m_timeline->updateKaraokeHud(m_karaokeSession);
+    if (m_audioSyncWorkbench && m_audioSyncWorkbench->zoomedAudio()) {
+        m_audioSyncWorkbench->zoomedAudio()->setPendingHoldReleaseMs(relMs);
+    }
+    statusBar()->showMessage(
+        QStringLiteral("Hold released at %1 — rest >=120ms before next [T] inserts silent gap")
+            .arg(QString::fromStdString(core::AssTime(relMs).toString())),
+        2000
+    );
 }
 
 void MainWindow::addMarkerOrTapKaraoke() {
@@ -454,7 +544,7 @@ void MainWindow::handleAudioLineBoundsDragged(int64_t newStartMs, int64_t newEnd
     }
     if (!finalCommit) {
         if (m_audioSyncWorkbench) {
-            m_audioSyncWorkbench->setActiveLineInfo(newStartMs, newEndMs, -1, -1);
+            m_audioSyncWorkbench->updateActiveLineBoundsPreview(newStartMs, newEndMs);
         }
         return;
     }
@@ -482,7 +572,11 @@ void MainWindow::handleInlineSplitAtTime(int64_t timeMs) {
     for (size_t i = 0; i < syls.size() && i < taps.size(); ++i) {
         const int64_t t0 = taps[i].milliseconds();
         const int64_t t1 = (i + 1 < taps.size()) ? taps[i + 1].milliseconds() : m_karaokeSession.effectiveEnd().milliseconds();
-        if (timeMs >= t0 && timeMs < t1 && syls[i].size() >= 2) {
+        if (timeMs >= t0 && timeMs < t1) {
+            if (utf8CodepointMidpointByteOffset(syls[i]) == 0) {
+                statusBar()->showMessage(QStringLiteral("Unit #%1 has fewer than 2 characters to split").arg(i + 1), 1800);
+                return;
+            }
             handleUnitSplitAtIndex(static_cast<int>(i));
             return;
         }
@@ -505,21 +599,9 @@ void MainWindow::handleUnitSplitAtIndex(int unitIndex) {
         return;
     }
     const std::string& tok = m_karaokeSession.syllables()[idx];
-    if (tok.size() < 2) {
-        return;
-    }
-    // Find UTF-8 codepoint boundary closest to midpoint
-    size_t mid = tok.size() / 2;
-    while (mid < tok.size() && (static_cast<unsigned char>(tok[mid]) & 0xC0u) == 0x80u) {
-        ++mid;
-    }
+    const size_t mid = utf8CodepointMidpointByteOffset(tok);
     if (mid == 0 || mid >= tok.size()) {
-        mid = tok.size() / 2;
-        while (mid > 0 && (static_cast<unsigned char>(tok[mid]) & 0xC0u) == 0x80u) {
-            --mid;
-        }
-    }
-    if (mid == 0 || mid >= tok.size()) {
+        statusBar()->showMessage(QStringLiteral("Unit #%1 has fewer than 2 characters to split").arg(unitIndex + 1), 1800);
         return;
     }
     if (m_karaokeSession.splitSyllableAt(idx, mid)) {

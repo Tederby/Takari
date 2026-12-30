@@ -280,6 +280,15 @@ private:
     [[nodiscard]] int hitTestMarker(const QPoint& pos) const;
     [[nodiscard]] int hitTestHeaderLayer(const QPoint& pos) const;
     [[nodiscard]] bool handleTrackHeaderClick(const QPoint& pos);
+    [[nodiscard]] double maxViewStartSeconds() const;
+    void clampViewStart();
+    [[nodiscard]] int64_t snapTime(
+        int64_t rawMs,
+        const std::set<int>& ignoreRows,
+        bool snapEnabled,
+        bool includePlayhead = true,
+        int64_t* snappedTargetOut = nullptr
+    ) const;
     [[nodiscard]] int64_t applySnap(int64_t rawMs, const std::set<int>& ignoreRows, int64_t* snappedTargetOut = nullptr) const;
     [[nodiscard]] bool shouldRenderKaraokeDividers() const noexcept;
     [[nodiscard]] int assLayerAtY(int y) const;

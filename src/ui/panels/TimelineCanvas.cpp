@@ -69,7 +69,7 @@ void TimelineZoomScrollBar::setViewRange(double totalSec, double viewStartSec, d
     m_visibleSec = std::clamp(visibleSec, 0.5, m_totalSec);
     const double maxStart = (m_visibleSec >= m_totalSec - 1e-3)
                                 ? 0.0
-                                : std::max(0.0, m_totalSec - m_visibleSec * 0.25);
+                                : std::max(0.0, m_totalSec - m_visibleSec);
     m_viewStartSec = std::clamp(viewStartSec, 0.0, maxStart);
     update();
 }
@@ -179,7 +179,8 @@ void TimelineZoomScrollBar::mousePressEvent(QMouseEvent* event) {
         0.0,
         1.0
     );
-    const double targetStart = std::max(0.0, frac * m_totalSec - m_visibleSec * 0.5);
+    const double maxStart = std::max(0.0, m_totalSec - m_visibleSec);
+    const double targetStart = std::clamp(frac * m_totalSec - m_visibleSec * 0.5, 0.0, maxStart);
     emit viewRangeRequested(targetStart, m_visibleSec);
     event->accept();
 }
@@ -195,7 +196,7 @@ void TimelineZoomScrollBar::mouseMoveEvent(QMouseEvent* event) {
         constexpr double kMinVisibleSec = 0.8;
 
         if (m_dragPart == DragPart::ThumbPan) {
-            const double maxStart = std::max(0.0, m_totalSec - m_dragOriginVisibleSec * 0.25);
+            const double maxStart = std::max(0.0, m_totalSec - m_dragOriginVisibleSec);
             const double newStart = std::clamp(m_dragOriginStartSec + deltaSec, 0.0, maxStart);
             emit viewRangeRequested(newStart, m_dragOriginVisibleSec);
         } else if (m_dragPart == DragPart::LeftHandle) {
@@ -426,10 +427,12 @@ void TimelineCanvasWidget::ensureTimeVisible(int64_t ms) {
     const int px = timeToX(ms);
     if (px > width() - 24 && width() > kHeaderWidth + 40) {
         const double visSec = visibleTimelineSeconds();
-        m_viewStartSec = std::max(0.0, static_cast<double>(ms) / 1000.0 - visSec * 0.2);
+        m_viewStartSec = static_cast<double>(ms) / 1000.0 - visSec * 0.2;
+        clampViewStart();
         emit viewRangeChanged();
     } else if (px < kHeaderWidth && m_viewStartSec > 0.0) {
-        m_viewStartSec = std::max(0.0, static_cast<double>(ms) / 1000.0 - 0.5);
+        m_viewStartSec = static_cast<double>(ms) / 1000.0 - 0.5;
+        clampViewStart();
         emit viewRangeChanged();
     }
 }
@@ -471,6 +474,7 @@ void TimelineCanvasWidget::setAudioDisplayMode(AudioDisplayMode mode) {
 
 void TimelineCanvasWidget::setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data) {
     m_audioData = std::move(data);
+    clampViewStart();
     emit viewRangeChanged();
     update();
 }
@@ -504,14 +508,24 @@ double TimelineCanvasWidget::minPixelsPerSecond() const {
     return std::clamp(static_cast<double>(availW) / total, 0.05, 8.0);
 }
 
+double TimelineCanvasWidget::maxViewStartSeconds() const {
+    const double total = std::max(5.0, totalTimelineSeconds());
+    return std::max(0.0, total - visibleTimelineSeconds());
+}
+
+void TimelineCanvasWidget::clampViewStart() {
+    m_viewStartSec = std::clamp(m_viewStartSec, 0.0, maxViewStartSeconds());
+}
+
 void TimelineCanvasWidget::zoomIn() {
     const double anchorSec = static_cast<double>(m_playheadMs) / 1000.0;
     const int anchorX = timeToX(m_playheadMs);
     const bool keepPlayheadInPlace = (anchorX > kHeaderWidth && anchorX < width());
     m_pxPerSec = std::clamp(m_pxPerSec * 1.25, minPixelsPerSecond(), 600.0);
     if (keepPlayheadInPlace) {
-        m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(anchorX - kHeaderWidth) / m_pxPerSec);
+        m_viewStartSec = anchorSec - static_cast<double>(anchorX - kHeaderWidth) / m_pxPerSec;
     }
+    clampViewStart();
     emit viewRangeChanged();
     update();
 }
@@ -525,8 +539,9 @@ void TimelineCanvasWidget::zoomOut() {
     if (m_pxPerSec <= minPx + 1e-6) {
         m_viewStartSec = 0.0;
     } else if (keepPlayheadInPlace) {
-        m_viewStartSec = std::max(0.0, anchorSec - static_cast<double>(anchorX - kHeaderWidth) / m_pxPerSec);
+        m_viewStartSec = anchorSec - static_cast<double>(anchorX - kHeaderWidth) / m_pxPerSec;
     }
+    clampViewStart();
     emit viewRangeChanged();
     update();
 }
@@ -544,12 +559,13 @@ void TimelineCanvasWidget::setPixelsPerSecond(double pxPerSec) {
     if (m_pxPerSec <= minPx + 1e-6) {
         m_viewStartSec = 0.0;
     }
+    clampViewStart();
     emit viewRangeChanged();
     update();
 }
 
 void TimelineCanvasWidget::setViewStartSeconds(double sec) {
-    const double next = std::max(0.0, sec);
+    const double next = std::clamp(sec, 0.0, maxViewStartSeconds());
     if (std::abs(next - m_viewStartSec) > 1e-6) {
         m_viewStartSec = next;
         emit viewRangeChanged();
@@ -563,8 +579,8 @@ void TimelineCanvasWidget::setViewRange(double viewStartSec, double visibleSec) 
     const double clampedVis = std::clamp(visibleSec, 0.5, total);
     const double minPx = minPixelsPerSecond();
     m_pxPerSec = std::clamp(static_cast<double>(availW) / clampedVis, minPx, 600.0);
-    const double maxStart = std::max(0.0, total - visibleTimelineSeconds());
-    m_viewStartSec = std::clamp(viewStartSec, 0.0, maxStart);
+    m_viewStartSec = viewStartSec;
+    clampViewStart();
     emit viewRangeChanged();
     update();
 }
@@ -898,11 +914,13 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             const bool isRipplingThis =
                 ((m_dragMode == DragMode::RippleEditLeft || m_dragMode == DragMode::RippleEditRight) &&
                  m_dragThresholdCrossed && m_dragRow == i);
-            const bool isRippleDownstream =
-                ((m_dragMode == DragMode::RippleEditLeft || m_dragMode == DragMode::RippleEditRight) &&
-                 m_dragThresholdCrossed && m_dragRow >= 0 && i != m_dragRow &&
+            const bool isRippleAffected =
+                (m_dragThresholdCrossed && m_dragRow >= 0 && i != m_dragRow &&
                  ev->layer == m_dragOriginalEvent.layer && !isLayerLocked(ev->layer) &&
-                 ev->start.milliseconds() >= m_dragOriginalEvent.end.milliseconds());
+                 ((m_dragMode == DragMode::RippleEditRight &&
+                   ev->start.milliseconds() >= m_dragOriginalEvent.end.milliseconds()) ||
+                  (m_dragMode == DragMode::RippleEditLeft &&
+                   ev->end.milliseconds() <= m_dragOriginalEvent.start.milliseconds())));
             const bool isSlidingThis =
                 (m_dragMode == DragMode::SlideClip && m_dragThresholdCrossed && m_dragRow == i);
             const bool isRollingLeft = (m_dragMode == DragMode::RollingEdit && m_rollLeftRow == i);
@@ -943,7 +961,7 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             } else if (isRipplingThis) {
                 sMs = m_previewStartMs;
                 eMs = m_previewEndMs;
-            } else if (isRippleDownstream) {
+            } else if (isRippleAffected) {
                 const int64_t dur = std::max<int64_t>(0, ev->durationMs());
                 sMs = std::max<int64_t>(0, ev->start.milliseconds() + m_rippleDeltaMs);
                 eMs = sMs + dur;
@@ -978,7 +996,7 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
 
             QColor fillColor;
             QColor accentColor;
-            if (isRipplingThis || isRippleDownstream) {
+            if (isRipplingThis || isRippleAffected) {
                 fillColor = QColor(84, 72, 34);
                 accentColor = QColor(255, 206, 68);
             } else if (isMovingGroup || isTrimmingGroup || isSlidingThis || isRollingLeft || isRollingRight) {

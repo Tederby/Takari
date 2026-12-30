@@ -113,9 +113,19 @@ public:
     void setShowSubLineDividers(bool show);
     void setPlayheadMs(int64_t ms);
 
-    void setActiveLineBounds(int64_t lineStartMs, int64_t lineEndMs, int64_t prevEndMs = -1, int64_t nextStartMs = -1);
+    void setActiveLineBounds(
+        int64_t lineStartMs,
+        int64_t lineEndMs,
+        int64_t prevEndMs = -1,
+        int64_t nextStartMs = -1,
+        bool reframe = true
+    );
+    void updateLineBoundsQuiet(int64_t lineStartMs, int64_t lineEndMs);
     void updateFromSession(const core::KaraokeTapSession& session, int64_t lineStartMs, int64_t lineEndMs);
     void clearSession();
+
+    void setPendingHoldReleaseMs(int64_t ms);
+    void clearPendingHoldRelease();
 
     void setGhostPreviewBounds(int64_t startMs, int64_t endMs);
     void clearGhostPreview();
@@ -147,6 +157,8 @@ private:
 
     [[nodiscard]] int msToX(int64_t ms) const noexcept;
     [[nodiscard]] int64_t xToMs(int x) const noexcept;
+    [[nodiscard]] int64_t maxTimelineMs() const noexcept;
+    void clampViewWindow(int64_t desiredStartMs, int64_t spanMs) noexcept;
     [[nodiscard]] int hitTestDivider(const QPoint& pos) const noexcept;
     [[nodiscard]] int unitIndexAtX(int x) const noexcept;
     [[nodiscard]] int64_t snapToNearestKeyframe(int64_t rawMs) const noexcept;
@@ -177,6 +189,8 @@ private:
     bool m_hasGhostPreview{false};
     int64_t m_ghostStartMs{0};
     int64_t m_ghostEndMs{0};
+    int64_t m_pendingHoldReleaseMs{-1};
+    bool m_suppressReframe{false};
 
     std::vector<int64_t> m_tapTimesMs;
     std::vector<std::string> m_syllables;
@@ -217,6 +231,7 @@ public:
     void setOnsetTimesMs(const std::vector<int64_t>& onsetsMs);
     void setPlayheadMs(int64_t ms);
     void setActiveLineInfo(int64_t startMs, int64_t endMs, int64_t prevEndMs = -1, int64_t nextStartMs = -1);
+    void updateActiveLineBoundsPreview(int64_t startMs, int64_t endMs);
     void updateFromSession(const core::KaraokeTapSession& session, int64_t lineStartMs = -1, int64_t lineEndMs = -1);
 
     [[nodiscard]] core::KaraokeTagType selectedTagType() const;

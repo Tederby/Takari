@@ -87,9 +87,11 @@ struct TimelineOpResult {
 );
 
 // Premiere Pro Ripple Edit (B):
-// Trims either the start or end edge of `row` to `newEdgeTime` and shifts all downstream
-// clips on the same layer (or all unlocked layers if `rippleAllUnlockedLayers` is true)
-// by the exact edge delta so no gaps or overlaps are introduced.
+// - When `editStart` is true: adjusts `row.start` to `newEdgeTime` (keeping `row.end` anchored)
+//   and shifts all upstream clips (`ev.end <= origStart`) on the same layer (or all unlocked layers
+//   if `rippleAllUnlockedLayers` is true) by the exact start delta.
+// - When `editStart` is false: adjusts `row.end` to `newEdgeTime` (keeping `row.start` anchored)
+//   and shifts all downstream clips (`ev.start >= origEnd`) by the exact end delta.
 [[nodiscard]] TimelineOpResult rippleEditEdge(
     AssDocument& doc,
     size_t row,

@@ -335,46 +335,49 @@ TimelineOpResult rippleEditEdge(
     const int64_t origEnd = orig.end.milliseconds();
     int64_t deltaMs = 0;
 
-    AssEvent updated = orig;
     if (editStart) {
         const int64_t clampedStart = std::clamp<int64_t>(
             newEdgeTime.milliseconds(),
             0,
             std::max<int64_t>(0, origEnd - kMinClipDurationMs)
         );
-        deltaMs = origStart - clampedStart; // shortening start -> negative ripple (shifts clip & downstream earlier)
-        if (deltaMs == 0) {
-            return res;
-        }
-        // Premiere Ripple Trim In: trims duration while keeping anchor at origStart (shifting end & downstream by -delta)
-        const int64_t newDur = std::max<int64_t>(kMinClipDurationMs, origEnd - clampedStart);
-        updated.start = AssTime(origStart);
-        updated.end = AssTime(origStart + newDur);
-        deltaMs = updated.end.milliseconds() - origEnd;
+        deltaMs = clampedStart - origStart;
     } else {
         const int64_t clampedEnd = std::max<int64_t>(origStart + kMinClipDurationMs, newEdgeTime.milliseconds());
         deltaMs = clampedEnd - origEnd;
-        if (deltaMs == 0) {
-            return res;
-        }
-        updated.end = AssTime(clampedEnd);
     }
 
     if (deltaMs == 0) {
         return res;
     }
 
-    // Clamp negative ripple delta so no downstream clip gets pushed below 0ms
+    auto isAffectedRippleClip = [&](const AssEvent& ev) noexcept -> bool {
+        if (lockedLayers.contains(ev.layer)) return false;
+        if (!rippleAllUnlockedLayers && ev.layer != orig.layer) return false;
+        return editStart ? (ev.end.milliseconds() <= origStart)
+                         : (ev.start.milliseconds() >= origEnd);
+    };
+
+    // Clamp negative ripple delta so no rippled clip gets pushed below 0ms
     if (deltaMs < 0) {
         for (size_t i = 0; i < doc.eventCount(); ++i) {
             if (i == row) continue;
             const auto& ev = doc.eventAt(i);
-            if (lockedLayers.contains(ev.layer)) continue;
-            if (!rippleAllUnlockedLayers && ev.layer != orig.layer) continue;
-            if (ev.start.milliseconds() >= origEnd) {
+            if (isAffectedRippleClip(ev)) {
                 deltaMs = std::max(deltaMs, -ev.start.milliseconds());
             }
         }
+    }
+
+    if (deltaMs == 0) {
+        return res;
+    }
+
+    AssEvent updated = orig;
+    if (editStart) {
+        updated.start = AssTime(origStart + deltaMs);
+    } else {
+        updated.end = AssTime(origEnd + deltaMs);
     }
 
     doc.setEvent(row, updated);
@@ -383,9 +386,7 @@ TimelineOpResult rippleEditEdge(
     for (size_t i = 0; i < doc.eventCount(); ++i) {
         if (i == row) continue;
         const auto& ev = doc.eventAt(i);
-        if (lockedLayers.contains(ev.layer)) continue;
-        if (!rippleAllUnlockedLayers && ev.layer != orig.layer) continue;
-        if (ev.start.milliseconds() >= origEnd) {
+        if (isAffectedRippleClip(ev)) {
             const int64_t dur = std::max<int64_t>(0, ev.durationMs());
             const int64_t nextStart = std::max<int64_t>(0, ev.start.milliseconds() + deltaMs);
             AssEvent shifted = ev;

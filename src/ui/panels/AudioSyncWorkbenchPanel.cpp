@@ -325,6 +325,7 @@ PrecisionAudioZoomWidget::PrecisionAudioZoomWidget(QWidget* parent)
 
 void PrecisionAudioZoomWidget::setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data) {
     m_audio = std::move(data);
+    clampViewWindow(m_viewStartMs, m_viewEndMs - m_viewStartMs);
     update();
 }
 
@@ -376,16 +377,39 @@ void PrecisionAudioZoomWidget::setActiveLineBounds(
     int64_t lineStartMs,
     int64_t lineEndMs,
     int64_t prevEndMs,
-    int64_t nextStartMs
+    int64_t nextStartMs,
+    bool reframe
 ) {
+    const int64_t clampedStart = std::max<int64_t>(0, lineStartMs);
+    const int64_t clampedEnd = std::max(clampedStart + 50, lineEndMs);
+    const bool lineChanged = !m_hasLine ||
+                             m_lastFramedLineStartMs != clampedStart ||
+                             m_lastFramedLineEndMs != clampedEnd;
     m_hasLine = (lineEndMs > lineStartMs);
-    m_lineStartMs = std::max<int64_t>(0, lineStartMs);
-    m_lineEndMs = std::max(m_lineStartMs + 50, lineEndMs);
+    m_lineStartMs = clampedStart;
+    m_lineEndMs = clampedEnd;
     m_prevEndMs = prevEndMs;
     m_nextStartMs = nextStartMs;
-    const int64_t pad = std::clamp<int64_t>((m_lineEndMs - m_lineStartMs) / 4, 350, 900);
-    m_viewStartMs = std::max<int64_t>(0, m_lineStartMs - pad);
-    m_viewEndMs = m_lineEndMs + pad;
+    if (m_suppressReframe) {
+        m_lastFramedLineStartMs = m_lineStartMs;
+        m_lastFramedLineEndMs = m_lineEndMs;
+    } else if (reframe && m_dragTarget == DragTarget::None && lineChanged) {
+        const int64_t pad = std::clamp<int64_t>((m_lineEndMs - m_lineStartMs) / 4, 350, 900);
+        const int64_t desiredStart = std::max<int64_t>(0, m_lineStartMs - pad);
+        const int64_t desiredEnd = m_lineEndMs + pad;
+        clampViewWindow(desiredStart, desiredEnd - desiredStart);
+        m_lastFramedLineStartMs = m_lineStartMs;
+        m_lastFramedLineEndMs = m_lineEndMs;
+    }
+    update();
+}
+
+void PrecisionAudioZoomWidget::updateLineBoundsQuiet(int64_t lineStartMs, int64_t lineEndMs) {
+    m_hasLine = (lineEndMs > lineStartMs);
+    m_lineStartMs = std::max<int64_t>(0, lineStartMs);
+    m_lineEndMs = std::max(m_lineStartMs + 20, lineEndMs);
+    m_lastFramedLineStartMs = m_lineStartMs;
+    m_lastFramedLineEndMs = m_lineEndMs;
     update();
 }
 
@@ -393,10 +417,23 @@ void PrecisionAudioZoomWidget::clearSession() {
     m_hasSession = false;
     m_tapTimesMs.clear();
     m_syllables.clear();
+    m_pendingHoldReleaseMs = -1;
     m_hoverDivIdx = -1;
     m_dragDivIdx = -1;
     m_dragTarget = DragTarget::None;
     update();
+}
+
+void PrecisionAudioZoomWidget::setPendingHoldReleaseMs(int64_t ms) {
+    m_pendingHoldReleaseMs = std::max<int64_t>(0, ms);
+    update();
+}
+
+void PrecisionAudioZoomWidget::clearPendingHoldRelease() {
+    if (m_pendingHoldReleaseMs >= 0) {
+        m_pendingHoldReleaseMs = -1;
+        update();
+    }
 }
 
 void PrecisionAudioZoomWidget::updateFromSession(
@@ -405,12 +442,16 @@ void PrecisionAudioZoomWidget::updateFromSession(
     int64_t lineEndMs
 ) {
     m_hasSession = session.isActive();
-    m_syllables = session.syllables();
-    m_tapTimesMs.clear();
-    m_tapTimesMs.reserve(session.tapTimes().size());
+    std::vector<int64_t> nextTaps;
+    nextTaps.reserve(session.tapTimes().size());
     for (const auto& t : session.tapTimes()) {
-        m_tapTimesMs.push_back(t.milliseconds());
+        nextTaps.push_back(t.milliseconds());
     }
+    if (nextTaps != m_tapTimesMs || session.syllables() != m_syllables || !m_hasSession || session.isComplete()) {
+        m_pendingHoldReleaseMs = -1;
+    }
+    m_syllables = session.syllables();
+    m_tapTimesMs = std::move(nextTaps);
 
     const int64_t effStart = (lineStartMs >= 0) ? lineStartMs : session.effectiveStart().milliseconds();
     const int64_t effEnd = (lineEndMs > effStart)
@@ -422,10 +463,14 @@ void PrecisionAudioZoomWidget::updateFromSession(
     m_hasLine = true;
     m_lineStartMs = effStart;
     m_lineEndMs = effEnd;
-    if (m_dragTarget == DragTarget::None && lineChanged) {
+    if (m_suppressReframe) {
+        m_lastFramedLineStartMs = effStart;
+        m_lastFramedLineEndMs = effEnd;
+    } else if (m_dragTarget == DragTarget::None && lineChanged) {
         const int64_t pad = std::clamp<int64_t>((effEnd - effStart) / 4, 350, 900);
-        m_viewStartMs = std::max<int64_t>(0, effStart - pad);
-        m_viewEndMs = effEnd + pad;
+        const int64_t desiredStart = std::max<int64_t>(0, effStart - pad);
+        const int64_t desiredEnd = effEnd + pad;
+        clampViewWindow(desiredStart, desiredEnd - desiredStart);
         m_lastFramedLineStartMs = effStart;
         m_lastFramedLineEndMs = effEnd;
     }
@@ -456,6 +501,24 @@ int64_t PrecisionAudioZoomWidget::xToMs(int x) const noexcept {
     const int64_t span = std::max<int64_t>(100, m_viewEndMs - m_viewStartMs);
     const double frac = std::clamp(static_cast<double>(x - 1) / static_cast<double>(std::max(1, width() - 2)), 0.0, 1.0);
     return std::max<int64_t>(0, m_viewStartMs + static_cast<int64_t>(std::llround(frac * static_cast<double>(span))));
+}
+
+int64_t PrecisionAudioZoomWidget::maxTimelineMs() const noexcept {
+    int64_t limit = 30000;
+    if (m_audio && m_audio->durationMs > 0) {
+        limit = m_audio->durationMs;
+    }
+    if (m_hasLine) {
+        limit = std::max<int64_t>(limit, m_lineEndMs + 1000);
+    }
+    return std::max<int64_t>(1000, limit);
+}
+
+void PrecisionAudioZoomWidget::clampViewWindow(int64_t desiredStartMs, int64_t spanMs) noexcept {
+    const int64_t safeSpan = std::max<int64_t>(100, spanMs);
+    const int64_t maxStart = std::max<int64_t>(0, maxTimelineMs() - safeSpan);
+    m_viewStartMs = std::clamp<int64_t>(desiredStartMs, 0, maxStart);
+    m_viewEndMs = m_viewStartMs + safeSpan;
 }
 
 int PrecisionAudioZoomWidget::hitTestDivider(const QPoint& pos) const noexcept {
@@ -723,6 +786,16 @@ void PrecisionAudioZoomWidget::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
+    // 10b. Pending Hold-to-Sing release indicator
+    if (m_pendingHoldReleaseMs >= m_viewStartMs && m_pendingHoldReleaseMs <= m_viewEndMs) {
+        const int rx = msToX(m_pendingHoldReleaseMs);
+        if (rx > 1 && rx < w - 1) {
+            p.setPen(QPen(QColor(88, 226, 255, 220), 1.5, Qt::DashLine));
+            p.drawLine(rx, 1, rx, h - 2);
+            p.fillRect(rx - 3, kSylHeaderH - 5, 6, 5, QColor(88, 226, 255));
+        }
+    }
+
     // 11. Playhead hairline
     if (m_playheadMs >= m_viewStartMs && m_playheadMs <= m_viewEndMs) {
         const int px = msToX(m_playheadMs);
@@ -823,9 +896,8 @@ void PrecisionAudioZoomWidget::mouseMoveEvent(QMouseEvent* event) {
         const int64_t span = std::max<int64_t>(100, m_panOriginEndMs - m_panOriginStartMs);
         const double deltaMs = -static_cast<double>(pos.x() - m_panOriginX) * static_cast<double>(span) /
                                static_cast<double>(std::max(1, width() - 2));
-        const int64_t nextStart = std::max<int64_t>(0, m_panOriginStartMs + static_cast<int64_t>(std::llround(deltaMs)));
-        m_viewStartMs = nextStart;
-        m_viewEndMs = nextStart + span;
+        const int64_t desiredStart = m_panOriginStartMs + static_cast<int64_t>(std::llround(deltaMs));
+        clampViewWindow(desiredStart, span);
         update();
         event->accept();
         return;
@@ -882,13 +954,23 @@ void PrecisionAudioZoomWidget::mouseReleaseEvent(QMouseEvent* event) {
         setCursor(Qt::ArrowCursor);
 
         if (target == DragTarget::SubDivider && idx >= 0) {
+            m_suppressReframe = true;
             emit boundaryDragged(idx, finalMs, ripple, true);
+            m_suppressReframe = false;
         } else if (target == DragTarget::LineStart) {
             m_lineStartMs = finalMs;
+            m_lastFramedLineStartMs = m_lineStartMs;
+            m_lastFramedLineEndMs = m_lineEndMs;
+            m_suppressReframe = true;
             emit lineBoundsDragged(m_lineStartMs, m_lineEndMs, true);
+            m_suppressReframe = false;
         } else if (target == DragTarget::LineEnd) {
             m_lineEndMs = finalMs;
+            m_lastFramedLineStartMs = m_lineStartMs;
+            m_lastFramedLineEndMs = m_lineEndMs;
+            m_suppressReframe = true;
             emit lineBoundsDragged(m_lineStartMs, m_lineEndMs, true);
+            m_suppressReframe = false;
         }
         update();
         event->accept();
@@ -911,14 +993,13 @@ void PrecisionAudioZoomWidget::wheelEvent(QWheelEvent* event) {
         const int64_t anchorMs = m_viewStartMs + static_cast<int64_t>(std::llround(frac * static_cast<double>(span)));
         const double factor = (delta > 0) ? 0.80 : 1.25;
         const int64_t nextSpan = std::clamp<int64_t>(static_cast<int64_t>(std::llround(static_cast<double>(span) * factor)), 250, 60000);
-        m_viewStartMs = std::max<int64_t>(0, anchorMs - static_cast<int64_t>(std::llround(frac * static_cast<double>(nextSpan))));
-        m_viewEndMs = m_viewStartMs + nextSpan;
+        const int64_t desiredStart = anchorMs - static_cast<int64_t>(std::llround(frac * static_cast<double>(nextSpan)));
+        clampViewWindow(desiredStart, nextSpan);
     } else {
-        // Smooth horizontal pan
+        // Smooth horizontal pan (clamped to audio/timeline bounds)
         const int64_t stepMs = std::max<int64_t>(40, span / 8);
         const int64_t shift = (delta > 0) ? -stepMs : stepMs;
-        m_viewStartMs = std::max<int64_t>(0, m_viewStartMs + shift);
-        m_viewEndMs = m_viewStartMs + span;
+        clampViewWindow(m_viewStartMs + shift, span);
     }
     update();
     event->accept();
@@ -1506,6 +1587,20 @@ void AudioSyncWorkbenchPanel::setActiveLineInfo(
         } else {
             m_diagBoundsLabel->setText(QStringLiteral("Select a subtitle line to sync against audio."));
         }
+    }
+}
+
+void AudioSyncWorkbenchPanel::updateActiveLineBoundsPreview(int64_t startMs, int64_t endMs) {
+    if (m_zoomedAudio) {
+        m_zoomedAudio->updateLineBoundsQuiet(startMs, endMs);
+    }
+    if (m_diagBoundsLabel && endMs > startMs) {
+        m_diagBoundsLabel->setText(
+            QStringLiteral("Active Line: %1 → %2  (%3 ms)")
+                .arg(QString::fromStdString(core::AssTime(startMs).toString()))
+                .arg(QString::fromStdString(core::AssTime(endMs).toString()))
+                .arg(endMs - startMs)
+        );
     }
 }
 

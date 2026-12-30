@@ -450,6 +450,96 @@ TEST(TimelineOpsTest, RippleEditEdgeSlideEventAndNonContiguousRippleDelete) {
     EXPECT_EQ(doc.eventAt(0).end, AssTime(2000));
 }
 
+TEST(TimelineOpsTest, RippleEditLeftAdjustsStartAndRipplesUpstreamClips) {
+    auto doc = AssDocument::createDefault();
+    auto a = doc.eventAt(0);
+    a.layer = 0;
+    a.start = AssTime(1000);
+    a.end = AssTime(2000);
+    a.text = "A";
+    doc.setEvent(0, a);
+
+    AssEvent b = a;
+    b.layer = 0;
+    b.start = AssTime(2000);
+    b.end = AssTime(4000);
+    b.text = "B";
+    doc.insertEvent(1, b);
+
+    AssEvent c = a;
+    c.layer = 0;
+    c.start = AssTime(4000);
+    c.end = AssTime(6000);
+    c.text = "C";
+    doc.insertEvent(2, c);
+
+    AssEvent otherLayer = a;
+    otherLayer.layer = 1;
+    otherLayer.start = AssTime(1000);
+    otherLayer.end = AssTime(1800);
+    otherLayer.text = "Other";
+    doc.insertEvent(3, otherLayer);
+
+    // 1. Shorten B's left edge from 2000 -> 2500 (+500ms):
+    //    B becomes [2500..4000] (end anchored!), upstream A shifts +500ms -> [1500..2500],
+    //    downstream C stays [4000..6000], layer 1 stays untouched.
+    const auto shorten = rippleEditEdge(doc, 1, true, AssTime(2500));
+    ASSERT_TRUE(shorten.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1500));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2500));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(2500));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(2).start, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(2).end, AssTime(6000));
+    EXPECT_EQ(doc.eventAt(3).start, AssTime(1000));
+    EXPECT_EQ(doc.eventAt(3).end, AssTime(1800));
+
+    // 2. Extend B's left edge earlier from 2500 -> 1800 (-700ms):
+    //    B becomes [1800..4000], upstream A shifts -700ms -> [800..1800], C untouched.
+    const auto extend = rippleEditEdge(doc, 1, true, AssTime(1800));
+    ASSERT_TRUE(extend.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(800));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(1800));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(1800));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(2).start, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(2).end, AssTime(6000));
+
+    // 3. Extend B's left edge earlier past upstream 0ms floor (1800 -> 500, delta=-1300ms):
+    //    Upstream A starts at 800ms, so delta clamps to -800ms -> A=[0..1000], B=[1000..4000] (no overlap!).
+    const auto clamped = rippleEditEdge(doc, 1, true, AssTime(500));
+    ASSERT_TRUE(clamped.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(1000));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(1000));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(4000));
+
+    // 4. Attempting to extend further when upstream A is already at 0ms is a clean no-op
+    const auto blocked = rippleEditEdge(doc, 1, true, AssTime(500));
+    EXPECT_FALSE(blocked.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(1000));
+
+    // 5. rippleAllUnlockedLayers = true shifts unlocked layer 1 upstream clip too, while respecting lockedLayers
+    const auto allUnlocked = rippleEditEdge(doc, 1, true, AssTime(1200), {}, true);
+    ASSERT_TRUE(allUnlocked.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(200));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(1200));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(1200));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(4000));
+    // Layer 1 clip ended at 1800 > origStart (1000), so it was NOT strictly upstream; verify untouched
+    EXPECT_EQ(doc.eventAt(3).start, AssTime(1000));
+    // Move layer 1 clip strictly upstream [100..900] and verify rippleAllUnlockedLayers shifts it
+    auto upOther = doc.eventAt(3);
+    upOther.start = AssTime(100);
+    upOther.end = AssTime(900);
+    doc.setEvent(3, upOther);
+    const auto allUnlocked2 = rippleEditEdge(doc, 1, true, AssTime(1400), {}, true);
+    ASSERT_TRUE(allUnlocked2.changed);
+    EXPECT_EQ(doc.eventAt(3).start, AssTime(300));
+    EXPECT_EQ(doc.eventAt(3).end, AssTime(1100));
+}
+
 TEST(TimelineOpsTest, ClipCollisionModesMoveToTrackAndOverwriteTrim) {
     // 1. MoveToOtherTrack: colliding clip shifts to lowest free unlocked layer
     {
