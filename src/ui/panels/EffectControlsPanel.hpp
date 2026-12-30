@@ -22,28 +22,35 @@
 
 #include <array>
 #include <functional>
+#include <initializer_list>
 #include <vector>
 
 namespace aegicut::ui {
 
-// Clean painted color swatch button (no inline QSS needed; supports mixed multi-clip indicator).
-class ColorSwatchButton : public QPushButton {
+enum class KeyframeButtonState {
+    Inactive = 0, // No keyframe track on this property
+    Animated,     // Keyframe track exists; playhead is between keyframes
+    AtKeyframe    // Playhead is positioned directly on a keyframe
+};
+
+// 3-state custom-painted keyframe diamond stopwatch button (Premiere / After Effects style).
+class KeyframeStopwatchButton : public QPushButton {
     Q_OBJECT
 
 public:
-    explicit ColorSwatchButton(const QString& label, QWidget* parent = nullptr);
+    explicit KeyframeStopwatchButton(QWidget* parent = nullptr);
 
-    void setSwatchColor(const QColor& color, bool mixed = false);
-    [[nodiscard]] QColor swatchColor() const noexcept { return m_color; }
-    [[nodiscard]] bool isMixed() const noexcept { return m_mixed; }
+    void setStopwatchState(KeyframeButtonState state);
+    [[nodiscard]] KeyframeButtonState stopwatchState() const noexcept { return m_state; }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
+    void leaveEvent(QEvent* event) override;
 
 private:
-    QString m_label;
-    QColor m_color{Qt::white};
-    bool m_mixed{false};
+    KeyframeButtonState m_state{KeyframeButtonState::Inactive};
+    bool m_hovered{false};
 };
 
 // Interactive mini keyframe diamond strip for active clip [0 .. durationMs]
@@ -146,6 +153,10 @@ public:
     [[nodiscard]] QPushButton* alignmentButton(int an) const noexcept;
     [[nodiscard]] QComboBox* keyframePropertyCombo() const noexcept { return m_kfPropCombo; }
     [[nodiscard]] QComboBox* keyframeEasingCombo() const noexcept { return m_kfEasingCombo; }
+    [[nodiscard]] KeyframeStopwatchButton* positionKeyframeButton() const noexcept { return m_kfPosStopwatch; }
+    [[nodiscard]] KeyframeStopwatchButton* scaleKeyframeButton() const noexcept { return m_kfScaleStopwatch; }
+    [[nodiscard]] KeyframeStopwatchButton* rotationKeyframeButton() const noexcept { return m_kfRotStopwatch; }
+    [[nodiscard]] KeyframeStopwatchButton* opacityKeyframeButton() const noexcept { return m_kfOpacityStopwatch; }
 
 private:
     void buildTypographySection(QWidget* container, QVBoxLayout* root);
@@ -155,6 +166,8 @@ private:
     void buildKeyframesSection(QWidget* container, QVBoxLayout* root);
 
     void refreshKeyframeUi();
+    void updateKeyframeStopwatchStates();
+    void bakePositionKeyframesToEvents();
     void commitKeyframeTracks(
         const QString& description,
         const std::vector<core::KeyframeProperty>& syncedProps = {}
@@ -220,6 +233,9 @@ private:
     int m_selectedKfIndex{-1};
     QComboBox* m_kfPropCombo{nullptr};
     KeyframeTrackStrip* m_kfStrip{nullptr};
+    QWidget* m_kfCompatBar{nullptr};
+    QLabel* m_kfCompatLabel{nullptr};
+    QPushButton* m_kfBakeBtn{nullptr};
     KeyframeCurvePreview* m_kfCurvePreview{nullptr};
     QComboBox* m_kfEasingCombo{nullptr};
     ScrubDoubleSpinBox* m_kfAccelSpin{nullptr};
@@ -263,10 +279,10 @@ private:
     QDoubleSpinBox* m_rotZ{nullptr};
     QDoubleSpinBox* m_rotX{nullptr};
     QDoubleSpinBox* m_rotY{nullptr};
-    QPushButton* m_kfPosStopwatch{nullptr};
-    QPushButton* m_kfScaleStopwatch{nullptr};
-    QPushButton* m_kfRotStopwatch{nullptr};
-    QPushButton* m_kfOpacityStopwatch{nullptr};
+    KeyframeStopwatchButton* m_kfPosStopwatch{nullptr};
+    KeyframeStopwatchButton* m_kfScaleStopwatch{nullptr};
+    KeyframeStopwatchButton* m_kfRotStopwatch{nullptr};
+    KeyframeStopwatchButton* m_kfOpacityStopwatch{nullptr};
 
     // Alignment
     QButtonGroup* m_alignGroup{nullptr};

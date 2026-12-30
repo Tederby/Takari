@@ -8,6 +8,7 @@
 #include <QSortFilterProxyModel>
 #include <QTableView>
 #include <QTimer>
+#include <QToolButton>
 #include <QWidget>
 
 #include <set>
@@ -101,6 +102,7 @@ private:
     QTimer* m_searchDebounceTimer{nullptr};
     QComboBox* m_styleFilter{nullptr};
     QComboBox* m_kindFilter{nullptr};
+    QToolButton* m_tagModeBtn{nullptr};
     QLabel* m_countLabel{nullptr};
     QTableView* m_tableView{nullptr};
     bool m_syncing{false};

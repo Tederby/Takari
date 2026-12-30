@@ -10,10 +10,12 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPainter>
+#include <QMenu>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QStyle>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -79,57 +81,6 @@ std::string_view alphaTagForChannel(int channel) noexcept {
 
 } // namespace
 
-// ---------------- ColorSwatchButton ----------------
-
-ColorSwatchButton::ColorSwatchButton(const QString& label, QWidget* parent)
-    : QPushButton(parent), m_label(label) {
-    setFixedHeight(26);
-    setCursor(Qt::PointingHandCursor);
-    setProperty("compact", true);
-}
-
-void ColorSwatchButton::setSwatchColor(const QColor& color, bool mixed) {
-    m_color = color;
-    m_mixed = mixed;
-    update();
-}
-
-void ColorSwatchButton::paintEvent(QPaintEvent* event) {
-    QPushButton::paintEvent(event);
-
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    const QRect swatchRect(6, 5, 16, height() - 10);
-    if (m_mixed) {
-        p.setPen(QColor(120, 126, 148));
-        p.setBrush(QColor(42, 46, 60));
-        p.drawRoundedRect(swatchRect, 2.0, 2.0);
-        p.drawLine(swatchRect.bottomLeft(), swatchRect.topRight());
-    } else {
-        if (m_color.alpha() < 255) {
-            constexpr int kCell = 4;
-            for (int y = swatchRect.top(); y <= swatchRect.bottom(); y += kCell) {
-                for (int x = swatchRect.left(); x <= swatchRect.right(); x += kCell) {
-                    const bool alt = (((x - swatchRect.left()) / kCell + (y - swatchRect.top()) / kCell) % 2) == 0;
-                    const QRect cell(
-                        x, y,
-                        std::min(kCell, swatchRect.right() - x + 1),
-                        std::min(kCell, swatchRect.bottom() - y + 1)
-                    );
-                    p.fillRect(cell, alt ? QColor(58, 62, 74) : QColor(34, 37, 46));
-                }
-            }
-        }
-        p.setPen(QColor(72, 78, 102));
-        p.setBrush(m_color);
-        p.drawRoundedRect(swatchRect, 2.0, 2.0);
-    }
-
-    p.setPen(isEnabled() ? QColor(224, 227, 238) : QColor(98, 104, 126));
-    p.drawText(rect().adjusted(28, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, m_label);
-}
-
 // ---------------- EffectControlsPanel ----------------
 
 EffectControlsPanel::EffectControlsPanel(
@@ -163,37 +114,40 @@ EffectControlsPanel::EffectControlsPanel(
     topLayout->addWidget(m_multiClipBanner);
 
     auto* styleRow = new QHBoxLayout();
-    styleRow->setSpacing(5);
+    styleRow->setSpacing(4);
     auto* styleLbl = new QLabel(QStringLiteral("Style"), topArea);
     styleLbl->setObjectName(QStringLiteral("subtleLabel"));
     m_styleCombo = new QComboBox(topArea);
     m_styleCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_styleCombo->setMinimumContentsLength(8);
+    m_styleCombo->setMinimumContentsLength(6);
+    m_styleCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_styleCombo->setToolTip(QStringLiteral("Assigned [V4+ Styles] definition for selected clip(s)"));
     installWheelScrollGuard(m_styleCombo);
 
-    auto* editStyleBtn = new QPushButton(QStringLiteral("Edit..."), topArea);
+    auto* editStyleBtn = new QPushButton(QStringLiteral("Edit"), topArea);
     editStyleBtn->setProperty("compact", true);
+    editStyleBtn->setFixedWidth(40);
     editStyleBtn->setToolTip(QStringLiteral("Open Style Manager"));
 
-    auto* saveStyleBtn = new QPushButton(QStringLiteral("+Style"), topArea);
-    saveStyleBtn->setProperty("compact", true);
-    saveStyleBtn->setToolTip(QStringLiteral("Save current clip appearance as a new reusable ASS Style"));
-
-    auto* resetBtn = new QPushButton(QStringLiteral("Reset"), topArea);
-    resetBtn->setProperty("compact", true);
-    resetBtn->setToolTip(QStringLiteral("Clear local override tags back to assigned ASS Style (preserves karaoke \\k tags)"));
+    auto* moreStyleBtn = new QToolButton(topArea);
+    moreStyleBtn->setText(QStringLiteral("⋯"));
+    moreStyleBtn->setProperty("compact", true);
+    moreStyleBtn->setFixedSize(26, 22);
+    moreStyleBtn->setPopupMode(QToolButton::InstantPopup);
+    moreStyleBtn->setToolTip(QStringLiteral("Style Actions — Save Look as Style or Reset Line Overrides"));
+    auto* styleActionsMenu = new QMenu(moreStyleBtn);
+    styleActionsMenu->addAction(QStringLiteral("Save Look as Style..."), this, &EffectControlsPanel::saveCurrentLookAsStyle);
+    styleActionsMenu->addAction(QStringLiteral("Reset Line Overrides"), this, &EffectControlsPanel::resetAllOverrides);
+    moreStyleBtn->setMenu(styleActionsMenu);
 
     styleRow->addWidget(styleLbl);
     styleRow->addWidget(m_styleCombo, 1);
     styleRow->addWidget(editStyleBtn);
-    styleRow->addWidget(saveStyleBtn);
-    styleRow->addWidget(resetBtn);
+    styleRow->addWidget(moreStyleBtn);
     topLayout->addLayout(styleRow);
     root->addWidget(topArea);
 
     connect(editStyleBtn, &QPushButton::clicked, this, &EffectControlsPanel::styleManagerRequested);
-    connect(saveStyleBtn, &QPushButton::clicked, this, &EffectControlsPanel::saveCurrentLookAsStyle);
 
     buildTypographySection(container, root);
     buildAppearanceSection(container, root);
@@ -302,7 +256,6 @@ EffectControlsPanel::EffectControlsPanel(
     connect(m_rotX, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyRotationXChange(); });
     connect(m_rotY, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { applyRotationYChange(); });
     connect(m_alignGroup, &QButtonGroup::idClicked, this, [this](int an) { applyAlignmentChange(an); });
-    connect(resetBtn, &QPushButton::clicked, this, &EffectControlsPanel::resetAllOverrides);
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
@@ -407,6 +360,7 @@ void EffectControlsPanel::setPlayheadMs(int64_t ms) {
             m_kfStrip->setRelativePlayheadMs(m_playheadMs - ev->start.milliseconds());
         }
     }
+    updateKeyframeStopwatchStates();
 }
 
 QPushButton* EffectControlsPanel::alignmentButton(int an) const noexcept {
@@ -474,6 +428,11 @@ void EffectControlsPanel::refreshFromModel() {
     }
 
     if (targets.empty()) {
+        m_kfTracks.clear();
+        if (m_kfCompatBar) {
+            m_kfCompatBar->setVisible(false);
+        }
+        updateKeyframeStopwatchStates();
         m_syncing = false;
         return;
     }
@@ -1353,18 +1312,56 @@ void EffectControlsPanel::applyOriginChange(bool updateX, bool updateY, bool tog
 
 void EffectControlsPanel::triggerStopwatchForProperty(core::KeyframeProperty prop, bool pairPositionXY) {
     if (!m_model || !m_kfPropCombo) return;
-    if (m_keyframesSection && !m_keyframesSection->isExpanded()) {
-        m_keyframesSection->setExpanded(true);
-    }
+    const auto* ev = m_model->eventAt(m_activeRow);
+    if (!ev) return;
+
+    constexpr int64_t kAtKeyframeTolMs = 25;
+    const int64_t durMs = std::max<int64_t>(200, ev->durationMs());
+    const int64_t relMs = std::clamp<int64_t>(m_playheadMs - ev->start.milliseconds(), 0, durMs);
+
     const int idx = m_kfPropCombo->findData(static_cast<int>(prop));
     if (idx >= 0) {
         m_kfPropCombo->setCurrentIndex(idx);
     }
+
+    auto findPointNear = [&](const core::KeyframeTrack* tr) -> int {
+        if (!tr) return -1;
+        for (size_t i = 0; i < tr->points.size(); ++i) {
+            if (std::abs(tr->points[i].timeMs - relMs) <= kAtKeyframeTolMs) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    };
+
     if (pairPositionXY) {
-        const auto* ev = m_model->eventAt(m_activeRow);
-        if (!ev) return;
-        const int64_t durMs = std::max<int64_t>(200, ev->durationMs());
-        const int64_t relMs = std::clamp<int64_t>(m_playheadMs - ev->start.milliseconds(), 0, durMs);
+        auto* trX = findTrack(core::KeyframeProperty::PosX);
+        auto* trY = findTrack(core::KeyframeProperty::PosY);
+        const int hitX = findPointNear(trX);
+        const int hitY = findPointNear(trY);
+        if (hitX >= 0 || hitY >= 0) {
+            // Playhead is already on a Position keyframe -> toggle it off at playhead
+            if (trX && hitX >= 0) {
+                trX->points.erase(trX->points.begin() + hitX);
+            }
+            if (trY && hitY >= 0) {
+                trY->points.erase(trY->points.begin() + hitY);
+            }
+            std::erase_if(m_kfTracks, [](const core::KeyframeTrack& t) {
+                return (t.property == core::KeyframeProperty::PosX || t.property == core::KeyframeProperty::PosY) &&
+                       t.points.empty();
+            });
+            m_selectedKfIndex = 0;
+            commitKeyframeTracks(
+                QStringLiteral("Remove Position Keyframe"),
+                {core::KeyframeProperty::PosX, core::KeyframeProperty::PosY}
+            );
+            return;
+        }
+
+        if (m_keyframesSection && !m_keyframesSection->isExpanded()) {
+            m_keyframesSection->setExpanded(true);
+        }
         auto seedAxis = [&](core::KeyframeProperty axisProp) {
             auto* tr = findTrack(axisProp);
             if (!tr) {
@@ -1394,6 +1391,25 @@ void EffectControlsPanel::triggerStopwatchForProperty(core::KeyframeProperty pro
             {core::KeyframeProperty::PosX, core::KeyframeProperty::PosY}
         );
         return;
+    }
+
+    if (auto* tr = findTrack(prop)) {
+        const int hit = findPointNear(tr);
+        if (hit >= 0) {
+            tr->points.erase(tr->points.begin() + hit);
+            if (tr->points.empty()) {
+                std::erase_if(m_kfTracks, [prop](const core::KeyframeTrack& t) { return t.property == prop; });
+                m_selectedKfIndex = -1;
+            } else {
+                m_selectedKfIndex = std::clamp(hit, 0, static_cast<int>(tr->points.size()) - 1);
+            }
+            commitKeyframeTracks(QStringLiteral("Remove Keyframe"), {prop});
+            return;
+        }
+    }
+
+    if (m_keyframesSection && !m_keyframesSection->isExpanded()) {
+        m_keyframesSection->setExpanded(true);
     }
     addKeyframeAtPlayhead(-1);
 }
@@ -1597,8 +1613,109 @@ double EffectControlsPanel::defaultValueForKeyframeProperty(core::KeyframeProper
     return 100.0;
 }
 
+void EffectControlsPanel::updateKeyframeStopwatchStates() {
+    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const bool hasRelPh = (ev != nullptr);
+    const int64_t relPh = ev ? (m_playheadMs - ev->start.milliseconds()) : -1;
+    constexpr int64_t kAtKeyframeTolMs = 25;
+
+    auto computeState = [&](std::initializer_list<core::KeyframeProperty> props) -> KeyframeButtonState {
+        bool hasTrack = false;
+        for (const auto p : props) {
+            for (const auto& tr : m_kfTracks) {
+                if (tr.property != p || tr.points.empty()) {
+                    continue;
+                }
+                hasTrack = true;
+                if (hasRelPh) {
+                    for (const auto& pt : tr.points) {
+                        if (std::abs(pt.timeMs - relPh) <= kAtKeyframeTolMs) {
+                            return KeyframeButtonState::AtKeyframe;
+                        }
+                    }
+                }
+            }
+        }
+        return hasTrack ? KeyframeButtonState::Animated : KeyframeButtonState::Inactive;
+    };
+
+    auto applyButton = [&](KeyframeStopwatchButton* btn,
+                           const QString& label,
+                           std::initializer_list<core::KeyframeProperty> props) {
+        if (!btn) return;
+        const KeyframeButtonState st = computeState(props);
+        btn->setStopwatchState(st);
+        switch (st) {
+            case KeyframeButtonState::AtKeyframe:
+                btn->setToolTip(QStringLiteral("%1 Keyframe: Playhead on keyframe — click to remove at playhead").arg(label));
+                break;
+            case KeyframeButtonState::Animated:
+                btn->setToolTip(QStringLiteral("%1 Keyframe: Animated track — click to add keyframe at playhead").arg(label));
+                break;
+            case KeyframeButtonState::Inactive:
+            default:
+                btn->setToolTip(QStringLiteral("%1 Keyframe: No track — click to add keyframe at playhead").arg(label));
+                break;
+        }
+    };
+
+    applyButton(m_kfOpacityStopwatch, QStringLiteral("Opacity"), {core::KeyframeProperty::Opacity});
+    applyButton(m_kfPosStopwatch, QStringLiteral("Position"), {core::KeyframeProperty::PosX, core::KeyframeProperty::PosY});
+    applyButton(
+        m_kfScaleStopwatch,
+        QStringLiteral("Scale"),
+        {core::KeyframeProperty::ScaleUniform, core::KeyframeProperty::ScaleX, core::KeyframeProperty::ScaleY}
+    );
+    applyButton(m_kfRotStopwatch, QStringLiteral("Rotation Z"), {core::KeyframeProperty::RotationZ});
+}
+
+void EffectControlsPanel::bakePositionKeyframesToEvents() {
+    if (!m_model || !m_undoStack || m_activeRow < 0) {
+        return;
+    }
+    const auto* ev = m_model->eventAt(m_activeRow);
+    if (!ev) {
+        return;
+    }
+
+    int rx = 1920;
+    int ry = 1080;
+    if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+        const int v = std::atoi(sx->c_str());
+        if (v > 0) rx = v;
+    }
+    if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+        const int v = std::atoi(sy->c_str());
+        if (v > 0) ry = v;
+    }
+
+    const std::vector<core::AssEvent> baked = core::bakePiecewisePositionEvents(*ev, m_kfTracks, rx, ry);
+    if (baked.empty()) {
+        return;
+    }
+
+    core::AssDocument before = m_model->document();
+    core::AssDocument after = before;
+    const size_t baseIdx = static_cast<size_t>(m_activeRow);
+    if (baseIdx >= after.eventCount()) {
+        return;
+    }
+    after.removeEvent(baseIdx);
+    for (size_t i = 0; i < baked.size(); ++i) {
+        after.insertEvent(baseIdx + i, baked[i]);
+    }
+
+    m_undoStack->push(new DocumentSnapshotCommand(
+        m_model,
+        std::move(before),
+        std::move(after),
+        QStringLiteral("Bake Position Keyframe Path (%1 segments)").arg(baked.size())
+    ));
+}
+
 void EffectControlsPanel::refreshKeyframeUi() {
     if (!m_kfPropCombo || !m_kfStrip || !m_kfTimeSpin || !m_kfValueSpin || !m_kfEasingCombo || !m_kfAccelSpin) {
+        updateKeyframeStopwatchStates();
         return;
     }
     const bool prevSync = m_syncing;
@@ -1613,6 +1730,23 @@ void EffectControlsPanel::refreshKeyframeUi() {
     const int64_t durMs = ev ? std::max<int64_t>(100, ev->durationMs()) : 3000;
     const int64_t relPh = ev ? (m_playheadMs - ev->start.milliseconds()) : 0;
 
+    if (m_kfCompatBar && m_kfCompatLabel) {
+        const auto diag = core::inspectKeyframeTrackAssCompatibility(m_kfTracks);
+        const bool showWarn = (ev != nullptr) && (diag.positionApproximated || diag.positionDesyncedAxes);
+        m_kfCompatBar->setVisible(showWarn);
+        if (showWarn) {
+            const QString fullWarn = QString::fromStdString(diag.warningMessage);
+            const QString summary = diag.positionDesyncedAxes
+                ? QStringLiteral("PosX/PosY timestamps differ for single \\move.")
+                : QStringLiteral("ASS \\move approximates >2 points or eased position.");
+            m_kfCompatLabel->setText(summary);
+            m_kfCompatLabel->setToolTip(fullWarn);
+            if (m_kfBakeBtn) {
+                m_kfBakeBtn->setEnabled(true);
+            }
+        }
+    }
+
     const auto* tr = findTrack(prop);
     if (!tr || tr->points.empty()) {
         m_selectedKfIndex = -1;
@@ -1625,6 +1759,7 @@ void EffectControlsPanel::refreshKeyframeUi() {
         m_kfTimeSpin->setValue(0);
         m_kfValueSpin->setValue(defaultValueForKeyframeProperty(prop));
         if (m_kfCurvePreview) m_kfCurvePreview->setCurve(core::KeyframeEasing::Linear, 1.0);
+        updateKeyframeStopwatchStates();
         m_syncing = prevSync;
         return;
     }
@@ -1649,6 +1784,7 @@ void EffectControlsPanel::refreshKeyframeUi() {
         m_kfCurvePreview->setCurve(pt.easing, pt.accel);
     }
 
+    updateKeyframeStopwatchStates();
     m_syncing = prevSync;
 }
 

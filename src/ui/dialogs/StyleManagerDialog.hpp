@@ -47,7 +47,6 @@ private:
     void loadStyleIntoEditor(int index);
     void commitEditorToCurrentStyle();
     void pickStyleColor(int channel);
-    void updateSwatchButton(QPushButton* btn, const core::AssColor& col, const QString& label);
 
     core::AssDocument m_doc;
     int m_currentIndex{-1};
@@ -65,10 +64,10 @@ private:
     QPushButton* m_underlineBtn{nullptr};
     QPushButton* m_strikeBtn{nullptr};
 
-    QPushButton* m_primaryColorBtn{nullptr};
-    QPushButton* m_secondaryColorBtn{nullptr};
-    QPushButton* m_outlineColorBtn{nullptr};
-    QPushButton* m_backColorBtn{nullptr};
+    ColorSwatchButton* m_primaryColorBtn{nullptr};
+    ColorSwatchButton* m_secondaryColorBtn{nullptr};
+    ColorSwatchButton* m_outlineColorBtn{nullptr};
+    ColorSwatchButton* m_backColorBtn{nullptr};
 
     QComboBox* m_borderStyleCombo{nullptr};
     ScrubDoubleSpinBox* m_outlineSpin{nullptr};

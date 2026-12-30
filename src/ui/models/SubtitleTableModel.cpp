@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace aegicut::ui {
 
@@ -356,7 +357,14 @@ void SubtitleTableModel::insertEvent(int row, const core::AssEvent& event) {
     const int clamped = std::clamp(row, 0, rowCount());
     beginInsertRows(QModelIndex(), clamped, clamped);
     m_document.insertEvent(static_cast<size_t>(clamped), event);
-    m_rowCache.clear();
+    if (m_rowCache.size() + 1 == m_document.eventCount()) {
+        m_rowCache.insert(
+            m_rowCache.begin() + static_cast<std::ptrdiff_t>(clamped),
+            RowDisplayCache{}
+        );
+    } else if (!m_rowCache.empty()) {
+        m_rowCache.clear();
+    }
     endInsertRows();
     emit eventModified(clamped);
 }
@@ -367,7 +375,11 @@ void SubtitleTableModel::removeEvent(int row) {
     }
     beginRemoveRows(QModelIndex(), row, row);
     m_document.removeEvent(static_cast<size_t>(row));
-    m_rowCache.clear();
+    if (m_rowCache.size() == m_document.eventCount() + 1) {
+        m_rowCache.erase(m_rowCache.begin() + static_cast<std::ptrdiff_t>(row));
+    } else if (!m_rowCache.empty()) {
+        m_rowCache.clear();
+    }
     endRemoveRows();
 }
 

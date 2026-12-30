@@ -3,13 +3,16 @@
 #include "core/KaraokeFxEngine.hpp"
 #include "core/KeyframeEngine.hpp"
 
+#include <QEnterEvent>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPen>
 #include <QPolygonF>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QVBoxLayout>
 
@@ -17,6 +20,85 @@
 #include <cmath>
 
 namespace aegicut::ui {
+
+// ---------------- KeyframeStopwatchButton ----------------
+
+KeyframeStopwatchButton::KeyframeStopwatchButton(QWidget* parent)
+    : QPushButton(parent) {
+    setCheckable(true);
+    setFixedSize(22, 22);
+    setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::NoFocus);
+    setFlat(true);
+}
+
+void KeyframeStopwatchButton::setStopwatchState(KeyframeButtonState state) {
+    const bool checked = (state != KeyframeButtonState::Inactive);
+    const bool changed = (m_state != state) || (isChecked() != checked);
+    m_state = state;
+    {
+        const QSignalBlocker b(this);
+        setChecked(checked);
+    }
+    if (changed) {
+        update();
+    }
+}
+
+void KeyframeStopwatchButton::paintEvent(QPaintEvent* /*event*/) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    if (isEnabled() && (m_hovered || isDown())) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(isDown() ? QColor(34, 38, 48) : QColor(42, 46, 58));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
+    }
+
+    const QPointF c(static_cast<qreal>(width()) * 0.5, static_cast<qreal>(height()) * 0.5);
+    constexpr qreal r = 5.2;
+    QPolygonF diamond;
+    diamond << QPointF(c.x(), c.y() - r)
+            << QPointF(c.x() + r, c.y())
+            << QPointF(c.x(), c.y() + r)
+            << QPointF(c.x() - r, c.y());
+
+    if (!isEnabled()) {
+        p.setPen(QPen(QColor(74, 79, 94), 1.3));
+        p.setBrush(Qt::NoBrush);
+        p.drawPolygon(diamond);
+        return;
+    }
+
+    switch (m_state) {
+        case KeyframeButtonState::AtKeyframe:
+            p.setPen(QPen(QColor(255, 228, 140), 1.4));
+            p.setBrush(QColor(255, 178, 36));
+            break;
+        case KeyframeButtonState::Animated:
+            p.setPen(QPen(QColor(77, 166, 255), 1.6));
+            p.setBrush(QColor(59, 142, 234, 52));
+            break;
+        case KeyframeButtonState::Inactive:
+        default:
+            p.setPen(QPen(m_hovered ? QColor(172, 180, 200) : QColor(112, 118, 136), 1.3));
+            p.setBrush(Qt::NoBrush);
+            break;
+    }
+    p.drawPolygon(diamond);
+}
+
+void KeyframeStopwatchButton::enterEvent(QEnterEvent* event) {
+    m_hovered = true;
+    update();
+    QPushButton::enterEvent(event);
+}
+
+void KeyframeStopwatchButton::leaveEvent(QEvent* event) {
+    m_hovered = false;
+    update();
+    QPushButton::leaveEvent(event);
+}
 
 // ---------------- KeyframeTrackStrip ----------------
 
@@ -315,10 +397,8 @@ void EffectControlsPanel::buildAppearanceSection(QWidget* container, QVBoxLayout
     m_opacitySpin->setValue(100);
     m_opacitySpin->setFixedWidth(54);
     m_opacitySpin->setToolTip(QStringLiteral("Overall Opacity mapped to ASS \\alpha"));
-    m_kfOpacityStopwatch = new QPushButton(QStringLiteral("KF"), appBody);
-    m_kfOpacityStopwatch->setProperty("compact", true);
-    m_kfOpacityStopwatch->setFixedWidth(28);
-    m_kfOpacityStopwatch->setToolTip(QStringLiteral("Toggle / add Opacity keyframe at playhead"));
+    m_kfOpacityStopwatch = new KeyframeStopwatchButton(appBody);
+    m_kfOpacityStopwatch->setToolTip(QStringLiteral("Opacity Keyframe — click to add/toggle keyframe at playhead"));
     connect(m_kfOpacityStopwatch, &QPushButton::clicked, this, [this]() {
         triggerStopwatchForProperty(core::KeyframeProperty::Opacity, false);
     });
@@ -396,10 +476,8 @@ void EffectControlsPanel::buildTransformSection(QWidget* container, QVBoxLayout*
     m_posY->setRange(-4096.0, 8192.0);
     m_posY->setDecimals(1);
     m_posY->setPrefix(QStringLiteral("Y "));
-    m_kfPosStopwatch = new QPushButton(QStringLiteral("KF"), transformBody);
-    m_kfPosStopwatch->setProperty("compact", true);
-    m_kfPosStopwatch->setFixedWidth(28);
-    m_kfPosStopwatch->setToolTip(QStringLiteral("Add paired Position (X & Y) keyframe at playhead (Premiere style)"));
+    m_kfPosStopwatch = new KeyframeStopwatchButton(transformBody);
+    m_kfPosStopwatch->setToolTip(QStringLiteral("Position (X & Y) Keyframe — click to add/toggle paired keyframe at playhead"));
     connect(m_kfPosStopwatch, &QPushButton::clicked, this, [this]() {
         triggerStopwatchForProperty(core::KeyframeProperty::PosX, true);
     });
@@ -430,12 +508,11 @@ void EffectControlsPanel::buildTransformSection(QWidget* container, QVBoxLayout*
     m_uniformScaleBtn->setCheckable(true);
     m_uniformScaleBtn->setChecked(true);
     m_uniformScaleBtn->setProperty("compact", true);
-    m_uniformScaleBtn->setToolTip(QStringLiteral("Uniform Scale — lock Scale X & Y together (default on like Premiere)"));
+    m_uniformScaleBtn->setFixedWidth(36);
+    m_uniformScaleBtn->setToolTip(QStringLiteral("Uniform Scale — lock Scale X & Y ratio together (default on like Premiere)"));
 
-    m_kfScaleStopwatch = new QPushButton(QStringLiteral("KF"), transformBody);
-    m_kfScaleStopwatch->setProperty("compact", true);
-    m_kfScaleStopwatch->setFixedWidth(28);
-    m_kfScaleStopwatch->setToolTip(QStringLiteral("Add Scale keyframe at playhead"));
+    m_kfScaleStopwatch = new KeyframeStopwatchButton(transformBody);
+    m_kfScaleStopwatch->setToolTip(QStringLiteral("Scale Keyframe — click to add/toggle keyframe at playhead"));
     connect(m_kfScaleStopwatch, &QPushButton::clicked, this, [this]() {
         triggerStopwatchForProperty(core::KeyframeProperty::ScaleUniform, false);
     });
@@ -454,10 +531,8 @@ void EffectControlsPanel::buildTransformSection(QWidget* container, QVBoxLayout*
     m_rotZ->setRange(-360.0, 360.0);
     m_rotZ->setDecimals(1);
     m_rotZ->setSuffix(QStringLiteral("°"));
-    m_kfRotStopwatch = new QPushButton(QStringLiteral("KF"), transformBody);
-    m_kfRotStopwatch->setProperty("compact", true);
-    m_kfRotStopwatch->setFixedWidth(28);
-    m_kfRotStopwatch->setToolTip(QStringLiteral("Add Rotation Z keyframe at playhead"));
+    m_kfRotStopwatch = new KeyframeStopwatchButton(transformBody);
+    m_kfRotStopwatch->setToolTip(QStringLiteral("Rotation Z Keyframe — click to add/toggle keyframe at playhead"));
     connect(m_kfRotStopwatch, &QPushButton::clicked, this, [this]() {
         triggerStopwatchForProperty(core::KeyframeProperty::RotationZ, false);
     });
@@ -611,8 +686,11 @@ void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout*
     kfVBox->setSpacing(6);
 
     auto* propRow = new QHBoxLayout();
-    propRow->setSpacing(4);
+    propRow->setSpacing(3);
     m_kfPropCombo = new QComboBox(kfBody);
+    m_kfPropCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_kfPropCombo->setMinimumContentsLength(7);
+    m_kfPropCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     const core::KeyframeProperty props[] = {
         core::KeyframeProperty::ScaleUniform,
         core::KeyframeProperty::ScaleX,
@@ -636,12 +714,15 @@ void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout*
 
     auto* addKfBtn = new QPushButton(QStringLiteral("+ KF"), kfBody);
     addKfBtn->setProperty("compact", true);
+    addKfBtn->setFixedWidth(38);
     addKfBtn->setToolTip(QStringLiteral("Add keyframe at current playhead position"));
     auto* delKfBtn = new QPushButton(QStringLiteral("Del"), kfBody);
     delKfBtn->setProperty("compact", true);
+    delKfBtn->setFixedWidth(32);
     delKfBtn->setToolTip(QStringLiteral("Delete selected keyframe"));
     auto* clearKfBtn = new QPushButton(QStringLiteral("Clear"), kfBody);
     clearKfBtn->setProperty("compact", true);
+    clearKfBtn->setFixedWidth(40);
     clearKfBtn->setToolTip(QStringLiteral("Clear keyframes on the selected property track"));
 
     propRow->addWidget(m_kfPropCombo, 1);
@@ -652,6 +733,25 @@ void EffectControlsPanel::buildKeyframesSection(QWidget* container, QVBoxLayout*
 
     m_kfStrip = new KeyframeTrackStrip(kfBody);
     kfVBox->addWidget(m_kfStrip);
+
+    // Subtle non-intrusive ASS \move compatibility diagnostic strip (visible only when Position path exceeds single \move)
+    m_kfCompatBar = new QWidget(kfBody);
+    auto* compatLayout = new QHBoxLayout(m_kfCompatBar);
+    compatLayout->setContentsMargins(2, 1, 2, 1);
+    compatLayout->setSpacing(4);
+    m_kfCompatLabel = new QLabel(m_kfCompatBar);
+    m_kfCompatLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_kfCompatLabel->setWordWrap(true);
+    m_kfCompatLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_kfCompatLabel->setStyleSheet(QStringLiteral("QLabel { color: #e8b85a; font-size: 10.5px; }"));
+    m_kfBakeBtn = new QPushButton(QStringLiteral("Bake Path"), m_kfCompatBar);
+    m_kfBakeBtn->setProperty("compact", true);
+    m_kfBakeBtn->setToolTip(QStringLiteral("Bake multi-segment or eased Position keyframes into exact piecewise ASS events (undoable)"));
+    connect(m_kfBakeBtn, &QPushButton::clicked, this, &EffectControlsPanel::bakePositionKeyframesToEvents);
+    compatLayout->addWidget(m_kfCompatLabel, 1);
+    compatLayout->addWidget(m_kfBakeBtn);
+    m_kfCompatBar->setVisible(false);
+    kfVBox->addWidget(m_kfCompatBar);
 
     auto* valRow = new QHBoxLayout();
     valRow->setSpacing(4);

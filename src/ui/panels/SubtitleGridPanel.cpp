@@ -1,12 +1,15 @@
 #include "ui/panels/SubtitleGridPanel.hpp"
 #include "ui/widgets/NleWidgets.hpp"
 
+#include <QAbstractItemView>
+#include <QActionGroup>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QMenu>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -137,31 +140,44 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // Compact NLE Bin-style Filter Bar (26px, flat, zero reflow)
+    // Compact NLE Bin-style Filter Bar (28px, fits gracefully at 380-420px without crowding search)
     auto* filterBar = new QWidget(this);
     filterBar->setObjectName(QStringLiteral("gridFilterBar"));
     filterBar->setFixedHeight(28);
     auto* barLayout = new QHBoxLayout(filterBar);
-    barLayout->setContentsMargins(6, 3, 6, 3);
-    barLayout->setSpacing(5);
+    barLayout->setContentsMargins(5, 3, 5, 3);
+    barLayout->setSpacing(3);
 
     m_searchEdit = new QLineEdit(filterBar);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Filter dialogue, actor, style... (Ctrl+F)"));
+    m_searchEdit->setPlaceholderText(QStringLiteral("Filter... (Ctrl+F)"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setFixedHeight(22);
-    m_searchEdit->setMinimumWidth(84);
+    m_searchEdit->setMinimumWidth(72);
+    m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     m_styleFilter = new QComboBox(filterBar);
     m_styleFilter->setFixedHeight(22);
-    m_styleFilter->setMinimumWidth(82);
-    m_styleFilter->setMaximumWidth(140);
+    m_styleFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_styleFilter->setMinimumContentsLength(5);
+    m_styleFilter->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_styleFilter->setMinimumWidth(64);
+    m_styleFilter->setMaximumWidth(120);
+    if (auto* view = m_styleFilter->view()) {
+        view->setMinimumWidth(140);
+    }
     m_styleFilter->setToolTip(QStringLiteral("Filter rows by ASS Style"));
     installWheelScrollGuard(m_styleFilter);
 
     m_kindFilter = new QComboBox(filterBar);
     m_kindFilter->setFixedHeight(22);
-    m_kindFilter->setMinimumWidth(96);
-    m_kindFilter->setMaximumWidth(124);
+    m_kindFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_kindFilter->setMinimumContentsLength(5);
+    m_kindFilter->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_kindFilter->setMinimumWidth(72);
+    m_kindFilter->setMaximumWidth(112);
+    if (auto* view = m_kindFilter->view()) {
+        view->setMinimumWidth(140);
+    }
     m_kindFilter->addItem(QStringLiteral("All Lines"), static_cast<int>(GridFilterKind::All));
     m_kindFilter->addItem(QStringLiteral("Dialogue"), static_cast<int>(GridFilterKind::DialogueOnly));
     m_kindFilter->addItem(QStringLiteral("Comments"), static_cast<int>(GridFilterKind::CommentsOnly));
@@ -172,30 +188,45 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     m_kindFilter->setToolTip(QStringLiteral("Filter rows by line type or reading speed"));
     installWheelScrollGuard(m_kindFilter);
 
-    auto* tagModeCombo = new QComboBox(filterBar);
-    tagModeCombo->setFixedHeight(22);
-    tagModeCombo->setMinimumWidth(106);
-    tagModeCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    tagModeCombo->addItem(QStringLiteral("Tags: Hide"), static_cast<int>(GridTagDisplayMode::Clean));
-    tagModeCombo->addItem(QStringLiteral("Tags: ◆"), static_cast<int>(GridTagDisplayMode::Icon));
-    tagModeCombo->addItem(QStringLiteral("Tags: Raw"), static_cast<int>(GridTagDisplayMode::Raw));
-    tagModeCombo->setToolTip(QStringLiteral("Control how {\\override} and {\\k} tags display in the Grid Text column (editing always preserves raw tags)"));
-    installWheelScrollGuard(tagModeCombo);
-    connect(tagModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, tagModeCombo](int idx) {
-        if (m_model && idx >= 0) {
-            m_model->setTagDisplayMode(static_cast<GridTagDisplayMode>(tagModeCombo->itemData(idx).toInt()));
-        }
-    });
+    m_tagModeBtn = new QToolButton(filterBar);
+    m_tagModeBtn->setProperty("compact", true);
+    m_tagModeBtn->setFixedHeight(22);
+    m_tagModeBtn->setPopupMode(QToolButton::InstantPopup);
+    m_tagModeBtn->setText(QStringLiteral("Clean ▾"));
+    m_tagModeBtn->setToolTip(QStringLiteral("Control how {\\override} and {\\k} tags display in the Grid Text column (editing always preserves raw tags)"));
+
+    auto* tagModeMenu = new QMenu(m_tagModeBtn);
+    auto* tagModeGroup = new QActionGroup(tagModeMenu);
+    tagModeGroup->setExclusive(true);
+    auto addTagModeAction = [&](const QString& menuLabel, const QString& btnLabel, GridTagDisplayMode mode, bool checked) {
+        QAction* act = tagModeMenu->addAction(menuLabel);
+        act->setCheckable(true);
+        act->setChecked(checked);
+        tagModeGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, btnLabel, mode]() {
+            if (m_tagModeBtn) {
+                m_tagModeBtn->setText(btnLabel);
+            }
+            if (m_model) {
+                m_model->setTagDisplayMode(mode);
+            }
+        });
+    };
+    addTagModeAction(QStringLiteral("Hide Tags (Clean)"), QStringLiteral("Clean ▾"), GridTagDisplayMode::Clean, true);
+    addTagModeAction(QStringLiteral("Compact Icon (◆)"), QStringLiteral("◆ ▾"), GridTagDisplayMode::Icon, false);
+    addTagModeAction(QStringLiteral("Raw ASS Markup"), QStringLiteral("Raw ▾"), GridTagDisplayMode::Raw, false);
+    m_tagModeBtn->setMenu(tagModeMenu);
 
     m_countLabel = new QLabel(QStringLiteral("0 lines"), filterBar);
     m_countLabel->setObjectName(QStringLiteral("subtleLabel"));
-    m_countLabel->setMinimumWidth(52);
+    m_countLabel->setMinimumWidth(38);
+    m_countLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     m_countLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     barLayout->addWidget(m_searchEdit, 1);
     barLayout->addWidget(m_styleFilter);
     barLayout->addWidget(m_kindFilter);
-    barLayout->addWidget(tagModeCombo);
+    barLayout->addWidget(m_tagModeBtn);
     barLayout->addWidget(m_countLabel);
 
     m_proxy = new SubtitleFilterProxyModel(m_model, this);

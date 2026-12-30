@@ -9,8 +9,10 @@
 #include <QApplication>
 #include <QColor>
 #include <QEvent>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QPainter>
+#include <QPen>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -59,10 +61,48 @@ std::string u32SliceToUtf8(const std::u32string& s, size_t pos, size_t count) {
 // ---------------- FixedBadgeLabel ----------------
 
 FixedBadgeLabel::FixedBadgeLabel(const QString& text, int fixedW, int fixedH, QWidget* parent)
-    : QLabel(text, parent) {
-    setFixedSize(fixedW, fixedH);
+    : QLabel(text, parent), m_sampleText(text), m_minW(fixedW), m_minH(fixedH) {
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setAlignment(Qt::AlignCenter);
+    recomputeSizeHint();
+}
+
+FixedBadgeLabel::FixedBadgeLabel(const QString& text, const QString& sampleText, QWidget* parent)
+    : QLabel(text, parent), m_sampleText(sampleText.isEmpty() ? text : sampleText) {
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    setAlignment(Qt::AlignCenter);
+    recomputeSizeHint();
+}
+
+QFont FixedBadgeLabel::badgeFont() const {
+    QFont f = font();
+    f.setPointSizeF(8.5);
+    f.setWeight(QFont::DemiBold);
+    return f;
+}
+
+void FixedBadgeLabel::recomputeSizeHint() {
+    const QFontMetrics fm(badgeFont());
+    const int textW = fm.horizontalAdvance(m_sampleText);
+    const int w = std::max(m_minW, textW + 14);
+    const int h = std::max(m_minH, std::max(20, fm.height() + 6));
+    m_cachedSize = QSize(w, h);
+}
+
+QSize FixedBadgeLabel::sizeHint() const {
+    return m_cachedSize;
+}
+
+QSize FixedBadgeLabel::minimumSizeHint() const {
+    return m_cachedSize;
+}
+
+void FixedBadgeLabel::changeEvent(QEvent* event) {
+    QLabel::changeEvent(event);
+    if (event && (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)) {
+        recomputeSizeHint();
+        updateGeometry();
+    }
 }
 
 void FixedBadgeLabel::setBadge(const QString& newText, BadgeLevel level) {
@@ -71,7 +111,7 @@ void FixedBadgeLabel::setBadge(const QString& newText, BadgeLevel level) {
         return;
     }
     m_level = level;
-    // Update stored QLabel text without triggering parent layout geometry invalidation
+    // sizeHint() depends solely on m_sampleText, so QLabel::setText causes zero layout reflow
     QLabel::setText(newText);
     update();
 }
@@ -109,12 +149,9 @@ void FixedBadgeLabel::paintEvent(QPaintEvent* /*event*/) {
     p.setBrush(bg);
     p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
 
-    QFont f = font();
-    f.setPointSizeF(8.5);
-    f.setWeight(QFont::DemiBold);
-    p.setFont(f);
+    p.setFont(badgeFont());
     p.setPen(fg);
-    p.drawText(rect().adjusted(3, 0, -3, 0), Qt::AlignCenter, text());
+    p.drawText(rect().adjusted(4, 0, -4, 0), Qt::AlignCenter, text());
 }
 
 AssSyntaxHighlighter::AssSyntaxHighlighter(QTextDocument* parent)
@@ -170,12 +207,12 @@ RawAssEditorPanel::RawAssEditorPanel(
 )
     : QWidget(parent), m_model(model), m_undoStack(undoStack) {
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(5);
+    root->setContentsMargins(6, 5, 6, 5);
+    root->setSpacing(4);
 
-    // Row 1: Mode toggle + Comment + Fixed-width status badges (zero reflow on CPS/tag updates!)
+    // Row 1 (~26px): [Text | Raw ASS] [Comment] [Prev] [\N] — stretch — [Tags OK] [CPS] [CPL]
     auto* topBar = new QHBoxLayout();
-    topBar->setSpacing(6);
+    topBar->setSpacing(4);
 
     auto* modeGroup = new QButtonGroup(this);
     modeGroup->setExclusive(true);
@@ -196,19 +233,19 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_commentCheck = new QCheckBox(QStringLiteral("Comment"), this);
 
-    m_refToggleBtn = new QPushButton(QStringLiteral("Ref"), this);
+    m_refToggleBtn = new QPushButton(QStringLiteral("Prev"), this);
     m_refToggleBtn->setCheckable(true);
     m_refToggleBtn->setProperty("compact", true);
-    m_refToggleBtn->setToolTip(QStringLiteral("Toggle Translation Reference — shows previous line above editor for context/translation"));
+    m_refToggleBtn->setToolTip(QStringLiteral("Show previous subtitle line for context"));
 
     auto* lineBreakBtn = new QPushButton(QStringLiteral("\\N"), this);
     lineBreakBtn->setProperty("compact", true);
     lineBreakBtn->setFixedWidth(28);
     lineBreakBtn->setToolTip(QStringLiteral("Insert ASS hard line break (\\N) at cursor"));
 
-    m_validationLabel = new FixedBadgeLabel(QStringLiteral("Tags OK"), 78, 20, this);
-    m_cpsLabel = new FixedBadgeLabel(QStringLiteral("0.0 CPS"), 68, 20, this);
-    m_cplLabel = new FixedBadgeLabel(QStringLiteral("0 CPL • 1L"), 76, 20, this);
+    m_validationLabel = new FixedBadgeLabel(QStringLiteral("Tags OK"), QStringLiteral("Unclosed '{'"), this);
+    m_cpsLabel = new FixedBadgeLabel(QStringLiteral("0.0 CPS"), QStringLiteral("99.9 CPS"), this);
+    m_cplLabel = new FixedBadgeLabel(QStringLiteral("0 CPL • 1L"), QStringLiteral("120 CPL • 3L"), this);
     m_cplLabel->setToolTip(QStringLiteral("Max Characters Per Line (CPL) and wrapped line count (target <= 42 CPL, <= 2L)"));
 
     topBar->addWidget(m_cleanModeBtn);
@@ -222,22 +259,24 @@ RawAssEditorPanel::RawAssEditorPanel(
     topBar->addWidget(m_cpsLabel);
     topBar->addWidget(m_cplLabel);
 
-    // Row 2a: Timing strip (generous 98px monospace Start/End so 0:00:05.74 never clips!)
-    auto* timingBar = new QHBoxLayout();
-    timingBar->setSpacing(4);
+    // Row 2 (~26px): [L#] [Start] → [End] [Dur] [Style combo] [...] [Actor]
+    auto* metaBar = new QHBoxLayout();
+    metaBar->setSpacing(4);
 
     m_layerSpin = new QSpinBox(this);
     m_layerSpin->setRange(0, 999);
     m_layerSpin->setPrefix(QStringLiteral("L"));
-    m_layerSpin->setFixedWidth(48);
+    m_layerSpin->setFixedWidth(42);
     m_layerSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
     m_layerSpin->setKeyboardTracking(false);
     installWheelScrollGuard(m_layerSpin);
     m_layerSpin->setToolTip(QStringLiteral("ASS Layer (higher layers render on top)"));
 
+    const int tcWidth = std::max(88, fontMetrics().horizontalAdvance(QStringLiteral("0:00:00.00")) + 18);
+
     m_startEdit = new QLineEdit(this);
     m_startEdit->setPlaceholderText(QStringLiteral("0:00:00.00"));
-    m_startEdit->setFixedWidth(98);
+    m_startEdit->setFixedWidth(tcWidth);
     m_startEdit->setAlignment(Qt::AlignCenter);
     m_startEdit->setProperty("mono", true);
 
@@ -246,80 +285,57 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     m_endEdit = new QLineEdit(this);
     m_endEdit->setPlaceholderText(QStringLiteral("0:00:05.00"));
-    m_endEdit->setFixedWidth(98);
+    m_endEdit->setFixedWidth(tcWidth);
     m_endEdit->setAlignment(Qt::AlignCenter);
     m_endEdit->setProperty("mono", true);
 
     m_durationLabel = new QLabel(QStringLiteral("0.00s"), this);
     m_durationLabel->setObjectName(QStringLiteral("subtleLabel"));
-    m_durationLabel->setFixedWidth(52);
+    m_durationLabel->setFixedWidth(44);
     m_durationLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-    timingBar->addWidget(m_layerSpin);
-    timingBar->addWidget(m_startEdit);
-    timingBar->addWidget(arrowLbl);
-    timingBar->addWidget(m_endEdit);
-    timingBar->addWidget(m_durationLabel);
-    timingBar->addStretch();
-
-    // Row 2b: Style + Edit Style + Actor metadata (plenty of breathing room, zero overlap)
-    auto* styleActorBar = new QHBoxLayout();
-    styleActorBar->setSpacing(4);
-
-    auto* styleLbl = new QLabel(QStringLiteral("Style"), this);
-    styleLbl->setObjectName(QStringLiteral("subtleLabel"));
 
     m_styleCombo = new QComboBox(this);
     m_styleCombo->setEditable(true);
     m_styleCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_styleCombo->setMinimumContentsLength(6);
+    m_styleCombo->setMinimumContentsLength(5);
+    m_styleCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_styleCombo->setMinimumWidth(64);
     installWheelScrollGuard(m_styleCombo);
     if (m_styleCombo->lineEdit()) {
         m_styleCombo->lineEdit()->setPlaceholderText(QStringLiteral("Style"));
     }
 
-    auto* editStyleBtn = new QPushButton(QStringLiteral("Styles..."), this);
+    auto* editStyleBtn = new QPushButton(QStringLiteral("..."), this);
     editStyleBtn->setProperty("compact", true);
-    editStyleBtn->setToolTip(QStringLiteral("Open Style Manager to edit fonts, colors, outline, and shadow globally"));
+    editStyleBtn->setFixedWidth(24);
+    editStyleBtn->setToolTip(QStringLiteral("Open Style Manager"));
     connect(editStyleBtn, &QPushButton::clicked, this, &RawAssEditorPanel::styleManagerRequested);
 
-    auto* actorLbl = new QLabel(QStringLiteral("Actor"), this);
-    actorLbl->setObjectName(QStringLiteral("subtleLabel"));
-
     m_actorEdit = new QLineEdit(this);
-    m_actorEdit->setPlaceholderText(QStringLiteral("Speaker / Tag"));
-    m_actorEdit->setMinimumWidth(64);
+    m_actorEdit->setPlaceholderText(QStringLiteral("Actor"));
+    m_actorEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_actorEdit->setMinimumWidth(48);
 
-    styleActorBar->addWidget(styleLbl);
-    styleActorBar->addWidget(m_styleCombo, 1);
-    styleActorBar->addWidget(editStyleBtn);
-    styleActorBar->addSpacing(4);
-    styleActorBar->addWidget(actorLbl);
-    styleActorBar->addWidget(m_actorEdit, 1);
+    metaBar->addWidget(m_layerSpin);
+    metaBar->addWidget(m_startEdit);
+    metaBar->addWidget(arrowLbl);
+    metaBar->addWidget(m_endEdit);
+    metaBar->addWidget(m_durationLabel);
+    metaBar->addSpacing(2);
+    metaBar->addWidget(m_styleCombo, 1);
+    metaBar->addWidget(editStyleBtn);
+    metaBar->addWidget(m_actorEdit, 1);
 
-    // Optional Translation Reference bar (hidden by default; visible when Ref toggled or in Review workspace)
-    m_refLabel = new QLabel(this);
-    m_refLabel->setObjectName(QStringLiteral("translationRefBar"));
-    m_refLabel->setWordWrap(true);
-    m_refLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_refLabel->setFixedHeight(32);
-    m_refLabel->setVisible(false);
-
-    // Subtle fixed-height karaoke protection bar (shown only when viewing a \k-timed line in Clean Text mode)
-    m_karaokeGuardLabel = new QLabel(
-        QStringLiteral("Karaoke \\k timing active — switch to Karaoke tab or Raw ASS to edit syllables without losing timing."),
-        this
-    );
-    m_karaokeGuardLabel->setObjectName(QStringLiteral("translationRefBar"));
-    m_karaokeGuardLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_karaokeGuardLabel->setFixedHeight(22);
-    m_karaokeGuardLabel->setVisible(false);
+    // Single shared conditional slim strip (hidden when inactive; shared between Prev preview & karaoke/override notices)
+    m_contextStripLabel = new QLabel(this);
+    m_contextStripLabel->setObjectName(QStringLiteral("translationRefBar"));
+    m_contextStripLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_contextStripLabel->setFixedHeight(22);
+    m_contextStripLabel->setVisible(false);
 
     root->addLayout(topBar);
-    root->addLayout(timingBar);
-    root->addLayout(styleActorBar);
-    root->addWidget(m_refLabel);
-    root->addWidget(m_karaokeGuardLabel);
+    root->addLayout(metaBar);
+    root->addWidget(m_contextStripLabel);
 
     // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
     m_editorStack = new QStackedWidget(this);
@@ -409,12 +425,7 @@ void RawAssEditorPanel::setTranslationReferenceVisible(bool visible) {
         const QSignalBlocker b(m_refToggleBtn);
         m_refToggleBtn->setChecked(visible);
     }
-    if (m_refLabel) {
-        m_refLabel->setVisible(visible);
-        if (visible) {
-            updateTranslationReference();
-        }
-    }
+    updateContextStrip();
 }
 
 void RawAssEditorPanel::insertLineBreak() {
@@ -426,19 +437,41 @@ void RawAssEditorPanel::insertLineBreak() {
     editor->setFocus();
 }
 
-void RawAssEditorPanel::updateTranslationReference() {
-    if (!m_refLabel || !m_showRef) {
+void RawAssEditorPanel::updateContextStrip() {
+    if (!m_contextStripLabel) {
         return;
     }
-    if (!m_model || m_activeRow <= 0) {
-        m_refLabel->setText(QStringLiteral("Prev: —"));
-        return;
-    }
-    if (const auto* prev = m_model->eventAt(m_activeRow - 1)) {
-        const QString prevText = QString::fromStdString(prev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral(" / "));
-        m_refLabel->setText(QStringLiteral("Prev #%1: %2").arg(m_activeRow).arg(prevText.isEmpty() ? QStringLiteral("(empty)") : prevText));
+
+    if (m_showRef) {
+        if (!m_model || m_activeRow <= 0) {
+            m_prevLineText = QStringLiteral("Prev: —");
+        } else if (const auto* prev = m_model->eventAt(m_activeRow - 1)) {
+            const QString prevText = QString::fromStdString(prev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral(" / "));
+            m_prevLineText = QStringLiteral("Prev #%1: %2")
+                                 .arg(m_activeRow)
+                                 .arg(prevText.isEmpty() ? QStringLiteral("(empty)") : prevText);
+        } else {
+            m_prevLineText = QStringLiteral("Prev: —");
+        }
     } else {
-        m_refLabel->setText(QStringLiteral("Prev: —"));
+        m_prevLineText.clear();
+    }
+
+    const QString activeGuard = (m_mode == SubtitleEditorMode::CleanText) ? m_guardNotice : QString();
+    QString combined;
+    if (!activeGuard.isEmpty() && !m_prevLineText.isEmpty()) {
+        combined = activeGuard + QStringLiteral("  •  ") + m_prevLineText;
+    } else if (!activeGuard.isEmpty()) {
+        combined = activeGuard;
+    } else if (!m_prevLineText.isEmpty()) {
+        combined = m_prevLineText;
+    }
+
+    const bool visible = !combined.isEmpty();
+    m_contextStripLabel->setVisible(visible);
+    if (visible) {
+        m_contextStripLabel->setText(combined);
+        m_contextStripLabel->setToolTip(combined);
     }
 }
 
@@ -476,12 +509,7 @@ void RawAssEditorPanel::setEditorMode(SubtitleEditorMode mode) {
     if (m_editorStack) {
         m_editorStack->setCurrentIndex(mode == SubtitleEditorMode::CleanText ? 0 : 1);
     }
-    if (m_karaokeGuardLabel && m_model) {
-        const auto* ev = m_model->eventAt(m_activeRow);
-        m_karaokeGuardLabel->setVisible(
-            ev && mode == SubtitleEditorMode::CleanText && core::eventHasKaraokeTags(ev->text)
-        );
-    }
+    updateContextStrip();
 }
 
 void RawAssEditorPanel::focusTextEditor(bool selectAll) {
@@ -516,8 +544,8 @@ void RawAssEditorPanel::refreshFromModel() {
         m_textEdit->clear();
         m_cleanTextEdit->clear();
         if (m_durationLabel) m_durationLabel->setText(QStringLiteral("0.00s"));
-        if (m_karaokeGuardLabel) m_karaokeGuardLabel->setVisible(false);
-        updateTranslationReference();
+        m_guardNotice.clear();
+        updateContextStrip();
         m_syncing = false;
         updateEditingPinState();
         return;
@@ -565,20 +593,16 @@ void RawAssEditorPanel::refreshFromModel() {
     if (m_cleanTextEdit) {
         m_cleanTextEdit->setReadOnly(hasKaraoke);
     }
-    if (m_karaokeGuardLabel) {
-        if (hasKaraoke) {
-            m_karaokeGuardLabel->setText(QStringLiteral(
-                "Karaoke \\k timing active — edit syllables in Karaoke Studio or switch to Raw ASS."
-            ));
-            m_karaokeGuardLabel->setVisible(m_mode == SubtitleEditorMode::CleanText);
-        } else if (hasMidlineOverrides) {
-            m_karaokeGuardLabel->setText(QStringLiteral(
-                "Mid-line {\\tags} present — switch to Raw ASS to edit inline formatting safely."
-            ));
-            m_karaokeGuardLabel->setVisible(m_mode == SubtitleEditorMode::CleanText);
-        } else {
-            m_karaokeGuardLabel->setVisible(false);
-        }
+    if (hasKaraoke) {
+        m_guardNotice = QStringLiteral(
+            "Karaoke \\k timing active — edit syllables in Audio & Sync or switch to Raw ASS."
+        );
+    } else if (hasMidlineOverrides) {
+        m_guardNotice = QStringLiteral(
+            "Mid-line {\\tags} present — switch to Raw ASS to edit inline formatting safely."
+        );
+    } else {
+        m_guardNotice.clear();
     }
 
     QString newClean = QString::fromStdString(ev->visibleText());
@@ -594,7 +618,7 @@ void RawAssEditorPanel::refreshFromModel() {
     }
 
     updateStatusIndicators(*ev);
-    updateTranslationReference();
+    updateContextStrip();
     m_syncing = false;
 }
 
@@ -756,11 +780,11 @@ void RawAssEditorPanel::commitCleanTextChange() {
     ));
     m_commitSource = ActiveCommitSource::None;
 
-    if (hadBraces && m_karaokeGuardLabel && m_mode == SubtitleEditorMode::CleanText) {
-        m_karaokeGuardLabel->setText(QStringLiteral(
+    if (hadBraces && m_mode == SubtitleEditorMode::CleanText) {
+        m_guardNotice = QStringLiteral(
             "Literal { } escaped to fullwidth ｛ ｝ in Text mode (use Raw ASS for {\\override} tags)."
-        ));
-        m_karaokeGuardLabel->setVisible(true);
+        );
+        updateContextStrip();
     }
 }
 
@@ -915,12 +939,30 @@ void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
 
     if (m_cplLabel) {
         const QString vis = QString::fromStdString(ev.visibleText());
-        const QStringList lines = vis.split(QStringLiteral("\\N"), Qt::KeepEmptyParts);
+        const QList<uint> ucs4 = vis.toUcs4();
         int maxCpl = 0;
-        for (const QString& ln : lines) {
-            maxCpl = std::max<int>(maxCpl, static_cast<int>(ln.size()));
+        int curCpl = 0;
+        int lineCount = 1;
+        for (qsizetype i = 0; i < ucs4.size(); ++i) {
+            if (ucs4[i] == static_cast<uint>(U'\\') && (i + 1) < ucs4.size()) {
+                const uint next = ucs4[i + 1];
+                if (next == static_cast<uint>(U'N') || next == static_cast<uint>(U'n')) {
+                    maxCpl = std::max(maxCpl, curCpl);
+                    curCpl = 0;
+                    ++lineCount;
+                    ++i;
+                    continue;
+                }
+                if (next == static_cast<uint>(U'h')) {
+                    ++curCpl;
+                    ++i;
+                    continue;
+                }
+            }
+            ++curCpl;
         }
-        const int lineCount = std::max<int>(1, static_cast<int>(lines.size()));
+        maxCpl = std::max(maxCpl, curCpl);
+
         const QString cplText = QStringLiteral("%1 CPL • %2L").arg(maxCpl).arg(lineCount);
         if (maxCpl > 50 || lineCount > 2) {
             m_cplLabel->setBadge(cplText, BadgeLevel::Error);

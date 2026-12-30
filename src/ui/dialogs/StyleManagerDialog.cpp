@@ -2,13 +2,14 @@
 
 #include <QColorDialog>
 #include <QDialogButtonBox>
-#include <QFontMetrics>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPen>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
@@ -71,30 +72,36 @@ void StylePreviewCanvas::paintEvent(QPaintEvent* /*event*/) {
     const QString sample = QStringLiteral("Takari Subtitle Preview — 字幕テスト");
     const QRect r = rect().adjusted(10, 4, -10, -4);
 
+    QPainterPath textPath;
+    textPath.addText(0.0, 0.0, f, sample);
+    const QRectF pb = textPath.boundingRect();
+    const QPointF origin(
+        static_cast<qreal>(r.center().x()) - pb.center().x(),
+        static_cast<qreal>(r.center().y()) - pb.center().y()
+    );
+    textPath.translate(origin);
+
+    const qreal outlineW = std::clamp(m_style.outline * 0.65, 0.5, 14.0);
     if (m_style.borderStyle == 3) {
-        const QFontMetrics fm(f);
-        const QRect box = fm.boundingRect(r, Qt::AlignCenter, sample).adjusted(-10, -4, 10, 4);
+        const qreal boxPad = std::clamp(m_style.outline * 0.65, 2.0, 12.0);
+        const QRectF box = textPath.boundingRect().adjusted(-boxPad - 4.0, -boxPad * 0.5 - 2.0, boxPad + 4.0, boxPad * 0.5 + 2.0);
         p.fillRect(box, assToQColor(m_style.backColor));
-    } else if (m_style.shadow > 0.1) {
-        const int off = std::clamp(static_cast<int>(m_style.shadow), 1, 5);
-        p.setPen(assToQColor(m_style.backColor));
-        p.drawText(r.translated(off, off), Qt::AlignCenter, sample);
-    }
-
-    if (m_style.borderStyle != 3 && m_style.outline > 0.1) {
-        const int o = std::clamp(static_cast<int>(m_style.outline), 1, 3);
-        p.setPen(assToQColor(m_style.outlineColor));
-        for (int dx = -o; dx <= o; ++dx) {
-            for (int dy = -o; dy <= o; ++dy) {
-                if (dx != 0 || dy != 0) {
-                    p.drawText(r.translated(dx, dy), Qt::AlignCenter, sample);
-                }
-            }
+    } else if (m_style.shadow > 0.05) {
+        const qreal shOff = std::clamp(m_style.shadow * 0.65, 0.5, 10.0);
+        const QPainterPath shadowPath = textPath.translated(shOff, shOff);
+        const QColor shadowCol = assToQColor(m_style.backColor);
+        if (m_style.outline > 0.05) {
+            p.strokePath(shadowPath, QPen(shadowCol, outlineW * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         }
+        p.fillPath(shadowPath, shadowCol);
     }
 
-    p.setPen(assToQColor(m_style.primaryColor));
-    p.drawText(r, Qt::AlignCenter, sample);
+    if (m_style.borderStyle != 3 && m_style.outline > 0.05) {
+        const QPen outlinePen(assToQColor(m_style.outlineColor), outlineW * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.strokePath(textPath, outlinePen);
+    }
+
+    p.fillPath(textPath, assToQColor(m_style.primaryColor));
 
     p.setPen(QColor(45, 49, 60));
     p.drawRect(rect().adjusted(0, 0, -1, -1));
@@ -182,13 +189,12 @@ StyleManagerDialog::StyleManagerDialog(core::AssDocument document, QWidget* pare
 
     auto* colorRow = new QHBoxLayout();
     colorRow->setSpacing(4);
-    m_primaryColorBtn = new QPushButton(QStringLiteral("Primary"), this);
-    m_secondaryColorBtn = new QPushButton(QStringLiteral("Secondary"), this);
+    m_primaryColorBtn = new ColorSwatchButton(QStringLiteral("Primary"), this);
+    m_secondaryColorBtn = new ColorSwatchButton(QStringLiteral("Secondary"), this);
     m_secondaryColorBtn->setToolTip(QStringLiteral("Secondary / Karaoke Fill Color (\\2c)"));
-    m_outlineColorBtn = new QPushButton(QStringLiteral("Outline"), this);
-    m_backColorBtn = new QPushButton(QStringLiteral("Shadow"), this);
+    m_outlineColorBtn = new ColorSwatchButton(QStringLiteral("Outline"), this);
+    m_backColorBtn = new ColorSwatchButton(QStringLiteral("Shadow"), this);
     for (auto* b : {m_primaryColorBtn, m_secondaryColorBtn, m_outlineColorBtn, m_backColorBtn}) {
-        b->setProperty("compact", true);
         colorRow->addWidget(b, 1);
     }
     form->addRow(QStringLiteral("Colors"), colorRow);
@@ -361,14 +367,6 @@ void StyleManagerDialog::rebuildStyleList(int selectRow) {
     }
 }
 
-void StyleManagerDialog::updateSwatchButton(QPushButton* btn, const core::AssColor& col, const QString& label) {
-    if (!btn) return;
-    btn->setText(label);
-    btn->setStyleSheet(QStringLiteral(
-        "QPushButton { border-left: 10px solid %1; text-align: left; padding-left: 6px; }"
-    ).arg(assToQColor(col).name()));
-}
-
 void StyleManagerDialog::loadStyleIntoEditor(int index) {
     if (index < 0 || static_cast<size_t>(index) >= m_doc.styles().size()) {
         m_currentIndex = -1;
@@ -390,10 +388,10 @@ void StyleManagerDialog::loadStyleIntoEditor(int index) {
     m_underlineBtn->setChecked(st.underline);
     m_strikeBtn->setChecked(st.strikeOut);
 
-    updateSwatchButton(m_primaryColorBtn, st.primaryColor, QStringLiteral("Primary"));
-    updateSwatchButton(m_secondaryColorBtn, st.secondaryColor, QStringLiteral("Secondary"));
-    updateSwatchButton(m_outlineColorBtn, st.outlineColor, QStringLiteral("Outline"));
-    updateSwatchButton(m_backColorBtn, st.backColor, QStringLiteral("Shadow"));
+    m_primaryColorBtn->setSwatchColor(assToQColor(st.primaryColor));
+    m_secondaryColorBtn->setSwatchColor(assToQColor(st.secondaryColor));
+    m_outlineColorBtn->setSwatchColor(assToQColor(st.outlineColor));
+    m_backColorBtn->setSwatchColor(assToQColor(st.backColor));
 
     m_borderStyleCombo->setCurrentIndex(st.borderStyle == 3 ? 1 : 0);
     m_outlineSpin->setValue(st.outline);
@@ -474,10 +472,10 @@ void StyleManagerDialog::pickStyleColor(int channel) {
         return;
     }
     const core::AssColor assCol = qColorToAss(chosen);
-    if (channel == 1) { st.primaryColor = assCol; updateSwatchButton(m_primaryColorBtn, assCol, QStringLiteral("Primary")); }
-    else if (channel == 2) { st.secondaryColor = assCol; updateSwatchButton(m_secondaryColorBtn, assCol, QStringLiteral("Secondary")); }
-    else if (channel == 3) { st.outlineColor = assCol; updateSwatchButton(m_outlineColorBtn, assCol, QStringLiteral("Outline")); }
-    else if (channel == 4) { st.backColor = assCol; updateSwatchButton(m_backColorBtn, assCol, QStringLiteral("Shadow")); }
+    if (channel == 1) { st.primaryColor = assCol; m_primaryColorBtn->setSwatchColor(assToQColor(assCol)); }
+    else if (channel == 2) { st.secondaryColor = assCol; m_secondaryColorBtn->setSwatchColor(assToQColor(assCol)); }
+    else if (channel == 3) { st.outlineColor = assCol; m_outlineColorBtn->setSwatchColor(assToQColor(assCol)); }
+    else if (channel == 4) { st.backColor = assCol; m_backColorBtn->setSwatchColor(assToQColor(assCol)); }
 
     m_doc.setStyle(idx, st);
     m_preview->setStyleData(st);

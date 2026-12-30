@@ -1,7 +1,9 @@
 #pragma once
 
+#include <QColor>
 #include <QDoubleSpinBox>
 #include <QPoint>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QString>
 #include <QWidget>
@@ -66,6 +68,55 @@ private:
 // whenever `widget` does not explicitly have keyboard focus (fixes broken scroll inside inspectors).
 void installWheelScrollGuard(QWidget* widget);
 
+// Clean painted color swatch button (no inline QSS needed; supports alpha checkerboard & mixed multi-clip indicator).
+class ColorSwatchButton : public QPushButton {
+    Q_OBJECT
+
+public:
+    explicit ColorSwatchButton(const QString& label, QWidget* parent = nullptr);
+
+    void setLabel(const QString& label);
+    [[nodiscard]] const QString& label() const noexcept { return m_label; }
+    void setSwatchColor(const QColor& color, bool mixed = false);
+    [[nodiscard]] QColor swatchColor() const noexcept { return m_color; }
+    [[nodiscard]] bool isMixed() const noexcept { return m_mixed; }
+    [[nodiscard]] QSize sizeHint() const override;
+    [[nodiscard]] QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    QString m_label;
+    QColor m_color{Qt::white};
+    bool m_mixed{false};
+};
+
+namespace detail {
+
+template <typename ValueT>
+struct ScrubSpinState {
+    ScrubSpinState(double sens, double shift)
+        : sensitivity(sens), shiftScale(shift) {}
+
+    double sensitivity{0.25};
+    double shiftScale{0.1};
+    bool textEditMode{false};
+    bool pressed{false};
+    bool scrubbing{false};
+    QPoint pressGlobalPos;
+    int lastGlobalX{0};
+    double accumValue{0.0};
+    ValueT preEditValue{};
+    QString preEditSpecialText;
+    std::optional<ValueT> mixedScrubBase;
+};
+
+template <typename SpinT, typename ValueT>
+struct ScrubSpinOps;
+
+} // namespace detail
+
 // Premiere Pro / After Effects-style horizontal drag-to-scrub double spinbox.
 // Drag horizontally to adjust smoothly (Shift = 0.1x precision, Ctrl = 5x coarse); click (<3px) to type.
 class ScrubDoubleSpinBox : public QDoubleSpinBox {
@@ -74,8 +125,8 @@ class ScrubDoubleSpinBox : public QDoubleSpinBox {
 public:
     explicit ScrubDoubleSpinBox(QWidget* parent = nullptr);
 
-    void setScrubSensitivity(double unitsPerPixel) noexcept { m_sensitivity = unitsPerPixel; }
-    void setMixedScrubBaseValue(std::optional<double> baseValue) noexcept { m_mixedScrubBase = baseValue; }
+    void setScrubSensitivity(double unitsPerPixel) noexcept { m_scrub.sensitivity = unitsPerPixel; }
+    void setMixedScrubBaseValue(std::optional<double> baseValue) noexcept { m_scrub.mixedScrubBase = baseValue; }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -88,20 +139,9 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
-    void enterTextEditMode();
-    void commitTextEditMode();
-    void cancelTextEditMode();
+    friend struct detail::ScrubSpinOps<ScrubDoubleSpinBox, double>;
 
-    double m_sensitivity{0.25};
-    bool m_textEditMode{false};
-    bool m_pressed{false};
-    bool m_scrubbing{false};
-    QPoint m_pressGlobalPos;
-    int m_lastGlobalX{0};
-    double m_accumValue{0.0};
-    double m_preEditValue{0.0};
-    QString m_preEditSpecialText;
-    std::optional<double> m_mixedScrubBase;
+    detail::ScrubSpinState<double> m_scrub{0.25, 0.1};
 };
 
 // Integer counterpart of ScrubDoubleSpinBox for Opacity %, Fade ms, etc.
@@ -111,8 +151,8 @@ class ScrubSpinBox : public QSpinBox {
 public:
     explicit ScrubSpinBox(QWidget* parent = nullptr);
 
-    void setScrubSensitivity(double unitsPerPixel) noexcept { m_sensitivity = unitsPerPixel; }
-    void setMixedScrubBaseValue(std::optional<int> baseValue) noexcept { m_mixedScrubBase = baseValue; }
+    void setScrubSensitivity(double unitsPerPixel) noexcept { m_scrub.sensitivity = unitsPerPixel; }
+    void setMixedScrubBaseValue(std::optional<int> baseValue) noexcept { m_scrub.mixedScrubBase = baseValue; }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -125,20 +165,9 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
-    void enterTextEditMode();
-    void commitTextEditMode();
-    void cancelTextEditMode();
+    friend struct detail::ScrubSpinOps<ScrubSpinBox, int>;
 
-    double m_sensitivity{1.0};
-    bool m_textEditMode{false};
-    bool m_pressed{false};
-    bool m_scrubbing{false};
-    QPoint m_pressGlobalPos;
-    int m_lastGlobalX{0};
-    double m_accumValue{0.0};
-    int m_preEditValue{0};
-    QString m_preEditSpecialText;
-    std::optional<int> m_mixedScrubBase;
+    detail::ScrubSpinState<int> m_scrub{1.0, 0.25};
 };
 
 // Flat NLE disclosure section (After Effects / Premiere / Blender style — no bloated cards).

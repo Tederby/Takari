@@ -29,21 +29,33 @@ enum class BadgeLevel {
     Info
 };
 
-// Fixed-size QPainter-drawn status pill inheriting QLabel:
-// Changing text or color level calls ONLY update() — zero unpolish/polish, zero layout reflow.
+// DPI-safe QPainter-drawn status pill inheriting QLabel:
+// Size is derived once from worst-case sample font metrics; changing text or color level
+// calls ONLY update() — zero unpolish/polish, zero layout reflow.
 class FixedBadgeLabel : public QLabel {
     Q_OBJECT
 
 public:
     FixedBadgeLabel(const QString& text, int fixedW, int fixedH, QWidget* parent = nullptr);
+    FixedBadgeLabel(const QString& text, const QString& sampleText, QWidget* parent = nullptr);
 
     void setBadge(const QString& text, BadgeLevel level);
     [[nodiscard]] BadgeLevel badgeLevel() const noexcept { return m_level; }
+    [[nodiscard]] QSize sizeHint() const override;
+    [[nodiscard]] QSize minimumSizeHint() const override;
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
+    [[nodiscard]] QFont badgeFont() const;
+    void recomputeSizeHint();
+
+    QString m_sampleText;
+    int m_minW{0};
+    int m_minH{0};
+    QSize m_cachedSize;
     BadgeLevel m_level{BadgeLevel::Ok};
 };
 
@@ -109,7 +121,7 @@ private:
     void commitCleanTextChange();
     void commitMetadataChange();
     void updateStatusIndicators(const core::AssEvent& ev);
-    void updateTranslationReference();
+    void updateContextStrip();
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
@@ -119,6 +131,8 @@ private:
     ActiveCommitSource m_commitSource{ActiveCommitSource::None};
     bool m_showRef{false};
     SubtitleEditorMode m_mode{SubtitleEditorMode::CleanText};
+    QString m_guardNotice;
+    QString m_prevLineText;
 
     QPushButton* m_cleanModeBtn{nullptr};
     QPushButton* m_rawModeBtn{nullptr};
@@ -131,8 +145,7 @@ private:
     QLabel* m_durationLabel{nullptr};
     QComboBox* m_styleCombo{nullptr};
     QLineEdit* m_actorEdit{nullptr};
-    QLabel* m_refLabel{nullptr};
-    QLabel* m_karaokeGuardLabel{nullptr};
+    QLabel* m_contextStripLabel{nullptr};
     FixedBadgeLabel* m_cpsLabel{nullptr};
     FixedBadgeLabel* m_cplLabel{nullptr};
     FixedBadgeLabel* m_validationLabel{nullptr};
