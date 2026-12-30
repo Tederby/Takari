@@ -105,6 +105,17 @@ public:
     [[nodiscard]] bool isVocalFocusEnabled() const noexcept;
     void stepFrames(int delta);
     void setPlaybackSpeed(double speed);
+    [[nodiscard]] double playbackSpeed() const noexcept;
+
+    void setHandPanActive(bool active);
+    [[nodiscard]] bool isHandPanActive() const noexcept { return m_handPanActive; }
+    void setZoomFit();
+    void setZoomPercent(double percent);
+    [[nodiscard]] bool isFitToViewport() const noexcept { return m_fitToViewport; }
+    [[nodiscard]] double zoomPercent() const noexcept { return m_zoomPercent; }
+    [[nodiscard]] double currentZoomFactor() const noexcept { return m_currentZoomFactor; }
+    [[nodiscard]] double currentPanX() const noexcept { return m_panX; }
+    [[nodiscard]] double currentPanY() const noexcept { return m_panY; }
 
     [[nodiscard]] media::MpvVideoWidget* videoWidget() const noexcept { return m_videoWidget; }
     [[nodiscard]] VideoOverlayWidget* visualOverlay() const noexcept { return m_visualOverlay; }
@@ -125,6 +136,7 @@ public:
 signals:
     void positionChanged(int64_t positionMs);
     void playbackSpeedChanged(double speed);
+    void userPlaybackSpeedSelected(double speed);
     void seekRequested(int64_t positionMs);
     void durationChanged(int64_t durationMs);
     void pausedChanged(bool paused);
@@ -141,17 +153,30 @@ protected:
 private:
     void updateFrameBadge();
     void applyCustomZoom(double log2Zoom);
+    void recomputeZoomForViewport();
+    void setViewportPan(double panX, double panY);
+    void computeScaledVideoMetrics(double& outScaledW, double& outScaledH, double& outMaxPanX, double& outMaxPanY) const noexcept;
+    [[nodiscard]] bool isViewportEventTarget(const QObject* watched) const noexcept;
+    void applyViewportCursor(Qt::CursorShape cursor);
 
     QLabel* m_resolutionBadge{nullptr};
     QLabel* m_mediaNameBadge{nullptr};
     QToolButton* m_speedBadge{nullptr};
     QPushButton* m_handPanBtn{nullptr};
     QComboBox* m_zoomCombo{nullptr};
+    bool m_handPanActive{false};
     bool m_panningViewport{false};
-    QPoint m_panDragOrigin;
+    QPointF m_panDragOriginGlobal;
     double m_panOriginX{0.0};
     double m_panOriginY{0.0};
+    double m_panX{0.0};
+    double m_panY{0.0};
+    bool m_fitToViewport{true};
+    double m_zoomPercent{100.0};
     double m_currentZoomFactor{1.0};
+    double m_lastRequestedSpeed{1.0};
+    int m_videoWidth{1920};
+    int m_videoHeight{1080};
     QLabel* m_frameBadge{nullptr};
     QLabel* m_fontsBadge{nullptr};
     QLabel* m_loopBadge{nullptr};

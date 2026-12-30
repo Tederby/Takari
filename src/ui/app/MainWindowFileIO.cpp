@@ -641,6 +641,9 @@ void MainWindow::openVideoExportDialog() {
         durMs = static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0));
     }
     VideoExportDialog dlg(m_model->document(), m_currentMediaPath, durMs, this);
+    if (m_audioAnalysis && !m_audioAnalysis->embeddedFonts.empty()) {
+        dlg.setEmbeddedFonts(m_audioAnalysis->embeddedFonts);
+    }
     dlg.exec();
 }
 

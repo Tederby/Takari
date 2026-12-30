@@ -314,8 +314,9 @@ void MainWindow::setupMenusAndToolbar() {
     // 6. &Playback
     auto* playbackMenu = menuBar()->addMenu(QStringLiteral("&Playback"));
     playbackMenu->addAction(QStringLiteral("&Play / Pause\tSpace"), this, [this]() {
+        stopReverseShuttle();
         m_shuttleStep = 0;
-        m_programMonitor->setPlaybackSpeed(1.0);
+        m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
         m_programMonitor->togglePlayPause();
     });
     playbackMenu->addAction(QStringLiteral("Step Back 1 Frame\tLeft"), this, [this]() { m_programMonitor->stepFrames(-1); });

@@ -107,7 +107,7 @@ void MainWindow::updateEmptyWorkspaceOverlay() {
     };
     bool anyOpen = false;
     for (const QDockWidget* d : docks) {
-        if (d && !d->isHidden()) {
+        if (d && !d->isHidden() && !d->isFloating()) {
             anyOpen = true;
             break;
         }

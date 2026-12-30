@@ -218,6 +218,8 @@ public:
 
     void setPlayheadMs(int64_t ms);
     [[nodiscard]] int64_t playheadMs() const noexcept { return m_playheadMs; }
+    void setUserPlaybackSpeed(double speed);
+    [[nodiscard]] double userPlaybackSpeed() const noexcept { return m_userPlaybackSpeed; }
 
     [[nodiscard]] SubtitleTableModel* model() const noexcept { return m_model; }
     [[nodiscard]] QUndoStack* undoStack() const noexcept { return m_undoStack; }
@@ -353,6 +355,7 @@ private:
     int64_t m_loopInMs{-1};
     int64_t m_loopOutMs{-1};
     int m_shuttleStep{0};
+    double m_userPlaybackSpeed{1.0};
     double m_reverseShuttleSpeed{1.0};
 
     core::KaraokeTapSession m_karaokeSession;

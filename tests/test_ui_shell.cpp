@@ -1157,6 +1157,80 @@ private slots:
             );
         }
     }
+
+    void testPhaseP0ShellPreviewCorrectness() {
+        MainWindow win;
+        win.show();
+
+        // 1. Slow-mo playback speed preserved across Space (PlayPause) and K (ShuttleStop)
+        win.setUserPlaybackSpeed(0.5);
+        QCOMPARE(win.userPlaybackSpeed(), 0.5);
+        QCOMPARE(win.programMonitor()->playbackSpeed(), 0.5);
+
+        QKeyEvent spacePress(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &spacePress);
+        QCOMPARE(win.programMonitor()->playbackSpeed(), 0.5);
+
+        QKeyEvent kPress(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &kPress);
+        QCOMPARE(win.programMonitor()->playbackSpeed(), 0.5);
+
+        // 2. Fit vs 100% zoom math must be distinct when video (1920x1080) exceeds viewport size
+        auto* pm = win.programMonitor();
+        pm->setResolution(1920, 1080);
+        pm->viewportFrame()->resize(640, 360);
+        pm->setZoomFit();
+        QVERIFY(pm->isFitToViewport());
+        QCOMPARE(pm->currentZoomFactor(), 1.0);
+
+        pm->setZoomPercent(100.0);
+        QVERIFY(!pm->isFitToViewport());
+        QVERIFY(pm->currentZoomFactor() > 1.2); // 1920 / (640 * dpr) > 1.0 at standard DPI
+
+        // 3. Hand tool shortcut (H) activates preview hand pan and intercepts overlay mouse drag
+        QKeyEvent hPress(QEvent::KeyPress, Qt::Key_H, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &hPress);
+        QVERIFY(pm->isHandPanActive());
+
+        pm->setVisualToolMode(VisualToolMode::PositionMove);
+        QVERIFY(pm->visualOverlay()->isHandPanOverride());
+
+        QKeyEvent vPress(QEvent::KeyPress, Qt::Key_V, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &vPress);
+        QVERIFY(!pm->isHandPanActive());
+        QVERIFY(!pm->visualOverlay()->isHandPanOverride());
+
+        // 4. Floating dock must still route KeymapRegistry shortcuts through MainWindow::eventFilter
+        auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+        QVERIFY(timelineDock != nullptr);
+        timelineDock->setFloating(true);
+        QKeyEvent razorPress(QEvent::KeyPress, Qt::Key_C, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &razorPress);
+        QCOMPARE(win.timeline()->tool(), TimelineTool::Razor);
+        timelineDock->setFloating(false);
+
+        // 5. QC profile sync between QcAuditorPanel and ExportHubPanel
+        win.qcPanel()->setQcProfile(QcProfile::Netflix);
+        QCOMPARE(win.exportPanel()->qcProfile(), QcProfile::Netflix);
+
+        // 6. VideoExportDialog P0: fast input-seeking (-ss before -i + -copyts) & valid QSV preset mapping
+        QCOMPARE(
+            VideoExportDialog::mapPresetForCodec(QStringLiteral("h264_qsv"), QStringLiteral("ultrafast")),
+            QStringLiteral("veryfast")
+        );
+        VideoExportDialog rangeDlg(win.model()->document(), QStringLiteral("/tmp/demo.mp4"), 60000, &win);
+        rangeDlg.setRenderRange(true, QStringLiteral("0:00:05.00"), QStringLiteral("0:00:15.00"));
+        const QStringList rangeArgs = rangeDlg.buildFfmpegArguments(QStringLiteral("/tmp/sub.ass"));
+        const int ssIdx = rangeArgs.indexOf(QStringLiteral("-ss"));
+        const int iIdx = rangeArgs.indexOf(QStringLiteral("-i"));
+        QVERIFY(ssIdx >= 0 && iIdx > ssIdx);
+        QVERIFY(rangeArgs.contains(QStringLiteral("-copyts")));
+
+        // 7. SubtitleGridPanel pinned source row stays visible under filter while editing
+        win.gridPanel()->setPinnedSourceRow(0);
+        QCOMPARE(win.gridPanel()->pinnedSourceRow(), 0);
+        win.gridPanel()->setPinnedSourceRow(-1);
+    }
 };
 
 QTEST_MAIN(TestUiShell)

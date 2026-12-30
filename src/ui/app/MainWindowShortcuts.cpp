@@ -37,11 +37,15 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         return QMainWindow::eventFilter(watched, event);
     }
 
-    // Never hijack keystrokes inside modal/modeless QDialogs, floating docks, or active QComboBox/QMenu popups!
+    // Never hijack keystrokes inside active QComboBox/QMenu popups or modal/modeless QDialogs,
+    // while still supporting shortcuts inside Takari's own floating QDockWidgets!
     if (QApplication::activePopupWidget() != nullptr) {
         return QMainWindow::eventFilter(watched, event);
     }
-    if (targetWidget->window() != this) {
+    QWidget* targetWin = targetWidget->window();
+    const auto* floatingDock = qobject_cast<QDockWidget*>(targetWin);
+    const bool isManagedWindow = (targetWin == this) || (floatingDock != nullptr && floatingDock->parentWidget() == this);
+    if (!isManagedWindow) {
         return QMainWindow::eventFilter(watched, event);
     }
 
@@ -133,7 +137,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                                   qobject_cast<QLineEdit*>(targetWidget) != nullptr ||
                                   qobject_cast<QAbstractSpinBox*>(targetWidget) != nullptr;
         if (isTextInputFocused() || targetIsText) {
-            if (QWidget* fw = focusWidget()) {
+            if (QWidget* fw = QApplication::focusWidget()) {
                 fw->clearFocus();
             }
             targetWidget->clearFocus();
@@ -158,9 +162,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     // 2. Tab / Shift+Tab: jump directly to Next / Previous subtitle
     if ((ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_Backtab) && !hasCtrl && !hasAlt) {
         const bool isBacktab = (ke->key() == Qt::Key_Backtab) || hasShift;
+        QWidget* activeFocus = QApplication::focusWidget();
         const bool inMainTextEdit = m_rawAssEditor && (
-            focusWidget() == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit() ||
-            focusWidget() == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
+            activeFocus == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit() ||
+            activeFocus == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
         );
         if (inMainTextEdit) {
             if (isBacktab) {
@@ -182,17 +187,20 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 3. Inside main Subtitle text editor (Text or Raw ASS), route Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y directly to QUndoStack
-    if (m_rawAssEditor && (
-            focusWidget() == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit() ||
-            focusWidget() == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
-        ) && hasCtrl && !hasAlt) {
-        if (!hasShift && ke->key() == Qt::Key_Z) {
-            m_undoStack->undo();
-            return true;
-        }
-        if ((hasShift && ke->key() == Qt::Key_Z) || (!hasShift && ke->key() == Qt::Key_Y)) {
-            m_undoStack->redo();
-            return true;
+    {
+        QWidget* activeFocus = QApplication::focusWidget();
+        if (m_rawAssEditor && (
+                activeFocus == m_rawAssEditor->textEdit() || targetWidget == m_rawAssEditor->textEdit() ||
+                activeFocus == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
+            ) && hasCtrl && !hasAlt) {
+            if (!hasShift && ke->key() == Qt::Key_Z) {
+                m_undoStack->undo();
+                return true;
+            }
+            if ((hasShift && ke->key() == Qt::Key_Z) || (!hasShift && ke->key() == Qt::Key_Y)) {
+                m_undoStack->redo();
+                return true;
+            }
         }
     }
 
@@ -252,7 +260,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 5. Data-driven KeymapRegistry dispatch (Premiere Default vs Aegisub Classic + typing-safe Ctrl+Space/Enter/1..4)
-    if (const auto action = m_keymap.resolve(ke, isTextInputFocused(), focusWidget() == m_subtitleGrid, m_keyKHeld)) {
+    if (const auto action = m_keymap.resolve(ke, isTextInputFocused(), QApplication::focusWidget() == m_subtitleGrid, m_keyKHeld)) {
         if (hasAlt) {
             m_altConsumedByShortcutOrWheel = true;
         }
@@ -269,7 +277,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
         case ShortcutAction::PlayPauseWhileTyping:
             stopReverseShuttle();
             m_shuttleStep = 0;
-            m_programMonitor->setPlaybackSpeed(1.0);
+            m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
             m_programMonitor->togglePlayPause();
             break;
         case ShortcutAction::CommitAndNextWhileTyping:
@@ -322,38 +330,47 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             break;
         case ShortcutAction::ToolSelect:
             m_timeline->setTool(TimelineTool::Select);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Selection (V)"), 1500);
             break;
         case ShortcutAction::ToolTrackSelect:
             m_timeline->setTool(TimelineTool::TrackSelectForward);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Track Select Forward (A)"), 1500);
             break;
         case ShortcutAction::ToolTrackSelectBackward:
             m_timeline->setTool(TimelineTool::TrackSelectBackward);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Track Select Backward (Shift+A)"), 1500);
             break;
         case ShortcutAction::ToolRippleEdit:
             m_timeline->setTool(TimelineTool::RippleEdit);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Ripple Edit (B)"), 1500);
             break;
         case ShortcutAction::ToolRollingEdit:
             m_timeline->setTool(TimelineTool::RollingEdit);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Rolling Edit (N)"), 1500);
             break;
         case ShortcutAction::ToolRazor:
             m_timeline->setTool(TimelineTool::Razor);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Razor (C)"), 1500);
             break;
         case ShortcutAction::ToolSlide:
             m_timeline->setTool(TimelineTool::Slide);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Slide (U)"), 1500);
             break;
         case ShortcutAction::ToolHand:
             m_timeline->setTool(TimelineTool::Hand);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(true);
             statusBar()->showMessage(QStringLiteral("Tool: Hand Pan (H)"), 1500);
             break;
         case ShortcutAction::ToolZoom:
             m_timeline->setTool(TimelineTool::Zoom);
+            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
             statusBar()->showMessage(QStringLiteral("Tool: Zoom (Z)"), 1500);
             break;
         case ShortcutAction::ToggleSnap:
@@ -469,7 +486,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
                 m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
                 m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
                 setPlayheadMs(m_loopInMs);
-                m_programMonitor->setPlaybackSpeed(1.0);
+                m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
                 m_programMonitor->setPaused(false);
             }
             break;

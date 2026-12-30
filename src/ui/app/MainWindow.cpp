@@ -263,6 +263,7 @@ MainWindow::MainWindow(QWidget* parent)
 
                     auto snap = std::make_shared<automation::AudioFeaturesSnapshot>();
                     snap->durationMs = data->durationMs;
+                    snap->sampleRateHz = data->sampleRate > 0 ? data->sampleRate : 16000;
                     snap->peaksPerSecond = data->peaksPerSecond;
                     snap->peakMax = data->peakMax;
                     snap->spectrogramBins = data->spectrogramBins;
@@ -426,6 +427,9 @@ void MainWindow::setupDockWorkspace() {
         connect(dock, &QDockWidget::visibilityChanged, this, [this](bool) {
             updateEmptyWorkspaceOverlay();
         }, Qt::QueuedConnection);
+        connect(dock, &QDockWidget::topLevelChanged, this, [this](bool) {
+            updateEmptyWorkspaceOverlay();
+        }, Qt::QueuedConnection);
     };
 
     // Dockable Preview / Program Monitor (can float, tile, or dock anywhere like Premiere Pro)
@@ -524,9 +528,11 @@ void MainWindow::setupDockWorkspace() {
     m_timelineDock->setWidget(m_timeline);
     configureDock(m_timelineDock, 300, 120);
 
-    // Style Manager hooks from Properties & Subtitle Editor
+    // Style Manager & active-row filter pinning hooks from Properties & Subtitle Editor
     connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
     connect(m_rawAssEditor, &RawAssEditorPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
+    connect(m_rawAssEditor, &RawAssEditorPanel::editingActiveRowChanged,
+            m_gridPanel, &SubtitleGridPanel::setPinnedSourceRow);
 
     // Audio & Sync Workbench hooks (Precision Audio Stage, Dialogue Sync, Word/Syllable, Quick FX Lua)
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::seekRequested, this, &MainWindow::setPlayheadMs);
@@ -544,7 +550,7 @@ void MainWindow::setupDockWorkspace() {
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionTailRequested, this, [this]() { auditionActiveLineSlice(3, false); });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPostRollRequested, this, [this]() { auditionActiveLineSlice(4, false); });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::playbackSpeedRequested, this, [this](double speed) {
-        if (m_programMonitor) m_programMonitor->setPlaybackSpeed(speed);
+        setUserPlaybackSpeed(speed);
     });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::vocalFocusToggled, this, [this](bool enabled) {
         if (m_programMonitor) m_programMonitor->setVocalFocusEnabled(enabled);
@@ -606,6 +612,9 @@ void MainWindow::setupDockWorkspace() {
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::customizeInLuaWorkspaceRequested, this, &MainWindow::customizeQuickFxInLuaWorkspace);
 
     // Review & Export QC / Deliver hooks
+    connect(m_qcPanel, &QcAuditorPanel::qcProfileChanged,
+            m_exportPanel, &ExportHubPanel::setQcProfile);
+    m_exportPanel->setQcProfile(m_qcPanel->activeProfile());
     connect(m_qcPanel, &QcAuditorPanel::issueSelected, this, [this](int row, int64_t ts) {
         selectRow(row);
         setPlayheadMs(ts);
@@ -693,6 +702,8 @@ void MainWindow::setupDockWorkspace() {
             }
             m_programMonitor->setTimecode(QString::fromStdString(ev->start.toString()));
         }
+        // Sync Follow boundary state so selectionFollowsPlayhead does not yank away from the clicked row
+        m_lastFollowMatchedRow = findSubtitleAtTimeMs(m_playheadMs);
     });
     connect(m_gridPanel, &SubtitleGridPanel::insertAtPlayheadRequested, this, &MainWindow::insertLineAtPlayhead);
     connect(m_gridPanel, &SubtitleGridPanel::insertAfterSelectedRequested, this, &MainWindow::insertLineAfterSelected);
@@ -707,6 +718,9 @@ void MainWindow::setupDockWorkspace() {
     connect(m_gridPanel, &SubtitleGridPanel::rippleDeleteRequested, this, &MainWindow::rippleDeleteSelectedLines);
 
     // Program Monitor <-> Timeline bidirectional sync + quick-start empty-state actions
+    connect(m_programMonitor, &ProgramMonitorPanel::userPlaybackSpeedSelected, this, [this](double speed) {
+        m_userPlaybackSpeed = std::clamp(speed, 0.1, 4.0);
+    });
     connect(m_programMonitor, &ProgramMonitorPanel::openMediaRequested, this, &MainWindow::openMediaFileDialog);
     connect(m_programMonitor, &ProgramMonitorPanel::openSubtitleRequested, this, &MainWindow::openSubtitleFileDialog);
     connect(m_programMonitor, &ProgramMonitorPanel::seekRequested, this, [this](int64_t ms) {

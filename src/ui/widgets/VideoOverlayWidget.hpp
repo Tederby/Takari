@@ -41,6 +41,8 @@ public:
 
     void setToolMode(VisualToolMode mode);
     [[nodiscard]] VisualToolMode toolMode() const noexcept { return m_mode; }
+    void setHandPanOverride(bool active);
+    [[nodiscard]] bool isHandPanOverride() const noexcept { return m_handPanOverride; }
 
     void setSafeMarginsVisible(bool visible);
     [[nodiscard]] bool isSafeMarginsVisible() const noexcept { return m_showSafeMargins; }
@@ -116,6 +118,7 @@ private:
     int m_activeRow{-1};
     std::vector<int> m_selectedRows;
     VisualToolMode m_mode{VisualToolMode::Off};
+    bool m_handPanOverride{false};
     bool m_showSafeMargins{false};
     int m_eyedropperChannel{1};
 

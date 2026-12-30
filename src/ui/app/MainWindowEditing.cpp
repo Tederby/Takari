@@ -447,18 +447,51 @@ void MainWindow::joinSelectedLines(const QString& separator) {
 void MainWindow::sortScriptByStartTime() {
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
+    const int prevRow = currentGridSourceRow();
+    std::optional<core::AssEvent> prevEvent;
+    int prevDuplicateOrdinal = 0;
+    auto sameEvent = [](const core::AssEvent& a, const core::AssEvent& b) {
+        return a.type == b.type && a.layer == b.layer && a.start == b.start && a.end == b.end &&
+               a.style == b.style && a.name == b.name && a.marginL == b.marginL &&
+               a.marginR == b.marginR && a.marginV == b.marginV && a.effect == b.effect &&
+               a.text == b.text;
+    };
+    if (prevRow >= 0 && static_cast<size_t>(prevRow) < before.eventCount()) {
+        prevEvent = before.eventAt(static_cast<size_t>(prevRow));
+        for (int i = 0; i < prevRow; ++i) {
+            if (sameEvent(before.eventAt(static_cast<size_t>(i)), *prevEvent)) {
+                ++prevDuplicateOrdinal;
+            }
+        }
+    }
+
     const auto res = core::sortEventsByStart(after);
     if (!res.changed) {
         statusBar()->showMessage(QStringLiteral("Subtitle script is already sorted by start time"), 2000);
         return;
     }
+
+    int targetRow = 0;
+    if (prevEvent.has_value()) {
+        int seen = 0;
+        for (size_t i = 0; i < after.eventCount(); ++i) {
+            if (sameEvent(after.eventAt(i), *prevEvent)) {
+                if (seen == prevDuplicateOrdinal) {
+                    targetRow = static_cast<int>(i);
+                    break;
+                }
+                ++seen;
+            }
+        }
+    }
+
     m_undoStack->push(new DocumentSnapshotCommand(
         m_model,
         std::move(before),
         std::move(after),
         QStringLiteral("Sort Script by Start Time")
     ));
-    selectRow(0);
+    selectRow(targetRow);
     statusBar()->showMessage(QStringLiteral("Sorted %1 lines chronologically").arg(m_model->rowCount()), 2000);
 }
 
@@ -595,9 +628,20 @@ void MainWindow::insertLineAfterSelected() {
         ev.start = prev->end;
         ev.end = prev->end + 3000;
         ev.style = prev->style;
+        ev.layer = prev->layer;
     } else {
         ev.start = core::AssTime(0);
         ev.end = core::AssTime(3000);
+    }
+
+    if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(ev.layer)) {
+        const auto& layers = m_timeline->canvas()->laneLayout().layers;
+        for (const int l : layers) {
+            if (!m_timeline->canvas()->isLayerLocked(l) && m_timeline->canvas()->isLayerTargeted(l)) {
+                ev.layer = l;
+                break;
+            }
+        }
     }
 
     m_undoStack->push(new InsertEventCommand(m_model, insertAt, ev));

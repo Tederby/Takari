@@ -87,9 +87,19 @@ void MainWindow::jumpToAdjacentMarker(int direction) {
     }
 }
 
+void MainWindow::setUserPlaybackSpeed(double speed) {
+    m_userPlaybackSpeed = std::clamp(speed, 0.1, 4.0);
+    if (m_programMonitor) {
+        m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
+    }
+}
+
 void MainWindow::stopReverseShuttle() {
     if (m_reverseShuttleTimer && m_reverseShuttleTimer->isActive()) {
         m_reverseShuttleTimer->stop();
+        if (m_programMonitor) {
+            m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
+        }
     }
 }
 
@@ -98,7 +108,7 @@ void MainWindow::applyShuttleKey(int direction, bool slow) {
         stopReverseShuttle();
         m_shuttleStep = 0;
         m_programMonitor->setPaused(true);
-        m_programMonitor->setPlaybackSpeed(1.0);
+        m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
         return;
     }
     if (direction > 0) {

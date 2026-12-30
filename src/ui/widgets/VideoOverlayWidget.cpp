@@ -101,8 +101,21 @@ void VideoOverlayWidget::setToolMode(VisualToolMode mode) {
     m_dragOrigAnchors.clear();
     m_cachedEyedropperFrame = QImage();
     updateMouseTransparency();
-    setCursor(m_mode == VisualToolMode::Off ? Qt::ArrowCursor : Qt::CrossCursor);
+    setCursor(m_handPanOverride ? Qt::OpenHandCursor
+                                : (m_mode == VisualToolMode::Off ? Qt::ArrowCursor : Qt::CrossCursor));
     update();
+}
+
+void VideoOverlayWidget::setHandPanOverride(bool active) {
+    if (m_handPanOverride == active) {
+        return;
+    }
+    m_handPanOverride = active;
+    if (m_handPanOverride) {
+        setCursor(Qt::OpenHandCursor);
+    } else {
+        setCursor(m_mode == VisualToolMode::Off ? Qt::ArrowCursor : cursorForHandle(m_hoverHandle));
+    }
 }
 
 void VideoOverlayWidget::setSafeMarginsVisible(bool visible) {
@@ -133,7 +146,7 @@ void VideoOverlayWidget::setScriptResolution(int playResX, int playResY) {
 }
 
 void VideoOverlayWidget::setZoomFactor(double linearZoom) {
-    m_zoomFactor = std::clamp(linearZoom, 0.25, 4.0);
+    m_zoomFactor = std::clamp(linearZoom, 0.25, 8.0);
     update();
 }
 
@@ -806,6 +819,11 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
+    if (m_handPanOverride) {
+        setCursor(Qt::OpenHandCursor);
+        QWidget::mouseMoveEvent(event);
+        return;
+    }
     const QPointF pos = event->position();
     m_hoverPos = pos;
     m_hoverInside = true;

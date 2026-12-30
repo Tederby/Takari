@@ -92,15 +92,24 @@ void MainWindow::initAutomationSubsystem() {
                 }
                 if (m_luaLibraryPanel) m_luaLibraryPanel->refreshLibrary(m_luaRegistry);
                 rebuildAutomationMenu();
-                // Hot-reload active editor if user modified the same file externally
+                // Hot-reload active editor if user modified the same file externally (without clobbering unsaved edits)
                 if (m_luaStudioPanel && !m_luaStudioPanel->activeFilePath().isEmpty() &&
                     m_luaStudioPanel->activeFilePath() == path) {
+                    if (m_luaStudioPanel->isDirty()) {
+                        statusBar()->showMessage(
+                            QStringLiteral("External change detected on %1 (kept unsaved edits in Lua Studio)")
+                                .arg(QFileInfo(path).fileName()),
+                            4000
+                        );
+                        return;
+                    }
                     if (const auto* s = m_luaRegistry.findByPath(path.toStdString())) {
                         m_luaStudioPanel->openScriptSource(
                             QString::fromStdString(s->id),
                             QString::fromStdString(s->metadata.scriptName),
                             path,
                             QString::fromStdString(s->sourceCode),
+                            false,
                             false
                         );
                     }
@@ -132,28 +141,33 @@ void MainWindow::initAutomationSubsystem() {
                 ? m_luaRegistry.findByPath(path.toStdString())
                 : m_luaRegistry.findById(id.toStdString());
             if (!s || !m_luaStudioPanel) return;
+            const QString resolvedId = QString::fromStdString(s->id);
             m_luaActiveParams.clear();
             m_luaStudioPanel->openScriptSource(
-                QString::fromStdString(s->id),
+                resolvedId,
                 QString::fromStdString(s->metadata.scriptName.empty() ? s->id : s->metadata.scriptName),
                 QString::fromStdString(s->filePath),
                 QString::fromStdString(s->sourceCode),
-                true
+                true,
+                false
             );
-            if (!s->metadata.params.empty()) {
-                m_luaLibraryPanel->setActiveScriptParams(s->metadata.params);
-                m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
-            } else {
-                m_luaLibraryPanel->setActiveScriptParams({});
+            m_luaLibraryPanel->setActiveScriptParams(resolvedId, s->metadata.params);
+            m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
+            if (m_luaStudioPanel->isLivePreviewEnabled() && m_workspace == WorkspacePreset::Lua) {
+                scheduleLuaLivePreview();
             }
         });
         connect(m_luaLibraryPanel, &LuaLibraryPanel::visualRecipeSelected, this, [this](int idx) {
             const auto recipes = automation::builtinVisualRecipes();
             if (idx < 0 || static_cast<size_t>(idx) >= recipes.size() || !m_luaStudioPanel) return;
+            const auto& recipe = recipes[static_cast<size_t>(idx)];
             m_luaActiveParams.clear();
-            m_luaStudioPanel->openVisualRecipe(recipes[static_cast<size_t>(idx)]);
-            m_luaLibraryPanel->setActiveScriptParams(recipes[static_cast<size_t>(idx)].params);
+            m_luaStudioPanel->openVisualRecipe(recipe, false);
+            m_luaLibraryPanel->setActiveScriptParams(QString::fromStdString(recipe.id), recipe.params);
             m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
+            if (m_luaStudioPanel->isLivePreviewEnabled() && m_workspace == WorkspacePreset::Lua) {
+                scheduleLuaLivePreview();
+            }
         });
         connect(m_luaLibraryPanel, &LuaLibraryPanel::newScriptRequested, this, [this]() {
             if (m_luaStudioPanel) m_luaStudioPanel->createNewScript();
@@ -173,13 +187,21 @@ void MainWindow::initAutomationSubsystem() {
                 m_luaLibraryPanel->refreshLibrary(m_luaRegistry);
                 rebuildAutomationMenu();
                 if (m_luaStudioPanel) {
+                    const QString resolvedId = QString::fromStdString(s->id);
+                    m_luaActiveParams.clear();
                     m_luaStudioPanel->openScriptSource(
-                        QString::fromStdString(s->id),
+                        resolvedId,
                         QString::fromStdString(s->metadata.scriptName),
                         path,
                         QString::fromStdString(s->sourceCode),
-                        true
+                        true,
+                        false
                     );
+                    m_luaLibraryPanel->setActiveScriptParams(resolvedId, s->metadata.params);
+                    m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
+                    if (m_luaStudioPanel->isLivePreviewEnabled() && m_workspace == WorkspacePreset::Lua) {
+                        scheduleLuaLivePreview();
+                    }
                 }
             }
         });
@@ -207,7 +229,7 @@ void MainWindow::initAutomationSubsystem() {
             opt.scriptId = scriptId.toStdString();
             const auto meta = automation::inspectLuaScript(src.toStdString(), opt);
             if (meta.ok && m_luaLibraryPanel) {
-                m_luaLibraryPanel->setActiveScriptParams(meta.params, m_luaActiveParams);
+                m_luaLibraryPanel->setActiveScriptParams(scriptId, meta.params, m_luaActiveParams);
                 m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
             }
             if (m_luaStudioPanel->isLivePreviewEnabled() && m_workspace == WorkspacePreset::Lua) {
@@ -662,6 +684,9 @@ void MainWindow::saveLuaStudioScript(const QString& suggestedPath, const QString
     }
     f.write(sourceCode.toUtf8());
     f.close();
+    if (m_luaStudioPanel) {
+        m_luaStudioPanel->markSaved();
+    }
 
     (void)m_luaRegistry.loadOrReloadFile(targetPath.toStdString(), automation::ScriptOrigin::UserScript);
     if (m_luaWatcher && !m_luaWatcher->files().contains(targetPath)) {
@@ -789,22 +814,23 @@ void MainWindow::customizeQuickFxInLuaWorkspace() {
     if (isRecipe && recipeIdx >= 0) {
         const auto recipes = automation::builtinVisualRecipes();
         if (static_cast<size_t>(recipeIdx) < recipes.size()) {
-            m_luaStudioPanel->openVisualRecipe(recipes[static_cast<size_t>(recipeIdx)]);
+            const auto& recipe = recipes[static_cast<size_t>(recipeIdx)];
+            m_luaStudioPanel->openVisualRecipe(recipe, false);
             if (m_luaLibraryPanel) {
-                m_luaLibraryPanel->setActiveScriptParams(recipes[static_cast<size_t>(recipeIdx)].params, params);
+                m_luaLibraryPanel->setActiveScriptParams(QString::fromStdString(recipe.id), recipe.params, params, true);
                 m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
             }
             return;
         }
     }
-    m_luaStudioPanel->openScriptSource(id, id, path, src, true);
+    m_luaStudioPanel->openScriptSource(id, id, path, src, true, false);
     if (m_luaLibraryPanel) {
         automation::LuaRunOptions opt;
         opt.includePaths = m_luaRegistry.includeDirs();
         opt.scriptId = id.toStdString();
         const auto meta = automation::inspectLuaScript(src.toStdString(), opt);
         if (meta.ok) {
-            m_luaLibraryPanel->setActiveScriptParams(meta.params, params);
+            m_luaLibraryPanel->setActiveScriptParams(id, meta.params, params, true);
             m_luaActiveParams = m_luaLibraryPanel->paramsWidget()->currentValues();
         }
     }
