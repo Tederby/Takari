@@ -2,11 +2,14 @@
 
 #include "core/AudioSyncAnalyzer.hpp"
 
+#include <QFile>
 #include <QMetaObject>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
+#include <cstdlib>
 #include <numbers>
 
 extern "C" {
@@ -14,8 +17,10 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 }
 
 namespace aegicut::media {
@@ -617,6 +622,307 @@ std::shared_ptr<AudioAnalysisData> AudioWaveformExtractor::runExtraction(
     }
 
     return result;
+}
+
+std::vector<int64_t> AudioWaveformExtractor::detectSceneChanges(
+    const QString& filePath,
+    double threshold,
+    const std::atomic<bool>* cancelFlag,
+    QString* errorOut
+) {
+    std::vector<int64_t> cuts;
+    if (filePath.isEmpty()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Empty media path for scene detection.");
+        }
+        return cuts;
+    }
+
+    const double clampedThreshold = std::clamp(threshold, 0.05, 0.99);
+    AVFormatContext* fmtCtx = nullptr;
+    const QByteArray utf8Path = filePath.toUtf8();
+    if (avformat_open_input(&fmtCtx, utf8Path.constData(), nullptr, nullptr) < 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("FFmpeg failed to open media: %1").arg(filePath);
+        }
+        return cuts;
+    }
+    struct AvFormatDeleter {
+        void operator()(AVFormatContext* p) const noexcept {
+            if (p) avformat_close_input(&p);
+        }
+    };
+    std::unique_ptr<AVFormatContext, AvFormatDeleter> fmtGuard(fmtCtx);
+
+    if (avformat_find_stream_info(fmtCtx, nullptr) < 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("FFmpeg failed to inspect stream info for scene detection.");
+        }
+        return cuts;
+    }
+
+    const int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoIdx < 0 || !fmtCtx->streams[videoIdx] ||
+        (fmtCtx->streams[videoIdx]->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("No video stream available for scene detection.");
+        }
+        return cuts;
+    }
+
+    const AVStream* vStream = fmtCtx->streams[videoIdx];
+    const AVCodec* decoder = avcodec_find_decoder(vStream->codecpar->codec_id);
+    if (!decoder) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("No video decoder found for scene detection.");
+        }
+        return cuts;
+    }
+
+    AVCodecContext* decCtx = avcodec_alloc_context3(decoder);
+    if (!decCtx ||
+        avcodec_parameters_to_context(decCtx, vStream->codecpar) < 0 ||
+        avcodec_open2(decCtx, decoder, nullptr) < 0) {
+        if (decCtx) avcodec_free_context(&decCtx);
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to open video decoder for scene detection.");
+        }
+        return cuts;
+    }
+
+    constexpr int kThumbW = 64;
+    constexpr int kThumbH = 36;
+    constexpr size_t kPixels = static_cast<size_t>(kThumbW * kThumbH);
+    constexpr size_t kHistBins = 64;
+    constexpr int64_t kMinCutSpacingMs = 100;
+
+    SwsContext* swsCtx = nullptr;
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    std::vector<uint8_t> curGray(kPixels, 0);
+    std::vector<uint8_t> prevGray(kPixels, 0);
+    std::array<uint32_t, kHistBins> curHist{};
+    std::array<uint32_t, kHistBins> prevHist{};
+    bool hasPrev = false;
+    int64_t lastCutMs = -kMinCutSpacingMs;
+    const AVRational tb = vStream->time_base;
+
+    auto processFrame = [&](const AVFrame* decoded) {
+        if (!decoded || decoded->width <= 0 || decoded->height <= 0) {
+            return;
+        }
+        if (!swsCtx) {
+            swsCtx = sws_getContext(
+                decoded->width,
+                decoded->height,
+                static_cast<AVPixelFormat>(decoded->format),
+                kThumbW,
+                kThumbH,
+                AV_PIX_FMT_GRAY8,
+                SWS_FAST_BILINEAR,
+                nullptr,
+                nullptr,
+                nullptr
+            );
+            if (!swsCtx) {
+                return;
+            }
+        }
+        uint8_t* dstData[4] = {curGray.data(), nullptr, nullptr, nullptr};
+        int dstLinesize[4] = {kThumbW, 0, 0, 0};
+        sws_scale(
+            swsCtx,
+            decoded->data,
+            decoded->linesize,
+            0,
+            decoded->height,
+            dstData,
+            dstLinesize
+        );
+
+        curHist.fill(0);
+        for (size_t i = 0; i < kPixels; ++i) {
+            curHist[curGray[i] >> 2u] += 1u;
+        }
+
+        if (hasPrev) {
+            uint64_t sad = 0;
+            for (size_t i = 0; i < kPixels; ++i) {
+                sad += static_cast<uint64_t>(std::abs(static_cast<int>(curGray[i]) - static_cast<int>(prevGray[i])));
+            }
+            const double sadScore = static_cast<double>(sad) / (static_cast<double>(kPixels) * 255.0);
+
+            uint64_t histDiff = 0;
+            for (size_t b = 0; b < kHistBins; ++b) {
+                histDiff += static_cast<uint64_t>(std::abs(static_cast<int64_t>(curHist[b]) - static_cast<int64_t>(prevHist[b])));
+            }
+            const double histScore = static_cast<double>(histDiff) / (2.0 * static_cast<double>(kPixels));
+            const double metric = std::max(sadScore, histScore);
+
+            if (metric >= clampedThreshold) {
+                const int64_t pts = (decoded->best_effort_timestamp != AV_NOPTS_VALUE)
+                                        ? decoded->best_effort_timestamp
+                                        : decoded->pts;
+                if (pts != AV_NOPTS_VALUE) {
+                    const int64_t ms = static_cast<int64_t>(
+                        std::llround(static_cast<double>(pts) * av_q2d(tb) * 1000.0)
+                    );
+                    if (ms >= 0 && ms - lastCutMs >= kMinCutSpacingMs) {
+                        cuts.push_back(ms);
+                        lastCutMs = ms;
+                    }
+                }
+            }
+        }
+
+        prevGray.swap(curGray);
+        prevHist = curHist;
+        hasPrev = true;
+    };
+
+    while (!(cancelFlag && cancelFlag->load()) && av_read_frame(fmtCtx, pkt) >= 0) {
+        if (pkt->stream_index == videoIdx) {
+            if (avcodec_send_packet(decCtx, pkt) >= 0) {
+                while (avcodec_receive_frame(decCtx, frame) == 0) {
+                    processFrame(frame);
+                    av_frame_unref(frame);
+                }
+            }
+        }
+        av_packet_unref(pkt);
+    }
+
+    if (!(cancelFlag && cancelFlag->load()) && avcodec_send_packet(decCtx, nullptr) >= 0) {
+        while (avcodec_receive_frame(decCtx, frame) == 0) {
+            processFrame(frame);
+            av_frame_unref(frame);
+        }
+    }
+
+    if (swsCtx) {
+        sws_freeContext(swsCtx);
+    }
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&decCtx);
+
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    return cuts;
+}
+
+bool AudioWaveformExtractor::exportWavRange(
+    const AudioAnalysisData& audio,
+    int64_t startMs,
+    int64_t endMs,
+    const QString& outPath,
+    QString* errorOut
+) {
+    if (!audio.scrubPcm16 || audio.scrubPcm16->empty()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("No decoded PCM audio available for export.");
+        }
+        return false;
+    }
+    if (outPath.isEmpty()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Output WAV path is empty.");
+        }
+        return false;
+    }
+    if (endMs <= startMs) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Invalid export range: endMs must be greater than startMs.");
+        }
+        return false;
+    }
+
+    const int sampleRate = (audio.sampleRate > 0) ? audio.sampleRate : kTargetSampleRate;
+    const auto& pcm = *audio.scrubPcm16;
+    const int64_t clampedStartMs = std::max<int64_t>(0, startMs);
+    const size_t startSample = std::min(
+        pcm.size(),
+        static_cast<size_t>((clampedStartMs * static_cast<int64_t>(sampleRate)) / 1000)
+    );
+    const size_t endSample = std::min(
+        pcm.size(),
+        static_cast<size_t>((endMs * static_cast<int64_t>(sampleRate)) / 1000)
+    );
+    if (endSample <= startSample) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Selected range contains zero audio samples.");
+        }
+        return false;
+    }
+
+    const size_t sampleCount = endSample - startSample;
+    const uint32_t dataBytes = static_cast<uint32_t>(sampleCount * sizeof(int16_t));
+    const uint32_t riffChunkSize = 36u + dataBytes;
+    const uint32_t fmtChunkSize = 16u;
+    const uint16_t audioFormat = 1u; // PCM
+    const uint16_t numChannels = 1u; // Mono
+    const uint32_t sr = static_cast<uint32_t>(sampleRate);
+    const uint32_t byteRate = sr * static_cast<uint32_t>(numChannels) * sizeof(int16_t);
+    const uint16_t blockAlign = static_cast<uint16_t>(numChannels * sizeof(int16_t));
+    const uint16_t bitsPerSample = 16u;
+
+    auto writeU16LE = [](QFile& f, uint16_t v) {
+        const char buf[2] = {
+            static_cast<char>(v & 0xFFu),
+            static_cast<char>((v >> 8u) & 0xFFu)
+        };
+        return f.write(buf, 2) == 2;
+    };
+    auto writeU32LE = [](QFile& f, uint32_t v) {
+        const char buf[4] = {
+            static_cast<char>(v & 0xFFu),
+            static_cast<char>((v >> 8u) & 0xFFu),
+            static_cast<char>((v >> 16u) & 0xFFu),
+            static_cast<char>((v >> 24u) & 0xFFu)
+        };
+        return f.write(buf, 4) == 4;
+    };
+
+    QFile file(outPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to open WAV output file: %1").arg(outPath);
+        }
+        return false;
+    }
+
+    const bool headerOk =
+        file.write("RIFF", 4) == 4 &&
+        writeU32LE(file, riffChunkSize) &&
+        file.write("WAVE", 4) == 4 &&
+        file.write("fmt ", 4) == 4 &&
+        writeU32LE(file, fmtChunkSize) &&
+        writeU16LE(file, audioFormat) &&
+        writeU16LE(file, numChannels) &&
+        writeU32LE(file, sr) &&
+        writeU32LE(file, byteRate) &&
+        writeU16LE(file, blockAlign) &&
+        writeU16LE(file, bitsPerSample) &&
+        file.write("data", 4) == 4 &&
+        writeU32LE(file, dataBytes);
+
+    if (!headerOk) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to write WAV header.");
+        }
+        return false;
+    }
+
+    const char* rawBytes = reinterpret_cast<const char*>(pcm.data() + startSample);
+    const qint64 bytesWritten = file.write(rawBytes, static_cast<qint64>(dataBytes));
+    file.close();
+    if (bytesWritten != static_cast<qint64>(dataBytes)) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to write complete PCM payload to WAV file.");
+        }
+        return false;
+    }
+    return true;
 }
 
 } // namespace aegicut::media

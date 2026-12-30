@@ -88,6 +88,8 @@ add_library(aegicut_core STATIC
     src/core/QcAnalyzer.cpp
     src/core/SubtitleFormats.cpp
     src/core/FrameTimeIndex.cpp
+    src/core/SyncEngine.cpp
+    src/core/SelectAndSort.cpp
 )
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
@@ -219,6 +221,18 @@ target_link_libraries(Takari
 if(WIN32)
     set_target_properties(Takari PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
+
+# Headless CLI executable (zero Qt, libass, or libmpv dependency)
+add_executable(takari-cli
+    src/cli/main.cpp
+)
+target_include_directories(takari-cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(takari-cli
+    PRIVATE
+        aegicut_core
+        aegicut_automation
+        aegicut_warnings
+)
 
 if(AEGICUT_BUILD_TESTS)
     enable_testing()

@@ -170,4 +170,56 @@ enum class ClipCollisionMode {
     const std::set<int>& lockedLayers = {}
 );
 
+// Scene / shot-change snapping modes for subtitle edges and playhead alignment.
+enum class SceneSnapMode {
+    DragMagnet,           // Snap to nearest scene cut within thresholdMs
+    DirectionalPrevNext,  // Snap strictly to previous (<=) or next (>=) cut within thresholdMs
+    NearestCutWithMinGap  // Snap to nearest cut within thresholdMs preserving minGapMs breathing room
+};
+
+[[nodiscard]] int64_t snapTimestampToSceneCut(
+    int64_t rawMs,
+    const std::vector<int64_t>& sceneChangeTimesMs,
+    SceneSnapMode mode = SceneSnapMode::DragMagnet,
+    int64_t thresholdMs = 120,
+    int64_t minGapMs = 40,
+    bool preferNext = false,
+    int64_t* snappedCutOut = nullptr
+) noexcept;
+
+[[nodiscard]] TimelineOpResult snapEventEdgesToSceneCuts(
+    AssDocument& doc,
+    size_t row,
+    const std::vector<int64_t>& sceneChangeTimesMs,
+    SceneSnapMode mode = SceneSnapMode::DragMagnet,
+    int64_t thresholdMs = 120,
+    int64_t minGapMs = 40
+);
+
+// Premiere Pro Lift (`;`): removes selected clips leaving a gap (no ripple).
+[[nodiscard]] TimelineOpResult liftEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows
+);
+
+// Premiere Pro Extract (`'`): removes selected clips and ripples subsequent same-layer clips left.
+[[nodiscard]] TimelineOpResult extractEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows
+);
+
+// Premiere Pro Slip (Y): shifts internal karaoke \kt/syllable timing inside event[row] while
+// keeping [start..end] anchored. If the event has no karaoke tags, shifts the clip window by deltaMs.
+[[nodiscard]] TimelineOpResult slipEventKaraokeOrContent(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs
+);
+
+[[nodiscard]] TimelineOpResult slipEventTiming(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs
+);
+
 } // namespace aegicut::core

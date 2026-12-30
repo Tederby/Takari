@@ -347,8 +347,53 @@ void TimelineCanvasWidget::removeExplicitLayer(int assLayer) {
     m_explicitLayers.erase(assLayer);
     m_hiddenLayers.erase(assLayer);
     m_lockedLayers.erase(assLayer);
+    m_syncLockedLayers.erase(assLayer);
+    m_mutedLayers.erase(assLayer);
+    m_soloedLayers.erase(assLayer);
     m_untargetedLayers.erase(assLayer);
     m_laneLayoutDirty = true;
+    update();
+}
+
+void TimelineCanvasWidget::setLayerSyncLocked(int layer, bool locked) {
+    const bool currently = m_syncLockedLayers.contains(layer);
+    if (currently == locked) {
+        return;
+    }
+    if (locked) {
+        m_syncLockedLayers.insert(layer);
+    } else {
+        m_syncLockedLayers.erase(layer);
+    }
+    emit trackSyncLockChanged(layer, locked);
+    update();
+}
+
+void TimelineCanvasWidget::setLayerMuted(int layer, bool muted) {
+    const bool currently = m_mutedLayers.contains(layer);
+    if (currently == muted) {
+        return;
+    }
+    if (muted) {
+        m_mutedLayers.insert(layer);
+    } else {
+        m_mutedLayers.erase(layer);
+    }
+    emit trackMuteChanged(layer, muted);
+    update();
+}
+
+void TimelineCanvasWidget::setLayerSoloed(int layer, bool soloed) {
+    const bool currently = m_soloedLayers.contains(layer);
+    if (currently == soloed) {
+        return;
+    }
+    if (soloed) {
+        m_soloedLayers.insert(layer);
+    } else {
+        m_soloedLayers.erase(layer);
+    }
+    emit trackSoloChanged(layer, soloed);
     update();
 }
 
@@ -434,6 +479,7 @@ void TimelineCanvasWidget::setTool(TimelineTool tool) {
             break;
         case TimelineTool::RippleEdit:
         case TimelineTool::RollingEdit:
+        case TimelineTool::Slip:
         case TimelineTool::Slide:
             setCursor(Qt::SizeHorCursor);
             break;
@@ -466,12 +512,52 @@ void TimelineCanvasWidget::setAudioAnalysis(std::shared_ptr<media::AudioAnalysis
     update();
 }
 
+void TimelineCanvasWidget::setFilmstripThumbnails(std::vector<FilmstripThumb> thumbs) {
+    std::sort(thumbs.begin(), thumbs.end(), [](const FilmstripThumb& a, const FilmstripThumb& b) {
+        return a.timeMs < b.timeMs;
+    });
+    m_filmstripThumbs = std::move(thumbs);
+    m_verticalScrollPx = std::clamp(m_verticalScrollPx, 0, maxVerticalScrollPx());
+    update();
+}
+
+void TimelineCanvasWidget::setFilmstripVisible(bool visible) {
+    if (m_filmstripVisible == visible) {
+        return;
+    }
+    m_filmstripVisible = visible;
+    m_verticalScrollPx = std::clamp(m_verticalScrollPx, 0, maxVerticalScrollPx());
+    update();
+}
+
 void TimelineCanvasWidget::setMarkers(const std::vector<TimelineMarker>& markers) {
     m_markers = markers;
     if (m_selectedMarkerIdx >= static_cast<int>(m_markers.size())) {
         m_selectedMarkerIdx = -1;
     }
     update();
+}
+
+void TimelineCanvasWidget::setClipMarkers(int row, std::vector<ClipMarker> markers) {
+    if (row < 0) {
+        return;
+    }
+    std::sort(markers.begin(), markers.end(), [](const ClipMarker& a, const ClipMarker& b) {
+        return a.offsetMs < b.offsetMs;
+    });
+    m_clipMarkers[row] = std::move(markers);
+    update();
+}
+
+std::vector<ClipMarker> TimelineCanvasWidget::clipMarkers(int row) const {
+    const auto it = m_clipMarkers.find(row);
+    return (it != m_clipMarkers.end()) ? it->second : std::vector<ClipMarker>{};
+}
+
+void TimelineCanvasWidget::clearClipMarkers(int row) {
+    if (m_clipMarkers.erase(row) > 0) {
+        update();
+    }
 }
 
 void TimelineCanvasWidget::setKaraokeTapMarkers(
@@ -621,8 +707,16 @@ int64_t TimelineCanvasWidget::xToTime(int x) const noexcept {
     return std::max<int64_t>(0, static_cast<int64_t>(std::llround(sec * 1000.0)));
 }
 
+int TimelineCanvasWidget::filmstripHeight() const noexcept {
+    return (m_filmstripVisible && !m_filmstripThumbs.empty()) ? kFilmstripLaneHeight : 0;
+}
+
+int TimelineCanvasWidget::tracksTopY() const noexcept {
+    return kRulerHeight + filmstripHeight();
+}
+
 int TimelineCanvasWidget::subtitleViewportHeight() const noexcept {
-    return std::max(m_laneHeight, height() - kRulerHeight - kVideoLaneHeight - m_audioLaneHeight);
+    return std::max(m_laneHeight, height() - tracksTopY() - kVideoLaneHeight - m_audioLaneHeight);
 }
 
 int TimelineCanvasWidget::maxVerticalScrollPx() const noexcept {
@@ -636,7 +730,7 @@ QRect TimelineCanvasWidget::verticalScrollThumbRect() const noexcept {
     if (maxScroll <= 0) {
         return {};
     }
-    const int trackTop = kRulerHeight + 2;
+    const int trackTop = tracksTopY() + 2;
     const int trackH = std::max(16, subtitleViewportHeight() - 4);
     const int contentH = trackH + maxScroll;
     const int thumbH = std::clamp((trackH * trackH) / std::max(1, contentH), 22, trackH);
@@ -647,7 +741,7 @@ QRect TimelineCanvasWidget::verticalScrollThumbRect() const noexcept {
 }
 
 int TimelineCanvasWidget::audioLaneTopY() const noexcept {
-    return kRulerHeight + subtitleViewportHeight() + kVideoLaneHeight;
+    return tracksTopY() + subtitleViewportHeight() + kVideoLaneHeight;
 }
 
 
@@ -737,8 +831,10 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     const int w = width();
     const int h = height();
     const int subTrackCount = static_cast<int>(m_laneLayout.visualLanes.size());
+    const int fsH = filmstripHeight();
+    const int subTopY = tracksTopY();
     const int subViewportH = subtitleViewportHeight();
-    const int videoLaneY = kRulerHeight + subViewportH;
+    const int videoLaneY = subTopY + subViewportH;
     const int audioLaneY = videoLaneY + kVideoLaneHeight;
 
     // Obsidian Takari Canvas & Left Header Column
@@ -810,16 +906,54 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
+    // Optional Video Filmstrip Thumbnail Lane above subtitle tracks
+    if (fsH > 0) {
+        const QRect fsHeader(0, kRulerHeight, kHeaderWidth, fsH);
+        const QRect fsRect(kHeaderWidth + 1, kRulerHeight, std::max(1, w - kHeaderWidth - 1), fsH);
+        p.fillRect(fsHeader, QColor(22, 24, 32));
+        p.fillRect(fsRect, QColor(14, 16, 22));
+        p.setPen(QColor(138, 174, 222));
+        p.drawText(fsHeader.adjusted(10, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                   QStringLiteral("Filmstrip"));
+
+        p.save();
+        p.setClipRect(fsRect);
+        for (size_t i = 0; i < m_filmstripThumbs.size(); ++i) {
+            const auto& thumb = m_filmstripThumbs[i];
+            if (thumb.image.isNull()) {
+                continue;
+            }
+            const int x1 = timeToX(thumb.timeMs);
+            const int thumbW = std::max(28, (thumb.image.width() * (fsH - 2)) / std::max(1, thumb.image.height()));
+            const int x2 = (i + 1 < m_filmstripThumbs.size())
+                               ? std::min(x1 + thumbW, timeToX(m_filmstripThumbs[i + 1].timeMs))
+                               : (x1 + thumbW);
+            const int drawW = std::max(1, x2 - x1);
+            if (x1 + drawW < fsRect.left() || x1 > fsRect.right()) {
+                continue;
+            }
+            p.drawImage(QRect(x1, kRulerHeight + 1, drawW, fsH - 2), thumb.image);
+            p.setPen(QColor(35, 39, 52));
+            p.drawLine(x1, kRulerHeight, x1, kRulerHeight + fsH);
+        }
+        p.restore();
+        p.setPen(QColor(45, 49, 66));
+        p.drawLine(0, subTopY, w, subTopY);
+    }
+
     // Subtitle track lanes (including auto sub-lanes S1a, S1b for overlapping clips)
     p.save();
-    p.setClipRect(0, kRulerHeight, w, subViewportH);
+    p.setClipRect(0, subTopY, w, subViewportH);
     for (int i = 0; i < subTrackCount; ++i) {
         const auto& lane = m_laneLayout.visualLanes[static_cast<size_t>(i)];
-        const int y = kRulerHeight + i * m_laneHeight - m_verticalScrollPx;
-        if (y + m_laneHeight < kRulerHeight || y > videoLaneY) {
+        const int y = subTopY + i * m_laneHeight - m_verticalScrollPx;
+        if (y + m_laneHeight < subTopY || y > videoLaneY) {
             continue;
         }
         const bool locked = isLayerLocked(lane.assLayer);
+        const bool syncLocked = isLayerSyncLocked(lane.assLayer);
+        const bool muted = isLayerMuted(lane.assLayer);
+        const bool soloed = isLayerSoloed(lane.assLayer);
         const bool hidden = isLayerHidden(lane.assLayer);
         const bool targeted = isLayerTargeted(lane.assLayer);
         const bool followPinned = (m_followTargetLayer == lane.assLayer);
@@ -844,25 +978,28 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             const QChar subChar = QChar::fromLatin1(static_cast<char>('a' + (lane.subLane % 26)));
             laneTitle = QStringLiteral("L%1%2").arg(lane.assLayer).arg(subChar);
         } else {
-            laneTitle = QStringLiteral("S%1  L%2").arg(lane.assLayer + 1).arg(lane.assLayer);
+            laneTitle = QStringLiteral("S%1 L%2").arg(lane.assLayer + 1).arg(lane.assLayer);
         }
         p.setPen(hidden ? QColor(98, 104, 124) : QColor(214, 218, 230));
-        p.drawText(QRect(10, y, kHeaderWidth - 76, m_laneHeight), Qt::AlignVCenter | Qt::AlignLeft, laneTitle);
+        p.drawText(QRect(6, y, kHeaderWidth - 102, m_laneHeight), Qt::AlignVCenter | Qt::AlignLeft, laneTitle);
 
-        // Track header mini toggles on first sub-lane: [T] Target, [L] Lock, [E] Eye/Hide
+        // Track header mini toggles on first sub-lane: [S] Solo, [M] Mute, [L] Sync-Lock, [T] Target, [V] Eye/Hide
         if (lane.subLane == 0) {
-            const int btnSize = 18;
-            const int cy = y + (m_laneHeight - btnSize) / 2;
+            const int btnW = 16;
+            const int btnH = 18;
+            const int cy = y + (m_laneHeight - btnH) / 2;
             auto drawMiniToggle = [&](int x, const QString& glyph, bool active, const QColor& activeColor) {
-                const QRect r(x, cy, btnSize, btnSize);
+                const QRect r(x, cy, btnW, btnH);
                 p.setPen(QColor(52, 57, 76));
                 p.setBrush(active ? activeColor : QColor(31, 34, 46));
                 p.drawRect(r);
                 p.setPen(active ? QColor(255, 255, 255) : QColor(126, 132, 152));
                 p.drawText(r, Qt::AlignCenter, glyph);
             };
-            drawMiniToggle(kHeaderWidth - 62, QStringLiteral("T"), targeted, QColor(59, 142, 234));
-            drawMiniToggle(kHeaderWidth - 42, QStringLiteral("L"), locked, QColor(212, 92, 92));
+            drawMiniToggle(kHeaderWidth - 94, QStringLiteral("S"), soloed, QColor(218, 168, 42));
+            drawMiniToggle(kHeaderWidth - 76, QStringLiteral("M"), muted, QColor(208, 92, 92));
+            drawMiniToggle(kHeaderWidth - 58, QStringLiteral("L"), syncLocked || locked, syncLocked ? QColor(68, 178, 198) : QColor(212, 92, 92));
+            drawMiniToggle(kHeaderWidth - 40, QStringLiteral("T"), targeted, QColor(59, 142, 234));
             drawMiniToggle(kHeaderWidth - 22, hidden ? QStringLiteral("-") : QStringLiteral("V"), !hidden, QColor(58, 72, 96));
         }
     }
@@ -964,8 +1101,8 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                 continue;
             }
 
-            const int y = kRulerHeight + visualLaneIdx * m_laneHeight - m_verticalScrollPx;
-            if (y + m_laneHeight < kRulerHeight || y > videoLaneY) {
+            const int y = subTopY + visualLaneIdx * m_laneHeight - m_verticalScrollPx;
+            if (y + m_laneHeight < subTopY || y > videoLaneY) {
                 continue;
             }
 
@@ -1025,6 +1162,28 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                 p.fillRect(clipRect.left(), clipRect.top() + 3, 2, clipRect.height() - 6, QColor(233, 234, 240, 160));
                 p.fillRect(clipRect.right() - 1, clipRect.top() + 3, 2, clipRect.height() - 6, QColor(233, 234, 240, 160));
             }
+
+            // Clip-level markers attached by offsetMs from clip start
+            if (const auto cmIt = m_clipMarkers.find(i); cmIt != m_clipMarkers.end()) {
+                for (const auto& cm : cmIt->second) {
+                    const int64_t cmMs = std::clamp<int64_t>(sMs + cm.offsetMs, sMs, eMs);
+                    const int mx = timeToX(cmMs);
+                    if (mx < clipRect.left() || mx > clipRect.right()) {
+                        continue;
+                    }
+                    const QColor mc = cm.color.isValid() ? cm.color : QColor(88, 206, 138);
+                    p.setPen(QPen(mc, 1.5));
+                    p.drawLine(mx, clipRect.top() + 2, mx, clipRect.bottom());
+                    p.setBrush(mc);
+                    p.setPen(Qt::NoPen);
+                    const QPolygon pip({
+                        QPoint(mx, clipRect.top() + 2),
+                        QPoint(mx + 3, clipRect.top() + 6),
+                        QPoint(mx - 3, clipRect.top() + 6)
+                    });
+                    p.drawPolygon(pip);
+                }
+            }
             p.restore();
 
             p.setPen(primary ? QColor(233, 234, 240)
@@ -1046,7 +1205,7 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     // Crisp vertical scrollbar on right edge of subtitle tracks whenever tracks overflow
     const QRect vThumb = verticalScrollThumbRect();
     if (!vThumb.isNull()) {
-        p.fillRect(width() - 10, kRulerHeight, 10, subViewportH, QColor(17, 18, 23, 180));
+        p.fillRect(width() - 10, subTopY, 10, subViewportH, QColor(17, 18, 23, 180));
         p.fillRect(vThumb, (m_dragMode == DragMode::ScrollVertical) ? QColor(96, 168, 245) : QColor(72, 78, 96));
     }
 
@@ -1074,6 +1233,22 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                 continue;
             }
             p.drawLine(x, videoLaneY + 4, x, videoLaneY + kVideoLaneHeight - 4);
+        }
+    }
+
+    // Subtle cyan/amber vertical shot/scene-change markers across the timeline
+    if (m_audioData && !m_audioData->sceneChangeTimesMs.empty()) {
+        const auto& cuts = m_audioData->sceneChangeTimesMs;
+        auto it = std::lower_bound(cuts.begin(), cuts.end(), viewStartMs);
+        for (; it != cuts.end() && *it <= viewEndMs; ++it) {
+            const int x = timeToX(*it);
+            if (x <= kHeaderWidth || x >= w) {
+                continue;
+            }
+            p.setPen(QPen(QColor(68, 210, 224, 115), 1, Qt::DashLine));
+            p.drawLine(x, kRulerHeight, x, audioLaneY);
+            p.setPen(QColor(255, 198, 88, 190));
+            p.drawLine(x, videoLaneY + 1, x, videoLaneY + kVideoLaneHeight - 1);
         }
     }
 

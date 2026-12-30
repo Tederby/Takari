@@ -6,6 +6,7 @@
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/widgets/SpectrogramCache.hpp"
 
+#include <QImage>
 #include <QPoint>
 #include <QRect>
 #include <QUndoStack>
@@ -28,6 +29,7 @@ enum class TimelineTool {
     RippleEdit,
     RollingEdit,
     Razor,
+    Slip,
     Slide,
     Hand,
     Zoom
@@ -43,6 +45,17 @@ struct TimelineMarker {
     QString label;
     QString comment;
     QColor color{88, 206, 138};
+};
+
+struct ClipMarker {
+    int64_t offsetMs{0};
+    QString label;
+    QColor color{88, 206, 138};
+};
+
+struct FilmstripThumb {
+    int64_t timeMs{0};
+    QImage image;
 };
 
 // Premiere Pro-style horizontal Zoom Scroll Bar:
@@ -133,8 +146,20 @@ public:
     [[nodiscard]] AudioDisplayMode audioDisplayMode() const noexcept { return m_audioMode; }
 
     void setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data);
+    void setSceneSnapMode(core::SceneSnapMode mode) noexcept { m_sceneSnapMode = mode; }
+    [[nodiscard]] core::SceneSnapMode sceneSnapMode() const noexcept { return m_sceneSnapMode; }
+
+    void setFilmstripThumbnails(std::vector<FilmstripThumb> thumbs);
+    void setFilmstripVisible(bool visible);
+    [[nodiscard]] bool isFilmstripVisible() const noexcept { return m_filmstripVisible; }
+
     void setMarkers(const std::vector<TimelineMarker>& markers);
     [[nodiscard]] const std::vector<TimelineMarker>& markers() const noexcept { return m_markers; }
+    void setClipMarkers(int row, std::vector<ClipMarker> markers);
+    [[nodiscard]] std::vector<ClipMarker> clipMarkers(int row) const;
+    void clearClipMarkers(int row);
+    void setRippleMarkers(bool enabled) noexcept { m_rippleMarkers = enabled; }
+    [[nodiscard]] bool rippleMarkers() const noexcept { return m_rippleMarkers; }
     [[nodiscard]] int selectedMarkerIndex() const noexcept { return m_selectedMarkerIdx; }
     void setSelectedMarkerIndex(int idx) noexcept {
         m_selectedMarkerIdx = (idx >= 0 && static_cast<size_t>(idx) < m_markers.size()) ? idx : -1;
@@ -170,6 +195,7 @@ public:
                m_dragMode == DragMode::RippleEditLeft ||
                m_dragMode == DragMode::RippleEditRight ||
                m_dragMode == DragMode::RollingEdit ||
+               m_dragMode == DragMode::SlipClip ||
                m_dragMode == DragMode::SlideClip ||
                m_dragMode == DragMode::MarqueeSelect ||
                m_dragMode == DragMode::ZoomMarquee ||
@@ -185,7 +211,13 @@ public:
     void selectAllClipsOnLayer(int assLayer);
     [[nodiscard]] bool isLayerHidden(int layer) const noexcept { return m_hiddenLayers.contains(layer); }
     [[nodiscard]] bool isLayerLocked(int layer) const noexcept { return m_lockedLayers.contains(layer); }
+    [[nodiscard]] bool isLayerSyncLocked(int layer) const noexcept { return m_syncLockedLayers.contains(layer); }
+    [[nodiscard]] bool isLayerMuted(int layer) const noexcept { return m_mutedLayers.contains(layer); }
+    [[nodiscard]] bool isLayerSoloed(int layer) const noexcept { return m_soloedLayers.contains(layer); }
     [[nodiscard]] bool isLayerTargeted(int layer) const noexcept { return !m_untargetedLayers.contains(layer); }
+    void setLayerSyncLocked(int layer, bool locked);
+    void setLayerMuted(int layer, bool muted);
+    void setLayerSoloed(int layer, bool soloed);
     [[nodiscard]] int followTargetLayer() const noexcept { return m_followTargetLayer; }
     void setFollowTargetLayer(int assLayer);
     void setClipCollisionMode(core::ClipCollisionMode mode) noexcept { m_collisionMode = mode; }
@@ -204,8 +236,12 @@ signals:
     void selectionChanged(const QVector<int>& rows, int primaryRow);
     void razorSplitRequested(int row, int64_t ms);
     void razorSplitAllRequested(int64_t ms);
+    void clipSlipped(int row, int64_t deltaMs, bool finalCommit);
     void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void layerVisibilityChanged();
+    void trackMuteChanged(int assLayer, bool muted);
+    void trackSoloChanged(int assLayer, bool soloed);
+    void trackSyncLockChanged(int assLayer, bool syncLocked);
     void followTargetLayerChanged(int assLayer);
     void deleteTrackRequested(int assLayer);
     void markerAddedAt(int64_t ms);
@@ -251,6 +287,7 @@ private:
         RippleEditLeft,
         RippleEditRight,
         RollingEdit,
+        SlipClip,
         SlideClip,
         DragKaraokeDivider,
         ResizeAudioLane,
@@ -271,6 +308,8 @@ private:
     void rebuildLaneLayout() const;
     [[nodiscard]] int timeToX(int64_t ms) const noexcept;
     [[nodiscard]] int64_t xToTime(int x) const noexcept;
+    [[nodiscard]] int filmstripHeight() const noexcept;
+    [[nodiscard]] int tracksTopY() const noexcept;
     [[nodiscard]] int subtitleViewportHeight() const noexcept;
     [[nodiscard]] int maxVerticalScrollPx() const noexcept;
     [[nodiscard]] QRect verticalScrollThumbRect() const noexcept;
@@ -301,6 +340,7 @@ private:
 
     static constexpr int kHeaderWidth = 148;
     static constexpr int kRulerHeight = 36;
+    static constexpr int kFilmstripLaneHeight = 30;
     static constexpr int kVideoLaneHeight = 22;
     static constexpr int kEdgeGrabPx = 7;
 
@@ -321,6 +361,7 @@ private:
 
     TimelineTool m_tool{TimelineTool::Select};
     bool m_snapEnabled{true};
+    core::SceneSnapMode m_sceneSnapMode{core::SceneSnapMode::DragMagnet};
     AudioDisplayMode m_audioMode{AudioDisplayMode::Waveform};
 
     mutable core::OverlapLaneLayout m_laneLayout;
@@ -329,13 +370,20 @@ private:
     std::set<int> m_explicitLayers;
     std::set<int> m_hiddenLayers;
     std::set<int> m_lockedLayers;
+    std::set<int> m_syncLockedLayers;
+    std::set<int> m_mutedLayers;
+    std::set<int> m_soloedLayers;
     std::set<int> m_untargetedLayers;
     int m_followTargetLayer{-1};
     core::ClipCollisionMode m_collisionMode{core::ClipCollisionMode::MoveToOtherTrack};
 
     std::shared_ptr<media::AudioAnalysisData> m_audioData;
     SpectrogramCache m_spectrogramCache;
+    std::vector<FilmstripThumb> m_filmstripThumbs;
+    bool m_filmstripVisible{true};
     std::vector<TimelineMarker> m_markers;
+    std::map<int, std::vector<ClipMarker>> m_clipMarkers;
+    bool m_rippleMarkers{true};
     int m_selectedMarkerIdx{-1};
     int m_dragMarkerIdx{-1};
     int64_t m_dragMarkerPreviewMs{0};
@@ -365,6 +413,7 @@ private:
     int64_t m_previewStartMs{0};
     int64_t m_previewEndMs{0};
     int64_t m_rippleDeltaMs{0};
+    int64_t m_slipDeltaMs{0};
     int64_t m_slideDeltaMs{0};
     int m_slidePrevRow{-1};
     int m_slideNextRow{-1};

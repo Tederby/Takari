@@ -3,7 +3,9 @@
 #include "core/KeyframeEngine.hpp"
 #include "core/QcAnalyzer.hpp"
 #include "core/ResampleEngine.hpp"
+#include "core/SelectAndSort.hpp"
 #include "core/SubtitleFormats.hpp"
+#include "core/SyncEngine.hpp"
 #include "core/TimingProcessor.hpp"
 
 #include <gtest/gtest.h>
@@ -483,4 +485,348 @@ TEST(QcAnalyzerTest, ApplySafeQcCleanupsFiveThousandLinesFastAndCorrect) {
         EXPECT_GT(doc.eventAt(i).end.milliseconds(), doc.eventAt(i).start.milliseconds());
     }
 }
+
+// ============================================================================
+// WO-07 Tests: SyncEngine, Expanded QcAnalyzer, Full ResampleEngine, SelectAndSort
+// ============================================================================
+
+TEST(SyncEngineTest, TwoPointAndMultiPointSync) {
+    auto doc = AssDocument::createDefault();
+    AssEvent ev0 = doc.eventAt(0);
+    ev0.start = AssTime(1000);
+    ev0.end = AssTime(2000);
+    doc.setEvent(0, ev0);
+
+    AssEvent ev1 = ev0;
+    ev1.start = AssTime(3000);
+    ev1.end = AssTime(5000);
+    doc.insertEvent(1, ev1);
+
+    // 2-point: (1000 -> 2000), (5000 -> 10000) => slope = 2.0, t' = 2*t
+    const auto res2 = applyTwoPointSync(doc, SyncAnchor{1000, 2000}, SyncAnchor{5000, 10000});
+    ASSERT_TRUE(res2.changed);
+    EXPECT_EQ(res2.modifiedLines, 2u);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(2000));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(4000));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(6000));
+    EXPECT_EQ(doc.eventAt(1).end, AssTime(10000));
+
+    // Multi-point piecewise with extrapolation
+    auto doc2 = AssDocument::createDefault();
+    doc2.removeEvent(0);
+    auto addEv = [&](int64_t s, int64_t e) {
+        AssEvent ev;
+        ev.start = AssTime(s);
+        ev.end = AssTime(e);
+        ev.text = "Line";
+        doc2.insertEvent(doc2.eventCount(), ev);
+    };
+    addEv(500, 1000);   // before first anchor (1000->1000, 2000->3000 => slope 2 => 500->0)
+    addEv(1500, 2500);  // 1500 in [1000,2000] -> 2000; 2500 in [2000,4000] (slope 1) -> 3500
+    addEv(5000, 6000);  // after last anchor (2000->3000, 4000->5000 => slope 1 => 5000->6000, 6000->7000)
+
+    const auto resM = applyMultiPointSync(doc2, {
+        SyncAnchor{4000, 5000},
+        SyncAnchor{1000, 1000},
+        SyncAnchor{2000, 3000}
+    });
+    ASSERT_TRUE(resM.changed);
+    EXPECT_EQ(doc2.eventAt(0).start, AssTime(0));
+    EXPECT_EQ(doc2.eventAt(0).end, AssTime(1000));
+    EXPECT_EQ(doc2.eventAt(1).start, AssTime(2000));
+    EXPECT_EQ(doc2.eventAt(1).end, AssTime(3500));
+    EXPECT_EQ(doc2.eventAt(2).start, AssTime(6000));
+    EXPECT_EQ(doc2.eventAt(2).end, AssTime(7000));
+}
+
+TEST(SyncEngineTest, BridgeGapsAndDurationMinGapEnforcer) {
+    auto doc = AssDocument::createDefault();
+    doc.removeEvent(0);
+    auto addEv = [&](int64_t s, int64_t e, int layer = 0) {
+        AssEvent ev;
+        ev.layer = layer;
+        ev.start = AssTime(s);
+        ev.end = AssTime(e);
+        ev.text = "Line";
+        doc.insertEvent(doc.eventCount(), ev);
+    };
+    addEv(1000, 2000);
+    addEv(2400, 2600); // 400ms gap, 200ms short duration
+    addEv(2650, 12000); // 50ms gap, 9350ms too long
+
+    BridgeGapsOptions bg;
+    bg.maxGapMs = 500;
+    bg.minGapMs = 100;
+    bg.percentSplit = 50.0;
+    const auto bgRes = bridgeGaps(doc, bg);
+    ASSERT_TRUE(bgRes.changed);
+    // fillable = 400 - 100 = 300 -> +150 on ev0.end (2150), -150 on ev1.start (2250)
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2150));
+    EXPECT_EQ(doc.eventAt(1).start, AssTime(2250));
+    EXPECT_EQ(doc.eventAt(1).start.milliseconds() - doc.eventAt(0).end.milliseconds(), 100);
+
+    // Enforce duration & min gap
+    DurationEnforceOptions de;
+    de.minDurationMs = 700;
+    de.maxDurationMs = 7000;
+    de.minGapMs = 100;
+    const auto deRes = enforceDurationAndMinGap(doc, de);
+    ASSERT_TRUE(deRes.changed);
+    EXPECT_LE(doc.eventAt(1).end.milliseconds(), doc.eventAt(2).start.milliseconds() - 100);
+    EXPECT_EQ(doc.eventAt(2).end.milliseconds() - doc.eventAt(2).start.milliseconds(), 7000);
+}
+
+TEST(SyncEngineTest, FrameSnapAndFpsSpeedScaling) {
+    auto doc = AssDocument::createDefault();
+    AssEvent ev0 = doc.eventAt(0);
+    ev0.start = AssTime(1010);
+    ev0.end = AssTime(2030);
+    doc.setEvent(0, ev0);
+
+    FrameTimeIndex idx({1000, 1042, 1083, 2000, 2042, 2083});
+    const auto snapRes = snapEventsToFrames(doc, idx);
+    ASSERT_TRUE(snapRes.changed);
+    EXPECT_EQ(doc.eventAt(0).start, AssTime(1000));
+    EXPECT_EQ(doc.eventAt(0).end, AssTime(2042));
+
+    // FPS conversion with anchor at 1000ms: 25 -> 24 (ratio 25/24)
+    auto doc2 = AssDocument::createDefault();
+    AssEvent e2 = doc2.eventAt(0);
+    e2.start = AssTime(1000);
+    e2.end = AssTime(3400);
+    doc2.setEvent(0, e2);
+
+    const auto fpsRes = changeDocumentFps(doc2, 25.0, 24.0, 1000);
+    ASSERT_TRUE(fpsRes.changed);
+    EXPECT_EQ(doc2.eventAt(0).start, AssTime(1000));
+    EXPECT_EQ(doc2.eventAt(0).end, AssTime(3500));
+
+    // Speed 200% around anchor 1000ms
+    const auto spdRes = scaleDocumentSpeed(doc2, 200.0, 1000);
+    ASSERT_TRUE(spdRes.changed);
+    EXPECT_EQ(doc2.eventAt(0).start, AssTime(1000));
+    EXPECT_EQ(doc2.eventAt(0).end, AssTime(6000));
+}
+
+TEST(QcAnalyzerTest, WpmPixelWidthHelpersAndFixSingleIssue) {
+    auto doc = AssDocument::createDefault();
+    doc.removeEvent(0);
+
+    AssEvent fast;
+    fast.start = AssTime(0);
+    fast.end = AssTime(1000); // 6 words in 1s = 360 WPM
+    fast.text = "One two three four five six";
+    doc.insertEvent(0, fast);
+
+    AssEvent longLine;
+    longLine.start = AssTime(2000);
+    longLine.end = AssTime(5000);
+    longLine.text = "{\\an2}This is a very long subtitle line that should wrap cleanly";
+    doc.insertEvent(1, longLine);
+
+    QcOptions opts;
+    opts.thresholds.maxWpm = 180.0;
+    opts.thresholds.maxCpl = 35;
+    opts.thresholds.maxLineWidthPx = 400;
+    opts.measureLineWidthPx = [](std::string_view line, const AssStyle&) {
+        return static_cast<double>(line.size()) * 12.0;
+    };
+
+    const auto report = analyzeDocumentQc(doc, opts);
+    EXPECT_GT(report.peakWpm, 300.0);
+    bool sawWpm = false;
+    bool sawPxWidth = false;
+    bool sawCpl = false;
+    for (const auto& iss : report.issues) {
+        if (iss.row == 0 && iss.category == QcCategory::HighWpm) sawWpm = true;
+        if (iss.row == 1 && iss.category == QcCategory::LineWidthPxExceeded) sawPxWidth = true;
+        if (iss.row == 1 && iss.category == QcCategory::HighCpl) sawCpl = true;
+    }
+    EXPECT_TRUE(sawWpm);
+    EXPECT_TRUE(sawPxWidth);
+    EXPECT_TRUE(sawCpl);
+
+    // Null pixel-width callback must be safely skipped
+    QcOptions nullCbOpts = opts;
+    nullCbOpts.measureLineWidthPx = nullptr;
+    const auto reportNoCb = analyzeDocumentQc(doc, nullCbOpts);
+    for (const auto& iss : reportNoCb.issues) {
+        EXPECT_NE(iss.category, QcCategory::LineWidthPxExceeded);
+    }
+
+    // Text helpers
+    EXPECT_EQ(unbreakLine("{\\an8}Hello\\Nworld"), "{\\an8}Hello world");
+    const std::string balanced = autoBalanceLineBreaks("{\\an2}One two three four five six seven eight", 20);
+    EXPECT_TRUE(balanced.starts_with("{\\an2}"));
+    EXPECT_NE(balanced.find("\\N"), std::string::npos);
+
+    EXPECT_EQ(stripHearingImpairedTags("{\\i1}[music] JOHN: Hello there (laughs)"), "{\\i1}Hello there");
+    EXPECT_EQ(fixDialogueDashes("{\\an2}-Hello\\N--  World"), "{\\an2}- Hello\\N- World");
+
+    // 1-click fixSingleIssue: UndefinedStyle, TooShort, TooLong, SameLayerOverlap, EmptyDialogue, HighCpl
+    auto fixDoc = AssDocument::createDefault();
+    fixDoc.removeEvent(0);
+    AssEvent eOverlap1;
+    eOverlap1.start = AssTime(1000);
+    eOverlap1.end = AssTime(2500);
+    eOverlap1.text = "First";
+    fixDoc.insertEvent(0, eOverlap1);
+
+    AssEvent eOverlap2;
+    eOverlap2.start = AssTime(2000);
+    eOverlap2.end = AssTime(2200);
+    eOverlap2.style = "NoSuchStyle";
+    eOverlap2.text = "This is a deliberately long line that needs to be wrapped into two lines";
+    fixDoc.insertEvent(1, eOverlap2);
+
+    AssEvent eEmpty;
+    eEmpty.start = AssTime(4000);
+    eEmpty.end = AssTime(5000);
+    eEmpty.text = "   ";
+    fixDoc.insertEvent(2, eEmpty);
+
+    QcOptions fixOpts;
+    fixOpts.thresholds.minDurationMs = 700;
+    fixOpts.thresholds.maxDurationMs = 1500;
+    fixOpts.thresholds.minGapMs = 100;
+    fixOpts.thresholds.maxCpl = 40;
+
+    EXPECT_TRUE(fixSingleIssue(fixDoc, QcIssue{1, 2000, QcSeverity::Warning, QcCategory::SameLayerOverlap, "", ""}, fixOpts));
+    EXPECT_EQ(fixDoc.eventAt(0).end, AssTime(1900));
+
+    EXPECT_TRUE(fixSingleIssue(fixDoc, QcIssue{1, 2000, QcSeverity::Error, QcCategory::UndefinedStyle, "", ""}, fixOpts));
+    EXPECT_EQ(fixDoc.eventAt(1).style, "Default");
+
+    EXPECT_TRUE(fixSingleIssue(fixDoc, QcIssue{1, 2000, QcSeverity::Warning, QcCategory::TooShort, "", ""}, fixOpts));
+    EXPECT_EQ(fixDoc.eventAt(1).end, AssTime(2700));
+
+    EXPECT_TRUE(fixSingleIssue(fixDoc, QcIssue{1, 2000, QcSeverity::Warning, QcCategory::HighCpl, "", ""}, fixOpts));
+    EXPECT_NE(fixDoc.eventAt(1).text.find("\\N"), std::string::npos);
+
+    EXPECT_TRUE(fixSingleIssue(fixDoc, QcIssue{2, 4000, QcSeverity::Warning, QcCategory::EmptyDialogue, "", ""}, fixOpts));
+    EXPECT_EQ(fixDoc.eventCount(), 2u);
+}
+
+TEST(ResampleEngineTest, BordersYCbCrTransformAndVectorDrawing) {
+    // 1. AddBorders: 1280x720 (16:9) -> 1280x960 (4:3) => s = 1.0, offsetX = 0, offsetY = 120
+    auto doc = AssDocument::createDefault();
+    doc.setScriptInfo("PlayResX", "1280");
+    doc.setScriptInfo("PlayResY", "720");
+    AssEvent ev0 = doc.eventAt(0);
+    ev0.text = "{\\pos(640,360)\\t(0,500,\\fs40\\bord2\\clip(100,100,200,200))\\c&H0000FF&}Sign";
+    doc.setEvent(0, ev0);
+
+    AssEvent vecEv;
+    vecEv.text = "{\\p1}m 10 20 l 30 40 b 50 60 70 80 90 100 c";
+    doc.insertEvent(1, vecEv);
+
+    ResampleOptions addOpt;
+    addOpt.targetWidth = 1280;
+    addOpt.targetHeight = 960;
+    addOpt.borderMode = BorderHandlingMode::AddBorders;
+    addOpt.sourceMatrix = YCbCrMatrix::Tv601;
+    addOpt.targetMatrix = YCbCrMatrix::Tv709;
+    const auto resAdd = resampleDocumentResolution(doc, addOpt);
+    ASSERT_TRUE(resAdd.changed);
+    EXPECT_EQ(doc.scriptInfo("PlayResY").value_or(""), "960");
+    EXPECT_EQ(doc.scriptInfo("YCbCr Matrix").value_or(""), "TV.709");
+    EXPECT_NE(doc.eventAt(0).text.find("\\pos(640,480)"), std::string::npos); // 360 + 120
+    EXPECT_NE(doc.eventAt(0).text.find("\\clip(100,220,200,320)"), std::string::npos); // inside \t(...)
+    // Pure red (255,0,0) shifts noticeably from TV.601 -> TV.709
+    EXPECT_EQ(doc.eventAt(0).text.find("\\c&H0000FF&"), std::string::npos);
+
+    // 2. RemoveBorders + \p1 vector scaling: 1000x1000 -> 2000x1000 => s = 2.0, offsetX = 0, offsetY = -500
+    auto doc2 = AssDocument::createDefault();
+    doc2.setScriptInfo("PlayResX", "1000");
+    doc2.setScriptInfo("PlayResY", "1000");
+    AssEvent e2 = doc2.eventAt(0);
+    e2.text = "{\\pos(500,500)\\t(0,200,\\fs20\\bord3)}{\\p1}m 10 20 l 30 40 c";
+    doc2.setEvent(0, e2);
+
+    ResampleOptions remOpt;
+    remOpt.targetWidth = 2000;
+    remOpt.targetHeight = 1000;
+    remOpt.borderMode = BorderHandlingMode::RemoveBorders;
+    const auto resRem = resampleDocumentResolution(doc2, remOpt);
+    ASSERT_TRUE(resRem.changed);
+    EXPECT_NE(doc2.eventAt(0).text.find("\\pos(1000,500)"), std::string::npos); // y: 500*2 - 500 = 500
+    EXPECT_NE(doc2.eventAt(0).text.find("\\fs40"), std::string::npos);
+    EXPECT_NE(doc2.eventAt(0).text.find("\\bord6"), std::string::npos);
+    EXPECT_NE(doc2.eventAt(0).text.find("m 20 40 l 60 80 c"), std::string::npos);
+
+    // 3. YCbCr conversion helper sanity
+    const AssColor srcRed{255, 0, 0, 0};
+    const AssColor dstRed = convertColorMatrix(srcRed, YCbCrMatrix::Tv601, YCbCrMatrix::Tv709);
+    EXPECT_NE(dstRed, srcRed);
+    const AssColor same = convertColorMatrix(srcRed, YCbCrMatrix::Tv709, YCbCrMatrix::Tv709);
+    EXPECT_EQ(same, srcRed);
+}
+
+TEST(SelectAndSortTest, MultiKeyStableSortAndSelectionQueries) {
+    auto doc = AssDocument::createDefault();
+    doc.removeEvent(0);
+    auto addEv = [&](int layer, int64_t s, int64_t e, std::string style, std::string actor, std::string text, AssEventType type = AssEventType::Dialogue) {
+        AssEvent ev;
+        ev.type = type;
+        ev.layer = layer;
+        ev.start = AssTime(s);
+        ev.end = AssTime(e);
+        ev.style = std::move(style);
+        ev.actor = std::move(actor);
+        ev.text = std::move(text);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    };
+    addEv(1, 2000, 3000, "Signs", "Alice", "Opening title");
+    addEv(0, 3000, 4000, "Default", "Bob", "Hello world");
+    addEv(0, 1000, 2500, "Default", "Alice", "First line", AssEventType::Comment);
+    addEv(0, 1000, 2000, "Default", "Charlie", "Second tied line");
+
+    sortEvents(doc, {
+        SortCriterion{SortKey::Layer, true},
+        SortCriterion{SortKey::Start, true},
+        SortCriterion{SortKey::Duration, false}
+    });
+    EXPECT_EQ(doc.eventAt(0).text, "First line");       // Layer 0, start 1000, dur 1500
+    EXPECT_EQ(doc.eventAt(1).text, "Second tied line"); // Layer 0, start 1000, dur 1000
+    EXPECT_EQ(doc.eventAt(2).text, "Hello world");      // Layer 0, start 3000
+    EXPECT_EQ(doc.eventAt(3).text, "Opening title");    // Layer 1
+
+    // Selection queries: Set, Add, Subtract, Intersect, Regex, DialogueOnly
+    SelectionQuery q1;
+    q1.field = SelectionMatchField::Actor;
+    q1.mode = SelectionMatchMode::Exact;
+    q1.pattern = "alice";
+    q1.caseSensitive = false;
+    q1.setOp = SelectionSetOp::Set;
+    auto sel = applySelectionQuery(doc, {}, q1);
+    ASSERT_EQ(sel.size(), 2u);
+    EXPECT_EQ(sel[0], 0u);
+    EXPECT_EQ(sel[1], 3u);
+
+    SelectionQuery q2;
+    q2.field = SelectionMatchField::Text;
+    q2.mode = SelectionMatchMode::Regex;
+    q2.pattern = "world|tied";
+    q2.setOp = SelectionSetOp::Add;
+    sel = applySelectionQuery(doc, sel, q2);
+    EXPECT_EQ(sel, (std::vector<size_t>{0u, 1u, 2u, 3u}));
+
+    SelectionQuery q3;
+    q3.field = SelectionMatchField::Style;
+    q3.mode = SelectionMatchMode::Exact;
+    q3.pattern = "Default";
+    q3.lineType = SelectionLineTypeFilter::DialogueOnly;
+    q3.setOp = SelectionSetOp::Intersect;
+    sel = applySelectionQuery(doc, sel, q3);
+    EXPECT_EQ(sel, (std::vector<size_t>{1u, 2u}));
+
+    SelectionQuery q4;
+    q4.field = SelectionMatchField::Actor;
+    q4.mode = SelectionMatchMode::Substring;
+    q4.pattern = "Bob";
+    q4.setOp = SelectionSetOp::Subtract;
+    sel = applySelectionQuery(doc, sel, q4);
+    EXPECT_EQ(sel, (std::vector<size_t>{1u}));
+}
+
 

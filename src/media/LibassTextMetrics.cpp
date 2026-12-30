@@ -295,4 +295,134 @@ std::optional<LibassExtents> LibassTextMetrics::measure(
     return ext;
 }
 
+QImage LibassTextMetrics::renderSubtitleFrameRgba(
+    const core::AssDocument& doc,
+    int64_t timeMs,
+    int width,
+    int height
+) {
+    if (width <= 0 || height <= 0) {
+        return {};
+    }
+
+    QImage img(width, height, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_library || !m_renderer) {
+        return img;
+    }
+
+    std::string assContent = doc.serialize();
+    if (assContent.empty()) {
+        return img;
+    }
+
+    ASS_Track* track = ass_read_memory(m_library, assContent.data(), assContent.size(), nullptr);
+    if (!track) {
+        return img;
+    }
+
+    ass_set_frame_size(m_renderer, width, height);
+    ass_set_storage_size(m_renderer, width, height);
+
+    int detectChange = 0;
+    const long long renderTimeMs = static_cast<long long>(std::max<int64_t>(0, timeMs));
+    ASS_Image* layers = ass_render_frame(m_renderer, track, renderTimeMs, &detectChange);
+
+    for (ASS_Image* cur = layers; cur != nullptr; cur = cur->next) {
+        if (!cur->bitmap || cur->w <= 0 || cur->h <= 0) {
+            continue;
+        }
+        const uint32_t srcR = (cur->color >> 24u) & 0xFFu;
+        const uint32_t srcG = (cur->color >> 16u) & 0xFFu;
+        const uint32_t srcB = (cur->color >> 8u) & 0xFFu;
+        const uint32_t baseA = 255u - (cur->color & 0xFFu);
+        if (baseA == 0u) {
+            continue;
+        }
+
+        const int x0 = std::max(0, cur->dst_x);
+        const int y0 = std::max(0, cur->dst_y);
+        const int x1 = std::min(width, cur->dst_x + cur->w);
+        const int y1 = std::min(height, cur->dst_y + cur->h);
+
+        for (int y = y0; y < y1; ++y) {
+            const int sy = y - cur->dst_y;
+            const unsigned char* srcRow = cur->bitmap + sy * cur->stride;
+            QRgb* dstRow = reinterpret_cast<QRgb*>(img.scanLine(y));
+            for (int x = x0; x < x1; ++x) {
+                const int sx = x - cur->dst_x;
+                const uint32_t cov = srcRow[sx];
+                if (cov == 0u) {
+                    continue;
+                }
+                const uint32_t sa = (baseA * cov + 127u) / 255u;
+                if (sa == 0u) {
+                    continue;
+                }
+                const uint32_t invSa = 255u - sa;
+                const uint32_t srp = (srcR * sa + 127u) / 255u;
+                const uint32_t sgp = (srcG * sa + 127u) / 255u;
+                const uint32_t sbp = (srcB * sa + 127u) / 255u;
+
+                const QRgb dst = dstRow[x];
+                const uint32_t da = static_cast<uint32_t>(qAlpha(dst));
+                const uint32_t drp = static_cast<uint32_t>(qRed(dst));
+                const uint32_t dgp = static_cast<uint32_t>(qGreen(dst));
+                const uint32_t dbp = static_cast<uint32_t>(qBlue(dst));
+
+                const uint32_t outA = std::min<uint32_t>(255u, sa + (da * invSa + 127u) / 255u);
+                const uint32_t outR = std::min<uint32_t>(255u, srp + (drp * invSa + 127u) / 255u);
+                const uint32_t outG = std::min<uint32_t>(255u, sgp + (dgp * invSa + 127u) / 255u);
+                const uint32_t outB = std::min<uint32_t>(255u, sbp + (dbp * invSa + 127u) / 255u);
+
+                dstRow[x] = qRgba(
+                    static_cast<int>(outR),
+                    static_cast<int>(outG),
+                    static_cast<int>(outB),
+                    static_cast<int>(outA)
+                );
+            }
+        }
+    }
+
+    ass_free_track(track);
+
+    // Restore measurement renderer dimensions so subsequent measure() calls stay pixel-consistent.
+    ass_set_frame_size(m_renderer, 4096, 1024);
+    ass_set_storage_size(m_renderer, 4096, 1024);
+    return img;
+}
+
+bool LibassTextMetrics::exportSubtitlePng(
+    const core::AssDocument& doc,
+    int64_t timeMs,
+    int width,
+    int height,
+    const QString& outPath,
+    QString* errorOut
+) {
+    if (outPath.isEmpty()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Output PNG path is empty.");
+        }
+        return false;
+    }
+    const QImage frame = renderSubtitleFrameRgba(doc, timeMs, width, height);
+    if (frame.isNull()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to render subtitle frame (invalid dimensions).");
+        }
+        return false;
+    }
+    if (!frame.save(outPath, "PNG")) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to save PNG file: %1").arg(outPath);
+        }
+        return false;
+    }
+    return true;
+}
+
 } // namespace aegicut::media

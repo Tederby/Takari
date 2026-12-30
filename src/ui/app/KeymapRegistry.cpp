@@ -332,7 +332,10 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
         case Qt::Key_BracketRight:
             return ShortcutAction::TrimEnd;
         case Qt::Key_Delete:
+        case Qt::Key_Semicolon:
             return ShortcutAction::DeleteSelected;
+        case Qt::Key_Apostrophe:
+            return ShortcutAction::RippleDelete;
         case Qt::Key_I:
             return ShortcutAction::SetLoopIn;
         case Qt::Key_O:

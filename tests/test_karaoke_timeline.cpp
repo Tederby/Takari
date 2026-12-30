@@ -999,3 +999,140 @@ TEST(KaraokeFxEngineTest, CustomTextMetricsCallbackOverridesSyllablePositions) {
     EXPECT_NE(doc.eventAt(2).text.find("\\pos(1010,"), std::string::npos);
 }
 
+TEST(TimelineOpsTest, SceneSnapAllThreeModes) {
+    const std::vector<int64_t> cuts = {1000, 2500, 5000};
+    int64_t snappedCut = -1;
+
+    // 1. DragMagnet: nearest cut within thresholdMs
+    EXPECT_EQ(
+        snapTimestampToSceneCut(2440, cuts, SceneSnapMode::DragMagnet, 120, 40, false, &snappedCut),
+        2500
+    );
+    EXPECT_EQ(snappedCut, 2500);
+    // Outside threshold -> unchanged
+    EXPECT_EQ(
+        snapTimestampToSceneCut(1800, cuts, SceneSnapMode::DragMagnet, 120, 40, false, &snappedCut),
+        1800
+    );
+    EXPECT_EQ(snappedCut, -1);
+
+    // 2. DirectionalPrevNext: strictly <= rawMs when preferNext=false, >= rawMs when preferNext=true
+    EXPECT_EQ(
+        snapTimestampToSceneCut(2440, cuts, SceneSnapMode::DirectionalPrevNext, 200, 40, true, &snappedCut),
+        2500
+    );
+    EXPECT_EQ(snappedCut, 2500);
+    EXPECT_EQ(
+        snapTimestampToSceneCut(2440, cuts, SceneSnapMode::DirectionalPrevNext, 200, 40, false, &snappedCut),
+        2440
+    );
+    EXPECT_EQ(snappedCut, -1);
+    EXPECT_EQ(
+        snapTimestampToSceneCut(1080, cuts, SceneSnapMode::DirectionalPrevNext, 200, 40, false, &snappedCut),
+        1000
+    );
+    EXPECT_EQ(snappedCut, 1000);
+
+    // 3. NearestCutWithMinGap: offsets by minGapMs away from cut
+    EXPECT_EQ(
+        snapTimestampToSceneCut(1030, cuts, SceneSnapMode::NearestCutWithMinGap, 120, 40, true, &snappedCut),
+        1040
+    );
+    EXPECT_EQ(snappedCut, 1000);
+    EXPECT_EQ(
+        snapTimestampToSceneCut(2470, cuts, SceneSnapMode::NearestCutWithMinGap, 120, 40, false, &snappedCut),
+        2460
+    );
+    EXPECT_EQ(snappedCut, 2500);
+}
+
+TEST(TimelineOpsTest, SnapEventEdgesToSceneCutsWithMinGap) {
+    auto doc = AssDocument::createDefault();
+    AssEvent ev = doc.eventAt(0);
+    ev.start = AssTime(1030);
+    ev.end = AssTime(2470);
+    doc.setEvent(0, ev);
+
+    const std::vector<int64_t> cuts = {1000, 2500};
+    const auto res = snapEventEdgesToSceneCuts(
+        doc, 0, cuts, SceneSnapMode::NearestCutWithMinGap, 120, 40
+    );
+    ASSERT_TRUE(res.changed);
+    EXPECT_EQ(doc.eventAt(0).start.milliseconds(), 1040);
+    EXPECT_EQ(doc.eventAt(0).end.milliseconds(), 2460);
+}
+
+TEST(TimelineOpsTest, LiftVsExtractEvents) {
+    auto makeDoc = []() {
+        auto doc = AssDocument::createDefault();
+        AssEvent e0 = doc.eventAt(0);
+        e0.layer = 0;
+        e0.start = AssTime(0);
+        e0.end = AssTime(1000);
+        e0.text = "A";
+        doc.setEvent(0, e0);
+
+        AssEvent e1 = e0;
+        e1.start = AssTime(1000);
+        e1.end = AssTime(2500);
+        e1.text = "B";
+        doc.insertEvent(1, e1);
+
+        AssEvent e2 = e0;
+        e2.start = AssTime(2500);
+        e2.end = AssTime(4000);
+        e2.text = "C";
+        doc.insertEvent(2, e2);
+        return doc;
+    };
+
+    // Lift removes B leaving a gap (C stays at 2500..4000)
+    auto liftDoc = makeDoc();
+    const auto liftRes = liftEvents(liftDoc, {1});
+    ASSERT_TRUE(liftRes.changed);
+    ASSERT_EQ(liftDoc.eventCount(), 2u);
+    EXPECT_EQ(liftDoc.eventAt(0).start.milliseconds(), 0);
+    EXPECT_EQ(liftDoc.eventAt(0).end.milliseconds(), 1000);
+    EXPECT_EQ(liftDoc.eventAt(1).start.milliseconds(), 2500);
+    EXPECT_EQ(liftDoc.eventAt(1).end.milliseconds(), 4000);
+
+    // Extract removes B and ripples C left to close the 1500ms gap (C moves to 1000..2500)
+    auto extractDoc = makeDoc();
+    const auto extractRes = extractEvents(extractDoc, {1});
+    ASSERT_TRUE(extractRes.changed);
+    ASSERT_EQ(extractDoc.eventCount(), 2u);
+    EXPECT_EQ(extractDoc.eventAt(0).start.milliseconds(), 0);
+    EXPECT_EQ(extractDoc.eventAt(0).end.milliseconds(), 1000);
+    EXPECT_EQ(extractDoc.eventAt(1).start.milliseconds(), 1000);
+    EXPECT_EQ(extractDoc.eventAt(1).end.milliseconds(), 2500);
+}
+
+TEST(TimelineOpsTest, SlipEventKaraokeOrContent) {
+    // 1. Karaoke \kt line: keeps [start..end] anchored and shifts \kt offset
+    auto doc = AssDocument::createDefault();
+    AssEvent ktEv = doc.eventAt(0);
+    ktEv.start = AssTime(1000);
+    ktEv.end = AssTime(3000);
+    ktEv.text = "{\\kt20\\kf50}Hel{\\kf50}lo";
+    doc.setEvent(0, ktEv);
+
+    const auto resKt = slipEventKaraokeOrContent(doc, 0, 150);
+    ASSERT_TRUE(resKt.changed);
+    EXPECT_EQ(doc.eventAt(0).start.milliseconds(), 1000);
+    EXPECT_EQ(doc.eventAt(0).end.milliseconds(), 3000);
+    const auto syls = parseKaraokeSyllables(doc.eventAt(0).text);
+    ASSERT_EQ(syls.size(), 2u);
+    EXPECT_EQ(syls[0].startOffsetCs, 35);
+
+    // 2. Non-karaoke line: slipEventTiming shifts clip window cleanly
+    AssEvent plainEv = doc.eventAt(0);
+    plainEv.start = AssTime(1000);
+    plainEv.end = AssTime(2000);
+    plainEv.text = "Plain subtitle";
+    doc.setEvent(0, plainEv);
+
+    const auto resPlain = slipEventTiming(doc, 0, 250);
+    ASSERT_TRUE(resPlain.changed);
+    EXPECT_EQ(doc.eventAt(0).start.milliseconds(), 1250);
+    EXPECT_EQ(doc.eventAt(0).end.milliseconds(), 2250);
+}

@@ -1,8 +1,13 @@
 #pragma once
 
+#include "core/AssDocument.hpp"
 #include "core/AssStyle.hpp"
 
+#include <QImage>
+#include <QString>
+
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -44,6 +49,24 @@ public:
     [[nodiscard]] std::optional<LibassExtents> measure(
         const core::AssStyle& style,
         std::string_view text
+    );
+
+    // Renders all active ASS subtitle events at `timeMs` onto a transparent ARGB32_Premultiplied image.
+    [[nodiscard]] QImage renderSubtitleFrameRgba(
+        const core::AssDocument& doc,
+        int64_t timeMs,
+        int width,
+        int height
+    );
+
+    // Exports a transparent-background PNG snapshot of the subtitle frame at `timeMs`.
+    [[nodiscard]] bool exportSubtitlePng(
+        const core::AssDocument& doc,
+        int64_t timeMs,
+        int width,
+        int height,
+        const QString& outPath,
+        QString* errorOut = nullptr
     );
 
 private:

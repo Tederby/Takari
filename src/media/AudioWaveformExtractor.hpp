@@ -48,9 +48,10 @@ struct AudioAnalysisData {
     std::vector<uint8_t> spectrogramData;    // column-major: col * spectrogramBins + bin
     std::vector<float> vocalBandEnergy;      // 1 value per col: linear FFT ~300Hz-3500Hz energy [0..1]
 
-    // Video I-frame / keyframe timestamps and full per-frame display-order timestamps (CFR/VFR)
+    // Video I-frame / keyframe timestamps, full per-frame timestamps, and detected shot/scene cuts
     std::vector<int64_t> keyframeTimesMs;
     std::vector<int64_t> frameTimesMs;
+    std::vector<int64_t> sceneChangeTimesMs;
 
     // Multi-track audio metadata & MKV embedded fonts
     std::vector<AudioTrackInfo> audioTracks;
@@ -68,6 +69,23 @@ public:
     // mpvAudioTrackId <= 0 selects FFmpeg's default/best audio stream.
     void analyzeFile(const QString& filePath, int mpvAudioTrackId = -1);
     void cancel();
+
+    // On-demand FFmpeg video shot/scene change detector using normalized grayscale SAD + histogram delta.
+    [[nodiscard]] static std::vector<int64_t> detectSceneChanges(
+        const QString& filePath,
+        double threshold = 0.35,
+        const std::atomic<bool>* cancelFlag = nullptr,
+        QString* errorOut = nullptr
+    );
+
+    // Exports [startMs, endMs] from scrubPcm16 as a standard 16-bit mono PCM RIFF/WAVE (.wav) file.
+    [[nodiscard]] static bool exportWavRange(
+        const AudioAnalysisData& audio,
+        int64_t startMs,
+        int64_t endMs,
+        const QString& outPath,
+        QString* errorOut = nullptr
+    );
 
 signals:
     void analysisStarted(const QString& filePath);

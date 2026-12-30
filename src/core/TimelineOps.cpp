@@ -3,6 +3,8 @@
 #include "core/KaraokeEngine.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <map>
 #include <set>
 
@@ -986,6 +988,236 @@ TimelineOpResult resolveClipCollisions(
         res.activeRow = res.affectedRows.front();
     }
     return res;
+}
+
+int64_t snapTimestampToSceneCut(
+    int64_t rawMs,
+    const std::vector<int64_t>& sceneChangeTimesMs,
+    SceneSnapMode mode,
+    int64_t thresholdMs,
+    int64_t minGapMs,
+    bool preferNext,
+    int64_t* snappedCutOut
+) noexcept {
+    if (snappedCutOut) {
+        *snappedCutOut = -1;
+    }
+    const int64_t clampedRaw = std::max<int64_t>(0, rawMs);
+    if (sceneChangeTimesMs.empty()) {
+        return clampedRaw;
+    }
+    const int64_t effThreshold = std::max<int64_t>(0, thresholdMs);
+    const int64_t effGap = std::max<int64_t>(0, minGapMs);
+
+    bool found = false;
+    int64_t bestCut = -1;
+    int64_t bestDist = effThreshold + 1;
+
+    for (const int64_t cut : sceneChangeTimesMs) {
+        if (cut < 0) {
+            continue;
+        }
+        if (mode == SceneSnapMode::DirectionalPrevNext) {
+            if (preferNext && cut >= clampedRaw) {
+                const int64_t dist = cut - clampedRaw;
+                if (effThreshold == 0 || dist <= effThreshold) {
+                    if (!found || cut < bestCut) {
+                        found = true;
+                        bestCut = cut;
+                        bestDist = dist;
+                    }
+                }
+            } else if (!preferNext && cut <= clampedRaw) {
+                const int64_t dist = clampedRaw - cut;
+                if (effThreshold == 0 || dist <= effThreshold) {
+                    if (!found || cut > bestCut) {
+                        found = true;
+                        bestCut = cut;
+                        bestDist = dist;
+                    }
+                }
+            }
+        } else {
+            const int64_t dist = std::llabs(clampedRaw - cut);
+            if (dist <= effThreshold && (!found || dist < bestDist)) {
+                found = true;
+                bestCut = cut;
+                bestDist = dist;
+            }
+        }
+    }
+
+    if (!found) {
+        return clampedRaw;
+    }
+
+    if (snappedCutOut) {
+        *snappedCutOut = bestCut;
+    }
+    if (mode == SceneSnapMode::NearestCutWithMinGap) {
+        return preferNext ? (bestCut + effGap) : std::max<int64_t>(0, bestCut - effGap);
+    }
+    return std::max<int64_t>(0, bestCut);
+}
+
+TimelineOpResult snapEventEdgesToSceneCuts(
+    AssDocument& doc,
+    size_t row,
+    const std::vector<int64_t>& sceneChangeTimesMs,
+    SceneSnapMode mode,
+    int64_t thresholdMs,
+    int64_t minGapMs
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount() || sceneChangeTimesMs.empty()) {
+        return res;
+    }
+
+    const AssEvent orig = doc.eventAt(row);
+    const int64_t origStart = orig.start.milliseconds();
+    const int64_t origEnd = orig.end.milliseconds();
+
+    int64_t cutStart = -1;
+    int64_t cutEnd = -1;
+    int64_t newStart = snapTimestampToSceneCut(
+        origStart, sceneChangeTimesMs, mode, thresholdMs, minGapMs, /*preferNext=*/true, &cutStart
+    );
+    int64_t newEnd = snapTimestampToSceneCut(
+        origEnd, sceneChangeTimesMs, mode, thresholdMs, minGapMs, /*preferNext=*/false, &cutEnd
+    );
+
+    if (newEnd < newStart + kMinClipDurationMs) {
+        if (cutStart >= 0 && cutEnd < 0) {
+            newEnd = std::max(origEnd, newStart + kMinClipDurationMs);
+        } else if (cutEnd >= 0 && cutStart < 0) {
+            newStart = std::max<int64_t>(0, std::min(origStart, newEnd - kMinClipDurationMs));
+        } else {
+            newEnd = newStart + kMinClipDurationMs;
+        }
+    }
+
+    if (newStart == origStart && newEnd == origEnd) {
+        return res;
+    }
+
+    AssEvent updated = orig;
+    updated.start = AssTime(newStart);
+    updated.end = AssTime(newEnd);
+    doc.setEvent(row, std::move(updated));
+
+    res.changed = true;
+    res.activeRow = row;
+    res.affectedRows = {row};
+    return res;
+}
+
+TimelineOpResult liftEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows
+) {
+    TimelineOpResult res;
+    if (rows.empty() || doc.eventCount() == 0) {
+        return res;
+    }
+
+    std::set<size_t> toRemove;
+    for (const size_t r : rows) {
+        if (r < doc.eventCount()) {
+            toRemove.insert(r);
+        }
+    }
+    if (toRemove.empty()) {
+        return res;
+    }
+
+    for (auto it = toRemove.rbegin(); it != toRemove.rend(); ++it) {
+        doc.removeEvent(*it);
+    }
+
+    res.changed = true;
+    const size_t firstRemoved = *toRemove.begin();
+    res.activeRow = (doc.eventCount() > 0) ? std::min(firstRemoved, doc.eventCount() - 1) : 0;
+    return res;
+}
+
+TimelineOpResult extractEvents(
+    AssDocument& doc,
+    const std::vector<size_t>& rows
+) {
+    return rippleDeleteEvents(doc, rows);
+}
+
+TimelineOpResult slipEventKaraokeOrContent(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount() || deltaMs == 0) {
+        return res;
+    }
+
+    const AssEvent orig = doc.eventAt(row);
+    const bool hasKaraokeTags = (stripKaraokeTags(orig.text) != orig.text);
+    auto syllables = hasKaraokeTags ? parseKaraokeSyllables(orig.text) : std::vector<KaraokeSyllable>{};
+    if (!syllables.empty()) {
+        const int deltaCs = static_cast<int>(std::llround(static_cast<double>(deltaMs) / 10.0));
+        if (deltaCs == 0) {
+            return res;
+        }
+
+        bool hasKt = false;
+        for (const auto& syl : syllables) {
+            if (syl.startOffsetCs >= 0) {
+                hasKt = true;
+                break;
+            }
+        }
+
+        bool modified = false;
+        if (hasKt) {
+            for (auto& syl : syllables) {
+                if (syl.startOffsetCs >= 0) {
+                    const int nextOffset = std::max(0, syl.startOffsetCs + deltaCs);
+                    if (nextOffset != syl.startOffsetCs) {
+                        syl.startOffsetCs = nextOffset;
+                        modified = true;
+                    }
+                }
+            }
+        } else {
+            const int nextDur = std::max(1, syllables.front().durationCs + deltaCs);
+            if (nextDur != syllables.front().durationCs) {
+                syllables.front().durationCs = nextDur;
+                modified = true;
+            }
+        }
+
+        if (!modified) {
+            return res;
+        }
+
+        AssEvent updated = orig;
+        updated.text = buildKaraokeAssText(orig.text, syllables);
+        doc.setEvent(row, std::move(updated));
+
+        res.changed = true;
+        res.activeRow = row;
+        res.affectedRows = {row};
+        return res;
+    }
+
+    return nudgeEventByMs(doc, row, deltaMs);
+}
+
+TimelineOpResult slipEventTiming(
+    AssDocument& doc,
+    size_t row,
+    int64_t deltaMs
+) {
+    return slipEventKaraokeOrContent(doc, row, deltaMs);
 }
 
 } // namespace aegicut::core
