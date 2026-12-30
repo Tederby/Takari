@@ -349,7 +349,7 @@ QImage LibassTextMetrics::renderSubtitleFrameRgba(
 
         for (int y = y0; y < y1; ++y) {
             const int sy = y - cur->dst_y;
-            const unsigned char* srcRow = cur->bitmap + sy * cur->stride;
+            const unsigned char* srcRow = cur->bitmap + static_cast<ptrdiff_t>(sy) * static_cast<ptrdiff_t>(cur->stride);
             QRgb* dstRow = reinterpret_cast<QRgb*>(img.scanLine(y));
             for (int x = x0; x < x1; ++x) {
                 const int sx = x - cur->dst_x;

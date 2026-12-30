@@ -610,8 +610,8 @@ TEST(Automation4Test, Cve202692705NullByteSymlinkTrustPolicyAndOomGuard) {
     // 2. Symlink and '..' traversal escape rejection in LuaScriptRegistry
     const fs::path escapeLink = allowedDir / "escape_link.lua";
     fs::create_symlink(outsideScript, escapeLink, ec);
+    reg.rescanAll();
     if (!ec) {
-        reg.rescanAll();
         EXPECT_EQ(reg.findByPath(escapeLink.string()), nullptr);
         EXPECT_EQ(reg.loadOrReloadFile(escapeLink.string(), ScriptOrigin::Autoload), nullptr);
     }

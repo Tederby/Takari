@@ -286,7 +286,7 @@ double estimateAudioBpm(
     // Inter-onset interval (IOI) histogram folded into musical octave [60, 180] BPM
     constexpr int kMinBpm = 60;
     constexpr int kMaxBpm = 180;
-    constexpr size_t kNumBins = static_cast<size_t>(kMaxBpm - kMinBpm + 1);
+    constexpr size_t kNumBins = static_cast<size_t>(kMaxBpm) - static_cast<size_t>(kMinBpm) + 1u;
     std::array<double, kNumBins> hist{};
 
     struct SampledTempo {

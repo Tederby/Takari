@@ -692,7 +692,7 @@ std::vector<int64_t> AudioWaveformExtractor::detectSceneChanges(
 
     constexpr int kThumbW = 64;
     constexpr int kThumbH = 36;
-    constexpr size_t kPixels = static_cast<size_t>(kThumbW * kThumbH);
+    constexpr size_t kPixels = static_cast<size_t>(kThumbW) * static_cast<size_t>(kThumbH);
     constexpr size_t kHistBins = 64;
     constexpr int64_t kMinCutSpacingMs = 100;
 
@@ -862,7 +862,7 @@ bool AudioWaveformExtractor::exportWavRange(
     const uint16_t audioFormat = 1u; // PCM
     const uint16_t numChannels = 1u; // Mono
     const uint32_t sr = static_cast<uint32_t>(sampleRate);
-    const uint32_t byteRate = sr * static_cast<uint32_t>(numChannels) * sizeof(int16_t);
+    const uint32_t byteRate = sr * static_cast<uint32_t>(numChannels) * static_cast<uint32_t>(sizeof(int16_t));
     const uint16_t blockAlign = static_cast<uint16_t>(numChannels * sizeof(int16_t));
     const uint16_t bitsPerSample = 16u;
 

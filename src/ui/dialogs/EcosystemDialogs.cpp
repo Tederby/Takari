@@ -343,10 +343,8 @@ AttachmentsDialog::AttachmentsDialog(const core::AssDocument& doc, QWidget* pare
 
         for (const auto& rawLine : *linesPtr) {
             const QString line = QString::fromStdString(rawLine).trimmed();
-            if (line.startsWith(QLatin1String("fontname:"), Qt::CaseInsensitive)) {
-                flush();
-                currentName = line.mid(9).trimmed();
-            } else if (line.startsWith(QLatin1String("filename:"), Qt::CaseInsensitive)) {
+            if (line.startsWith(QLatin1String("fontname:"), Qt::CaseInsensitive) ||
+                line.startsWith(QLatin1String("filename:"), Qt::CaseInsensitive)) {
                 flush();
                 currentName = line.mid(9).trimmed();
             } else if (!line.isEmpty() && !currentName.isEmpty()) {
