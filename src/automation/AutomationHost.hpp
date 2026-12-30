@@ -60,6 +60,7 @@ struct AudioFeaturesSnapshot {
     int spectrogramColsPerSecond{50};
     std::vector<uint8_t> spectrogramData;
     std::vector<int64_t> onsetTimesMs;
+    int sampleRateHz{16000};
 };
 
 enum class DialogControlClass {

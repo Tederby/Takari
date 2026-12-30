@@ -1,5 +1,7 @@
 #include "automation/LuaScriptRegistry.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -10,12 +12,7 @@ namespace aegicut::automation {
 namespace {
 
 std::filesystem::path utf8Path(std::string_view s) {
-    std::u8string u8;
-    u8.reserve(s.size());
-    for (const char c : s) {
-        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(c)));
-    }
-    return std::filesystem::path(std::move(u8));
+    return core::pathFromUtf8(s);
 }
 
 std::string pathToUtf8(const std::filesystem::path& p) {
@@ -29,11 +26,7 @@ std::string pathToUtf8(const std::filesystem::path& p) {
 }
 
 std::string toLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
+    return core::toLowerAscii(sv);
 }
 
 std::string readFileText(const std::filesystem::path& p, bool& ok) {
@@ -58,8 +51,8 @@ std::string makeSlugId(std::string_view raw) {
     out.reserve(raw.size());
     for (const char c : raw) {
         const unsigned char uc = static_cast<unsigned char>(c);
-        if (std::isalnum(uc)) {
-            out.push_back(static_cast<char>(std::tolower(uc)));
+        if ((uc >= '0' && uc <= '9') || (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z')) {
+            out.push_back(core::toLowerAsciiChar(uc));
         } else if (c == '_' || c == '-') {
             out.push_back(c);
         } else {

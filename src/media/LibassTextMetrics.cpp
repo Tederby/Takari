@@ -1,5 +1,7 @@
 #include "media/LibassTextMetrics.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <ass/ass.h>
 
 #include <algorithm>
@@ -7,7 +9,6 @@
 #include <cstdarg>
 #include <cstdio>
 #include <limits>
-#include <sstream>
 #include <vector>
 
 namespace aegicut::media {
@@ -165,28 +166,44 @@ LibassTextMetrics::RenderBounds LibassTextMetrics::renderSingleLineBounds(
     const double sp = std::isfinite(style.spacing) ? style.spacing : 0.0;
     const std::string fontName = sanitizeFontName(style.fontName);
 
-    std::ostringstream oss;
-    oss << "[Script Info]\n"
-        << "ScriptType: v4.00+\n"
-        << "PlayResX: 4096\n"
-        << "PlayResY: 1024\n"
-        << "WrapStyle: 2\n"
-        << "ScaledBorderAndShadow: yes\n\n"
-        << "[V4+ Styles]\n"
-        << "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-           "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-           "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        << "Style: Measure," << fontName << "," << fs
-        << ",&H00FFFFFF,&H000000FF,&H00000000,&H00000000,"
-        << (style.bold ? -1 : 0) << "," << (style.italic ? -1 : 0) << ","
-        << (style.underline ? -1 : 0) << "," << (style.strikeOut ? -1 : 0) << ","
-        << sx << "," << sy << "," << sp << ",0,1,0,0,7,0,0,0," << style.encoding << "\n\n"
-        << "[Events]\n"
-        << "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        << "Dialogue: 0,0:00:00.00,0:00:05.00,Measure,,0,0,0,,{\\an7\\pos(100,100)}"
-        << assTextBody << "\n";
+    std::string script;
+    script.reserve(512 + fontName.size() + assTextBody.size());
+    script += "[Script Info]\n"
+              "ScriptType: v4.00+\n"
+              "PlayResX: 4096\n"
+              "PlayResY: 1024\n"
+              "WrapStyle: 2\n"
+              "ScaledBorderAndShadow: yes\n\n"
+              "[V4+ Styles]\n"
+              "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+              "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+              "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+              "Style: Measure,";
+    script += fontName;
+    script += ",";
+    script += core::formatDoubleInvariant(fs, 2);
+    script += ",&H00FFFFFF,&H000000FF,&H00000000,&H00000000,";
+    script += (style.bold ? "-1" : "0");
+    script += ",";
+    script += (style.italic ? "-1" : "0");
+    script += ",";
+    script += (style.underline ? "-1" : "0");
+    script += ",";
+    script += (style.strikeOut ? "-1" : "0");
+    script += ",";
+    script += core::formatDoubleInvariant(sx, 2);
+    script += ",";
+    script += core::formatDoubleInvariant(sy, 2);
+    script += ",";
+    script += core::formatDoubleInvariant(sp, 2);
+    script += ",0,1,0,0,7,0,0,0,";
+    script += core::formatInt64Invariant(style.encoding);
+    script += "\n\n[Events]\n"
+              "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+              "Dialogue: 0,0:00:00.00,0:00:05.00,Measure,,0,0,0,,{\\an7\\pos(100,100)}";
+    script += assTextBody;
+    script += "\n";
 
-    std::string script = oss.str();
     ASS_Track* track = ass_read_memory(m_library, script.data(), script.size(), nullptr);
     if (!track) {
         return bounds;

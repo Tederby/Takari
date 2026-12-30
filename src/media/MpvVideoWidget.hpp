@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QVector>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -134,7 +135,9 @@ private:
     QString m_currentMediaPath;
     QString m_pendingMediaPath;
     QByteArray m_pendingAssUtf8;
-    std::unique_ptr<QTemporaryFile> m_liveAssTempFile;
+    static constexpr size_t kLiveAssSlotCount = 4;
+    std::array<std::unique_ptr<QTemporaryFile>, kLiveAssSlotCount> m_liveAssTempFiles;
+    size_t m_liveAssNextSlot{0};
 };
 
 } // namespace aegicut::media

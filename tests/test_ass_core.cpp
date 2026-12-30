@@ -3,12 +3,19 @@
 #include "core/AssEvent.hpp"
 #include "core/AssStyle.hpp"
 #include "core/AssTime.hpp"
+#include "core/AudioSyncAnalyzer.hpp"
+#include "core/KeyframeEngine.hpp"
+#include "core/LocaleSafeText.hpp"
 #include "core/OverrideTag.hpp"
+#include "core/ResampleEngine.hpp"
+#include "core/SubtitleFormats.hpp"
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
 
 using namespace aegicut::core;
@@ -350,4 +357,298 @@ TEST(AssDocumentTest, HardeningUnicodePathBlankLineAndCommaSanitization) {
     ASSERT_TRUE(loaded.has_value()) << err;
     EXPECT_EQ(loaded->eventAt(0).text, "Hello, world!");
     std::filesystem::remove(unicodePath);
+}
+
+TEST(LocaleSafeTextTest, InvariantParsingAndFormatting) {
+    EXPECT_EQ(trimAsciiWs(" \t\r\nhello world \t\n"), "hello world");
+    EXPECT_EQ(toLowerAscii("PlayResX_123"), "playresx_123");
+    EXPECT_TRUE(startsWithAsciiInsensitive("DIALOGUE: 0", "dialogue:"));
+    EXPECT_FALSE(startsWithAsciiInsensitive("Dia", "dialogue:"));
+
+    EXPECT_EQ(parseInt64Invariant("  +42 "), 42);
+    EXPECT_EQ(parseInt64Invariant("-100"), -100);
+    EXPECT_FALSE(parseInt64Invariant("12abc").has_value());
+    EXPECT_EQ(parseUInt64Invariant("FF", 16), 255u);
+
+    ASSERT_TRUE(parseDoubleInvariant("  -12.75 ").has_value());
+    EXPECT_DOUBLE_EQ(*parseDoubleInvariant("  -12.75 "), -12.75);
+    ASSERT_TRUE(parseDoubleInvariant("+3.5").has_value());
+    EXPECT_DOUBLE_EQ(*parseDoubleInvariant("+3.5"), 3.5);
+    EXPECT_FALSE(parseDoubleInvariant("1,5").has_value());
+    EXPECT_FALSE(parseDoubleInvariant("1.5px").has_value());
+
+    EXPECT_EQ(formatInt64Invariant(-1920), "-1920");
+    EXPECT_EQ(formatDoubleInvariant(100.0, 2), "100");
+    EXPECT_EQ(formatDoubleInvariant(640.5, 2), "640.5");
+    EXPECT_EQ(formatDoubleInvariant(-0.0, 2), "0");
+    EXPECT_EQ(formatDoubleInvariant(-0.0001, 2), "0");
+    EXPECT_EQ(formatDoubleInvariant(20.0, 1, false), "20.0");
+    EXPECT_EQ(formatDoubleInvariant(std::numeric_limits<double>::quiet_NaN(), 2), "0");
+    EXPECT_EQ(formatDoubleInvariant(std::numeric_limits<double>::infinity(), 2), "0");
+    EXPECT_EQ(formatDoubleGeneralInvariant(1.25, 4), "1.25");
+
+    // Verify TTML decimal seconds & MicroDVD decimal FPS parse with '.' invariantly
+    const auto ttmlDoc = importFromTtml(
+        "<tt><body><div><p begin=\"1.5s\" end=\"3.25s\">Hi</p></div></body></tt>"
+    );
+    ASSERT_EQ(ttmlDoc.eventCount(), 1u);
+    EXPECT_EQ(ttmlDoc.eventAt(0).start.milliseconds(), 1500);
+    EXPECT_EQ(ttmlDoc.eventAt(0).end.milliseconds(), 3250);
+
+    const auto subDoc = importFromMicroDvdSub("{1}{1}25.000\n{25}{75}Frame test\n", 23.976);
+    ASSERT_EQ(subDoc.eventCount(), 1u);
+    EXPECT_EQ(subDoc.eventAt(0).start.milliseconds(), 1000);
+    EXPECT_EQ(subDoc.eventAt(0).end.milliseconds(), 3000);
+}
+
+TEST(AssDocumentTest, AtomicSaveReplacesExistingAndLeavesNoTempFiles) {
+    const auto dir = std::filesystem::temp_directory_path() / "takari_atomic_save_test";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(dir, ec));
+
+    const auto filePath = dir / "episode.ass";
+    const auto u8 = filePath.u8string();
+    const std::string utf8Path(reinterpret_cast<const char*>(u8.data()), u8.size());
+
+    auto doc1 = AssDocument::createDefault();
+    auto ev1 = doc1.eventAt(0);
+    ev1.text = "Version One";
+    doc1.setEvent(0, ev1);
+
+    std::string err;
+    ASSERT_TRUE(doc1.saveToFile(utf8Path, &err)) << err;
+
+    auto doc2 = doc1;
+    auto ev2 = doc2.eventAt(0);
+    ev2.text = "Version Two Atomic Overwrite";
+    doc2.setEvent(0, ev2);
+    ASSERT_TRUE(doc2.saveToFile(utf8Path, &err)) << err;
+
+    const auto reloaded = AssDocument::loadFromFile(utf8Path, &err);
+    ASSERT_TRUE(reloaded.has_value()) << err;
+    EXPECT_EQ(reloaded->eventAt(0).text, "Version Two Atomic Overwrite");
+
+    // Verify no leftover .takari.tmp.* files remain in target directory
+    size_t fileCount = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        (void)entry;
+        ++fileCount;
+    }
+    EXPECT_EQ(fileCount, 1u);
+
+    // Saving into a non-existent directory must fail cleanly
+    const auto missingPath = (dir / "no_such_subdir" / "bad.ass").u8string();
+    const std::string missingUtf8(reinterpret_cast<const char*>(missingPath.data()), missingPath.size());
+    EXPECT_FALSE(doc2.saveToFile(missingUtf8, &err));
+    EXPECT_FALSE(err.empty());
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST(OverrideTagTest, MultiBlockLeadingOverridesAndLosslessRoundTrip) {
+    const std::string original = "{\\an8}{\\pos(100,200)}{\\1c&H0088FF&}Hello {\\bord5}world";
+    auto rt = AssRichText::parse(original);
+    EXPECT_EQ(rt.serialize(), original);
+    EXPECT_EQ(rt.leadingOverrideBlockCount(), 3u);
+
+    EXPECT_EQ(rt.alignment(), 8);
+    ASSERT_TRUE(rt.pos().has_value());
+    EXPECT_DOUBLE_EQ(rt.pos()->first, 100.0);
+    EXPECT_DOUBLE_EQ(rt.pos()->second, 200.0);
+    ASSERT_TRUE(rt.primaryColor().has_value());
+    EXPECT_EQ(rt.primaryColor()->r, 0xFF);
+    EXPECT_EQ(rt.primaryColor()->g, 0x88);
+    EXPECT_EQ(rt.primaryColor()->b, 0x00);
+
+    // Mutating \pos must update the existing block in place without creating duplicates
+    rt.setPos(320.5, 480.25);
+    EXPECT_EQ(rt.serialize(), "{\\an8}{\\pos(320.5,480.25)}{\\1c&H0088FF&}Hello {\\bord5}world");
+    EXPECT_EQ(rt.findAllTagValues("pos").size(), 1u);
+
+    // Removing \pos removes only the now-empty middle leading block
+    rt.clearPos();
+    EXPECT_EQ(rt.serialize(), "{\\an8}{\\1c&H0088FF&}Hello {\\bord5}world");
+
+    // Duplicate tags spanning adjacent leading blocks resolve to the last one and deduplicate on set
+    auto dup = AssRichText::parse("{\\bord2}{\\bord5}Text");
+    EXPECT_DOUBLE_EQ(dup.border().value_or(0.0), 5.0);
+    dup.setBorder(3.5);
+    EXPECT_EQ(dup.serialize(), "{\\bord3.5}Text");
+
+    // clearLeadingStyleOverrides across multiple leading blocks keeps \k and mid-line tags
+    auto kara = AssRichText::parse("{\\k40}{\\an8}{\\pos(10,20)}Hi{\\bord5}lo");
+    EXPECT_TRUE(kara.clearLeadingStyleOverrides());
+    EXPECT_EQ(kara.serialize(), "{\\k40}Hi{\\bord5}lo");
+}
+
+TEST(AssEventTest, SafeUtf8VisibleCodepointCounting) {
+    AssEvent ev;
+    ev.start = AssTime(0);
+    ev.end = AssTime(1000); // 1.0s => CPS == visible codepoint count
+
+    // Valid multi-byte UTF-8: 5 CJK (3-byte) + 1 emoji (4-byte) + 1 Latin-1 (2-byte) = 7
+    ev.text = "こんにちは😀é\\N  ";
+    EXPECT_DOUBLE_EQ(ev.charactersPerSecond(), 7.0);
+
+    // Malformed UTF-8: stray continuation bytes must advance by 1, never swallow following 'A','B','C'
+    ev.text = std::string("\x80\x80") + "ABC";
+    EXPECT_DOUBLE_EQ(ev.charactersPerSecond(), 5.0);
+
+    // Truncated 4-byte sequence before valid ASCII must never overrun or skip 'X','Y'
+    ev.text = std::string("\xF0\x9F") + "XY";
+    EXPECT_DOUBLE_EQ(ev.charactersPerSecond(), 4.0);
+
+    // Invalid lead 0xFF and overlong 0xC0 0xAF before 'Z'
+    ev.text = std::string("\xFF\xC0\xAF") + "Z";
+    EXPECT_DOUBLE_EQ(ev.charactersPerSecond(), 4.0);
+}
+
+TEST(KeyframeEngineTest, NonDestructiveTransformsPreserveUnrelatedUserTags) {
+    AssEvent ev;
+    ev.start = AssTime(0);
+    ev.end = AssTime(2000);
+    ev.text = "{\\1c&H00FF00&\\t(0,500,\\1c&H0000FF&)\\t(0,500,\\clip(0,0,100,100))\\t(0,400,\\3c&HFF0000&\\blur4)}Hello";
+
+    KeyframeTrack scaleTr;
+    scaleTr.property = KeyframeProperty::ScaleUniform;
+    scaleTr.points = {
+        KeyframePoint{0, 100.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{500, 125.0, KeyframeEasing::Linear, 1.0}
+    };
+    KeyframeTrack blurTr;
+    blurTr.property = KeyframeProperty::Blur;
+    blurTr.points = {
+        KeyframePoint{0, 0.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{400, 3.0, KeyframeEasing::Linear, 1.0}
+    };
+
+    ASSERT_TRUE(applyKeyframeTracksToEvent(ev, {scaleTr, blurTr}, 1920, 1080));
+    // Unrelated user \t(...) transforms MUST survive byte-for-byte
+    EXPECT_NE(ev.text.find("\\t(0,500,\\1c&H0000FF&)"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,\\clip(0,0,100,100))"), std::string::npos);
+    // Combined \t(...) stripped managed \blur4 while preserving unrelated \3c&HFF0000&
+    EXPECT_NE(ev.text.find("\\t(0,400,\\3c&HFF0000&)"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,\\fscx125\\fscy125)"), std::string::npos);
+
+    // Removing a single track keeps the other track and all unrelated \t(...) tags
+    ASSERT_TRUE(clearPropertyKeyframeTrack(ev, KeyframeProperty::ScaleUniform, 1920, 1080));
+    EXPECT_EQ(ev.text.find("\\fscx125"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,400,\\blur3)"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,\\1c&H0000FF&)"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,\\clip(0,0,100,100))"), std::string::npos);
+
+    // Clearing all keyframes removes managed transforms & metadata while preserving unrelated \t(...)
+    ASSERT_TRUE(clearKeyframesFromEvent(ev));
+    EXPECT_EQ(ev.text.find("takari:kf:"), std::string::npos);
+    EXPECT_EQ(ev.text.find("\\blur3"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,\\1c&H0000FF&)"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,500,\\clip(0,0,100,100))"), std::string::npos);
+    EXPECT_NE(ev.text.find("\\t(0,400,\\3c&HFF0000&)"), std::string::npos);
+}
+
+TEST(KeyframeEngineTest, PositionTimingSyncAndPiecewiseBaking) {
+    // 1. Desynced PosX (200..800ms) and PosY (0..1200ms) must NOT discard PosY's timing
+    AssEvent ev;
+    ev.start = AssTime(1000);
+    ev.end = AssTime(2200);
+    ev.text = "Moving";
+
+    KeyframeTrack tx;
+    tx.property = KeyframeProperty::PosX;
+    tx.points = {
+        KeyframePoint{200, 100.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{800, 500.0, KeyframeEasing::Linear, 1.0}
+    };
+    KeyframeTrack ty;
+    ty.property = KeyframeProperty::PosY;
+    ty.points = {
+        KeyframePoint{0, 200.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{1200, 600.0, KeyframeEasing::Linear, 1.0}
+    };
+
+    const auto diagSync = inspectKeyframeTrackAssCompatibility({tx, ty});
+    EXPECT_TRUE(diagSync.positionDesyncedAxes);
+    EXPECT_TRUE(diagSync.positionApproximated);
+
+    ASSERT_TRUE(applyKeyframeTracksToEvent(ev, {tx, ty}, 1920, 1080));
+    const auto mv = ev.richText().move();
+    ASSERT_TRUE(mv.has_value());
+    EXPECT_EQ(mv->t1.value_or(-1), 0);
+    EXPECT_EQ(mv->t2.value_or(-1), 1200);
+    EXPECT_DOUBLE_EQ(mv->x1, 100.0);
+    EXPECT_DOUBLE_EQ(mv->y1, 200.0);
+    EXPECT_DOUBLE_EQ(mv->x2, 500.0);
+    EXPECT_DOUBLE_EQ(mv->y2, 600.0);
+
+    // 2. Multi-segment (3-point) Position keyframes round-trip losslessly and bake piecewise
+    AssEvent polyEv;
+    polyEv.start = AssTime(0);
+    polyEv.end = AssTime(1000);
+    polyEv.text = "Waypoint";
+
+    KeyframeTrack px3;
+    px3.property = KeyframeProperty::PosX;
+    px3.points = {
+        KeyframePoint{0, 100.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{500, 400.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{1000, 200.0, KeyframeEasing::Linear, 1.0}
+    };
+    KeyframeTrack py3;
+    py3.property = KeyframeProperty::PosY;
+    py3.points = {
+        KeyframePoint{0, 500.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{500, 200.0, KeyframeEasing::Linear, 1.0},
+        KeyframePoint{1000, 500.0, KeyframeEasing::Linear, 1.0}
+    };
+
+    const auto diag3 = inspectKeyframeTrackAssCompatibility({px3, py3});
+    EXPECT_TRUE(diag3.positionApproximated);
+    EXPECT_EQ(diag3.positionSegmentCount, 2u);
+
+    ASSERT_TRUE(applyKeyframeTracksToEvent(polyEv, {px3, py3}, 1920, 1080));
+    const auto extracted = extractKeyframeTracksFromEvent(polyEv);
+    ASSERT_EQ(extracted.size(), 2u);
+    EXPECT_EQ(extracted[0].points.size(), 3u);
+    EXPECT_DOUBLE_EQ(extracted[0].points[1].value, 400.0);
+
+    const auto baked = bakePiecewisePositionEvents(polyEv, {px3, py3}, 1920, 1080);
+    ASSERT_EQ(baked.size(), 2u);
+    EXPECT_EQ(baked[0].start.milliseconds(), 0);
+    EXPECT_EQ(baked[0].end.milliseconds(), 500);
+    EXPECT_EQ(baked[1].start.milliseconds(), 500);
+    EXPECT_EQ(baked[1].end.milliseconds(), 1000);
+    const auto mv0 = baked[0].richText().move();
+    const auto mv1 = baked[1].richText().move();
+    ASSERT_TRUE(mv0.has_value());
+    ASSERT_TRUE(mv1.has_value());
+    EXPECT_DOUBLE_EQ(mv0->x1, 100.0);
+    EXPECT_DOUBLE_EQ(mv0->x2, 400.0);
+    EXPECT_DOUBLE_EQ(mv1->x1, 400.0);
+    EXPECT_DOUBLE_EQ(mv1->x2, 200.0);
+}
+
+TEST(AudioSyncAnalyzerTest, PeakBandHzAndBpmEstimation) {
+    std::vector<float> peaks(800, 0.2f);
+    peaks[200] = 0.92f; // 1000 ms at 200 peaks/sec
+    std::vector<uint8_t> spec(200 * 64, 10);
+    for (int b = 0; b < 8; ++b) {
+        spec[50 * 64 + static_cast<size_t>(b)] = 230; // 0..1000 Hz at 1000 ms (Nyquist 8000 Hz)
+    }
+    AudioFeatureView view;
+    view.durationMs = 4000;
+    view.peaksPerSecond = 200;
+    view.peakMax = peaks;
+    view.spectrogramBins = 64;
+    view.spectrogramColsPerSecond = 50;
+    view.spectrogramData = spec;
+    view.sampleRateHz = 16000;
+
+    EXPECT_NEAR(sampleAudioPeak(view, 1000, 20), 0.92, 0.01);
+    EXPECT_GT(sampleAudioBandEnergyHz(view, 1000, 0.0, 1000.0), 0.8);
+    EXPECT_LT(sampleAudioBandEnergyHz(view, 1000, 4000.0, 7500.0), 0.15);
+
+    const std::vector<int64_t> steady120Bpm = {0, 500, 1000, 1500, 2000, 2500, 3000};
+    EXPECT_NEAR(estimateAudioBpm(view, steady120Bpm), 120.0, 0.5);
+    EXPECT_DOUBLE_EQ(estimateAudioBpm(AudioFeatureView{}, {}), 0.0);
 }

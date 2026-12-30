@@ -19,6 +19,7 @@ struct AudioFeatureView {
     int spectrogramBins{64};
     int spectrogramColsPerSecond{50};
     std::span<const uint8_t> spectrogramData; // column-major: col * spectrogramBins + bin
+    int sampleRateHz{16000};                  // FFT analysis sample rate (Nyquist = sampleRateHz / 2)
 
     [[nodiscard]] bool hasPeaks() const noexcept {
         return peaksPerSecond > 0 && !peakMax.empty();
@@ -66,12 +67,31 @@ struct LinearDriftParams {
 // Computes normalized audio RMS/peak amplitude [0..1] around `timeMs`.
 [[nodiscard]] double sampleAudioRms(const AudioFeatureView& view, int64_t timeMs, int64_t windowMs = 40) noexcept;
 
+// Computes normalized audio peak amplitude [0..1] around `timeMs`.
+[[nodiscard]] double sampleAudioPeak(const AudioFeatureView& view, int64_t timeMs, int64_t windowMs = 40) noexcept;
+
 // Computes normalized spectrogram band energy [0..1] at `timeMs` ("bass", "mid", "high", or "vocal").
 [[nodiscard]] double sampleAudioBandEnergy(
     const AudioFeatureView& view,
     int64_t timeMs,
     std::string_view bandName
 ) noexcept;
+
+// Computes normalized spectrogram band energy [0..1] at `timeMs` across frequency range [loHz, hiHz].
+[[nodiscard]] double sampleAudioBandEnergyHz(
+    const AudioFeatureView& view,
+    int64_t timeMs,
+    double loHz,
+    double hiHz
+) noexcept;
+
+// Estimates track BPM (typically in [60..180], or 0.0 when insufficient onset data is available).
+[[nodiscard]] double estimateAudioBpm(
+    const AudioFeatureView& view,
+    std::span<const int64_t> precomputedOnsets = {},
+    int64_t startMs = 0,
+    int64_t endMs = 0
+);
 
 // Detects vocal-band (300Hz-3.4kHz) onset timestamps inside [startMs, endMs] using half-wave spectral flux.
 [[nodiscard]] std::vector<int64_t> detectVocalOnsets(

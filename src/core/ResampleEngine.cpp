@@ -1,10 +1,9 @@
 #include "core/ResampleEngine.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
-#include <iomanip>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -13,16 +12,7 @@ namespace aegicut::core {
 namespace {
 
 std::string formatCoord(double v) {
-    const double rounded = std::round(v * 100.0) / 100.0;
-    if (std::abs(rounded - std::round(rounded)) < 0.005) {
-        return std::to_string(static_cast<long long>(std::llround(rounded)));
-    }
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(2) << rounded;
-    std::string s = oss.str();
-    while (!s.empty() && s.back() == '0') s.pop_back();
-    if (!s.empty() && s.back() == '.') s.pop_back();
-    return s;
+    return formatDoubleInvariant(v, 2);
 }
 
 bool parseDoubleList(std::string_view parenValue, std::vector<double>& out) {
@@ -33,18 +23,13 @@ bool parseDoubleList(std::string_view parenValue, std::vector<double>& out) {
     std::string_view inner = parenValue.substr(1, parenValue.size() - 2);
     size_t pos = 0;
     while (pos <= inner.size()) {
-        size_t comma = inner.find(',', pos);
-        std::string_view tok = (comma == std::string_view::npos) ? inner.substr(pos) : inner.substr(pos, comma - pos);
-        while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
-        while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
-        if (tok.empty()) return false;
-        std::string s(tok);
-        char* endPtr = nullptr;
-        const double val = std::strtod(s.c_str(), &endPtr);
-        if (endPtr == s.c_str() || *endPtr != '\0' || !std::isfinite(val)) {
+        const size_t comma = inner.find(',', pos);
+        const std::string_view tok = (comma == std::string_view::npos) ? inner.substr(pos) : inner.substr(pos, comma - pos);
+        const auto val = parseDoubleInvariant(tok);
+        if (!val) {
             return false;
         }
-        out.push_back(val);
+        out.push_back(*val);
         if (comma == std::string_view::npos) break;
         pos = comma + 1;
     }
@@ -85,10 +70,8 @@ std::string resampleEventText(std::string_view rawText, double scaleX, double sc
                             formatCoord(nums[2] * scaleX) + "," + formatCoord(nums[3] * scaleY) + ")";
                 blockChanged = true;
             } else if (tag.name == "fs" || tag.name == "bord" || tag.name == "shad" || tag.name == "fsp" || tag.name == "blur") {
-                char* endPtr = nullptr;
-                const double v = std::strtod(tag.value.c_str(), &endPtr);
-                if (endPtr != tag.value.c_str() && *endPtr == '\0' && std::isfinite(v)) {
-                    blockOut += "\\" + tag.name + formatCoord(v * scaleUniform);
+                if (const auto v = parseDoubleInvariant(tag.value)) {
+                    blockOut += "\\" + tag.name + formatCoord(*v * scaleUniform);
                     blockChanged = true;
                 } else {
                     blockOut += tag.serialize();
@@ -119,11 +102,11 @@ ResampleResult resampleDocumentResolution(AssDocument& doc, const ResampleOption
     int srcW = 384;
     int srcH = 288;
     if (const auto rx = doc.scriptInfo("PlayResX")) {
-        const int parsed = std::atoi(rx->c_str());
+        const int parsed = parseIntInvariant(*rx).value_or(0);
         if (parsed > 0) srcW = parsed;
     }
     if (const auto ry = doc.scriptInfo("PlayResY")) {
-        const int parsed = std::atoi(ry->c_str());
+        const int parsed = parseIntInvariant(*ry).value_or(0);
         if (parsed > 0) srcH = parsed;
     }
     res.sourceWidth = srcW;

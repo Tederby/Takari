@@ -1,32 +1,13 @@
 #include "core/AssStyle.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <sstream>
 
 namespace aegicut::core {
 
 namespace {
-
-std::string trimCopy(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
-}
-
-std::string toLowerCopy(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
 
 std::vector<std::string> splitCsv(std::string_view sv, size_t maxParts) {
     std::vector<std::string> parts;
@@ -56,19 +37,7 @@ std::string sanitizeStyleCsvField(std::string_view sv) {
 }
 
 std::string formatStyleNumber(double v) {
-    if (std::abs(v - std::round(v)) < 1e-4) {
-        return std::to_string(static_cast<long long>(std::llround(v)));
-    }
-    char buf[48];
-    const int len = std::snprintf(buf, sizeof(buf), "%.2f", v);
-    std::string s(buf, static_cast<size_t>(len > 0 ? len : 0));
-    while (!s.empty() && s.back() == '0') {
-        s.pop_back();
-    }
-    if (!s.empty() && s.back() == '.') {
-        s.pop_back();
-    }
-    return s;
+    return formatDoubleInvariant(v, 2);
 }
 
 } // namespace
@@ -104,12 +73,12 @@ AssStyle AssStyle::parseLine(
     const auto values = splitCsv(payload, fields.size());
 
     for (size_t i = 0; i < std::min(fields.size(), values.size()); ++i) {
-        const std::string key = toLowerCopy(trimCopy(fields[i]));
-        const std::string val = trimCopy(values[i]);
+        const std::string key = toLowerAscii(trimAsciiWs(fields[i]));
+        const std::string_view val = trimAsciiWs(values[i]);
 
-        if (key == "name") st.name = val;
-        else if (key == "fontname") st.fontName = val;
-        else if (key == "fontsize") st.fontSize = std::strtod(val.c_str(), nullptr);
+        if (key == "name") st.name = std::string(val);
+        else if (key == "fontname") st.fontName = std::string(val);
+        else if (key == "fontsize") st.fontSize = parseDoubleInvariant(val).value_or(0.0);
         else if (key == "primarycolour") {
             if (auto c = AssColor::parse(val)) st.primaryColor = *c;
         } else if (key == "secondarycolour") {
@@ -118,23 +87,23 @@ AssStyle AssStyle::parseLine(
             if (auto c = AssColor::parse(val)) st.outlineColor = *c;
         } else if (key == "backcolour") {
             if (auto c = AssColor::parse(val)) st.backColor = *c;
-        } else if (key == "bold") st.bold = (std::atoi(val.c_str()) != 0);
-        else if (key == "italic") st.italic = (std::atoi(val.c_str()) != 0);
-        else if (key == "underline") st.underline = (std::atoi(val.c_str()) != 0);
-        else if (key == "strikeout") st.strikeOut = (std::atoi(val.c_str()) != 0);
-        else if (key == "scalex") st.scaleX = std::strtod(val.c_str(), nullptr);
-        else if (key == "scaley") st.scaleY = std::strtod(val.c_str(), nullptr);
-        else if (key == "spacing") st.spacing = std::strtod(val.c_str(), nullptr);
-        else if (key == "angle") st.angle = std::strtod(val.c_str(), nullptr);
-        else if (key == "borderstyle") st.borderStyle = std::atoi(val.c_str());
-        else if (key == "outline") st.outline = std::strtod(val.c_str(), nullptr);
-        else if (key == "shadow") st.shadow = std::strtod(val.c_str(), nullptr);
-        else if (key == "alignment") st.alignment = std::atoi(val.c_str());
-        else if (key == "marginl") st.marginL = std::atoi(val.c_str());
-        else if (key == "marginr") st.marginR = std::atoi(val.c_str());
-        else if (key == "marginv") st.marginV = std::atoi(val.c_str());
-        else if (key == "alphalevel") st.alphaLevel = std::atoi(val.c_str());
-        else if (key == "encoding") st.encoding = std::atoi(val.c_str());
+        } else if (key == "bold") st.bold = (parseIntInvariant(val).value_or(0) != 0);
+        else if (key == "italic") st.italic = (parseIntInvariant(val).value_or(0) != 0);
+        else if (key == "underline") st.underline = (parseIntInvariant(val).value_or(0) != 0);
+        else if (key == "strikeout") st.strikeOut = (parseIntInvariant(val).value_or(0) != 0);
+        else if (key == "scalex") st.scaleX = parseDoubleInvariant(val).value_or(0.0);
+        else if (key == "scaley") st.scaleY = parseDoubleInvariant(val).value_or(0.0);
+        else if (key == "spacing") st.spacing = parseDoubleInvariant(val).value_or(0.0);
+        else if (key == "angle") st.angle = parseDoubleInvariant(val).value_or(0.0);
+        else if (key == "borderstyle") st.borderStyle = parseIntInvariant(val).value_or(0);
+        else if (key == "outline") st.outline = parseDoubleInvariant(val).value_or(0.0);
+        else if (key == "shadow") st.shadow = parseDoubleInvariant(val).value_or(0.0);
+        else if (key == "alignment") st.alignment = parseIntInvariant(val).value_or(0);
+        else if (key == "marginl") st.marginL = parseIntInvariant(val).value_or(0);
+        else if (key == "marginr") st.marginR = parseIntInvariant(val).value_or(0);
+        else if (key == "marginv") st.marginV = parseIntInvariant(val).value_or(0);
+        else if (key == "alphalevel") st.alphaLevel = parseIntInvariant(val).value_or(0);
+        else if (key == "encoding") st.encoding = parseIntInvariant(val).value_or(0);
     }
 
     return st;
@@ -149,41 +118,41 @@ std::string AssStyle::serialize(
     }
 
     const auto& fields = formatFields.empty() ? defaultV4PlusFormat() : formatFields;
-    std::ostringstream oss;
-    oss << "Style: ";
+    std::string out = "Style: ";
+    out.reserve(160);
 
     for (size_t i = 0; i < fields.size(); ++i) {
         if (i > 0) {
-            oss << ',';
+            out.push_back(',');
         }
-        const std::string key = toLowerCopy(trimCopy(fields[i]));
-        if (key == "name") oss << sanitizeStyleCsvField(name);
-        else if (key == "fontname") oss << sanitizeStyleCsvField(fontName);
-        else if (key == "fontsize") oss << formatStyleNumber(fontSize);
-        else if (key == "primarycolour") oss << primaryColor.toAssStyleString();
-        else if (key == "secondarycolour") oss << secondaryColor.toAssStyleString();
-        else if (key == "outlinecolour" || key == "tertiarycolour") oss << outlineColor.toAssStyleString();
-        else if (key == "backcolour") oss << backColor.toAssStyleString();
-        else if (key == "bold") oss << (bold ? "-1" : "0");
-        else if (key == "italic") oss << (italic ? "-1" : "0");
-        else if (key == "underline") oss << (underline ? "-1" : "0");
-        else if (key == "strikeout") oss << (strikeOut ? "-1" : "0");
-        else if (key == "scalex") oss << formatStyleNumber(scaleX);
-        else if (key == "scaley") oss << formatStyleNumber(scaleY);
-        else if (key == "spacing") oss << formatStyleNumber(spacing);
-        else if (key == "angle") oss << formatStyleNumber(angle);
-        else if (key == "borderstyle") oss << borderStyle;
-        else if (key == "outline") oss << formatStyleNumber(outline);
-        else if (key == "shadow") oss << formatStyleNumber(shadow);
-        else if (key == "alignment") oss << alignment;
-        else if (key == "marginl") oss << marginL;
-        else if (key == "marginr") oss << marginR;
-        else if (key == "marginv") oss << marginV;
-        else if (key == "alphalevel") oss << alphaLevel;
-        else if (key == "encoding") oss << encoding;
+        const std::string key = toLowerAscii(trimAsciiWs(fields[i]));
+        if (key == "name") out += sanitizeStyleCsvField(name);
+        else if (key == "fontname") out += sanitizeStyleCsvField(fontName);
+        else if (key == "fontsize") out += formatStyleNumber(fontSize);
+        else if (key == "primarycolour") out += primaryColor.toAssStyleString();
+        else if (key == "secondarycolour") out += secondaryColor.toAssStyleString();
+        else if (key == "outlinecolour" || key == "tertiarycolour") out += outlineColor.toAssStyleString();
+        else if (key == "backcolour") out += backColor.toAssStyleString();
+        else if (key == "bold") out += (bold ? "-1" : "0");
+        else if (key == "italic") out += (italic ? "-1" : "0");
+        else if (key == "underline") out += (underline ? "-1" : "0");
+        else if (key == "strikeout") out += (strikeOut ? "-1" : "0");
+        else if (key == "scalex") out += formatStyleNumber(scaleX);
+        else if (key == "scaley") out += formatStyleNumber(scaleY);
+        else if (key == "spacing") out += formatStyleNumber(spacing);
+        else if (key == "angle") out += formatStyleNumber(angle);
+        else if (key == "borderstyle") out += formatInt64Invariant(borderStyle);
+        else if (key == "outline") out += formatStyleNumber(outline);
+        else if (key == "shadow") out += formatStyleNumber(shadow);
+        else if (key == "alignment") out += formatInt64Invariant(alignment);
+        else if (key == "marginl") out += formatInt64Invariant(marginL);
+        else if (key == "marginr") out += formatInt64Invariant(marginR);
+        else if (key == "marginv") out += formatInt64Invariant(marginV);
+        else if (key == "alphalevel") out += formatInt64Invariant(alphaLevel);
+        else if (key == "encoding") out += formatInt64Invariant(encoding);
     }
 
-    return oss.str();
+    return out;
 }
 
 } // namespace aegicut::core

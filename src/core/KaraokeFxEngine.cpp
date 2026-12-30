@@ -1,29 +1,17 @@
 #include "core/KaraokeFxEngine.hpp"
 
 #include "core/KaraokeEngine.hpp"
+#include "core/LocaleSafeText.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
-#include <iomanip>
-#include <sstream>
 
 namespace aegicut::core {
 
 namespace {
 
 std::string fmtNum(double v, int maxDec = 1) {
-    const double mult = (maxDec == 2) ? 100.0 : 10.0;
-    const double r = std::round(v * mult) / mult;
-    if (std::abs(r - std::round(r)) < 0.01) {
-        return std::to_string(static_cast<long long>(std::llround(r)));
-    }
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(maxDec) << r;
-    std::string s = oss.str();
-    while (!s.empty() && s.back() == '0') s.pop_back();
-    if (!s.empty() && s.back() == '.') s.pop_back();
-    return s;
+    return formatDoubleInvariant(v, maxDec);
 }
 
 double estimateSyllableAdvancePx(std::string_view text, double fontSize) {
@@ -56,11 +44,11 @@ std::pair<int, int> resolvePlayRes(const AssDocument& doc) {
     int rx = 1920;
     int ry = 1080;
     if (const auto sx = doc.scriptInfo("PlayResX")) {
-        const int v = std::atoi(sx->c_str());
+        const int v = parseIntInvariant(*sx).value_or(0);
         if (v > 0) rx = v;
     }
     if (const auto sy = doc.scriptInfo("PlayResY")) {
-        const int v = std::atoi(sy->c_str());
+        const int v = parseIntInvariant(*sy).value_or(0);
         if (v > 0) ry = v;
     }
     return {rx, ry};

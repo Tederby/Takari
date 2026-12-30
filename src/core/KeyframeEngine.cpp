@@ -1,13 +1,12 @@
 #include "core/KeyframeEngine.hpp"
 
+#include "core/LocaleSafeText.hpp"
 #include "core/OverrideTag.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <iomanip>
-#include <sstream>
 
 namespace aegicut::core {
 
@@ -15,21 +14,178 @@ namespace {
 
 inline constexpr std::string_view kKfMetaPrefix = "takari:kf:";
 
+constexpr std::array<KeyframeProperty, 11> kAllScalarKeyframeProperties = {
+    KeyframeProperty::ScaleUniform,
+    KeyframeProperty::ScaleX,
+    KeyframeProperty::ScaleY,
+    KeyframeProperty::RotationZ,
+    KeyframeProperty::RotationX,
+    KeyframeProperty::RotationY,
+    KeyframeProperty::Opacity,
+    KeyframeProperty::FontSize,
+    KeyframeProperty::Border,
+    KeyframeProperty::Shadow,
+    KeyframeProperty::Blur
+};
+
 std::string fmtNum(double v, int maxDec = 2) {
-    if (!std::isfinite(v)) {
-        return "0";
+    return formatDoubleInvariant(v, maxDec);
+}
+
+bool propertyOwnsAssTag(KeyframeProperty prop, std::string_view tagName) noexcept {
+    switch (prop) {
+        case KeyframeProperty::ScaleUniform:
+            return tagName == "fscx" || tagName == "fscy";
+        case KeyframeProperty::ScaleX:
+            return tagName == "fscx";
+        case KeyframeProperty::ScaleY:
+            return tagName == "fscy";
+        case KeyframeProperty::RotationZ:
+            return tagName == "frz" || tagName == "fr";
+        case KeyframeProperty::RotationX:
+            return tagName == "frx";
+        case KeyframeProperty::RotationY:
+            return tagName == "fry";
+        case KeyframeProperty::Opacity:
+            return tagName == "alpha";
+        case KeyframeProperty::FontSize:
+            return tagName == "fs";
+        case KeyframeProperty::Border:
+            return tagName == "bord";
+        case KeyframeProperty::Shadow:
+            return tagName == "shad";
+        case KeyframeProperty::Blur:
+            return tagName == "blur";
+        case KeyframeProperty::PosX:
+        case KeyframeProperty::PosY:
+            return false;
     }
-    const double mult = (maxDec == 1) ? 10.0 : 100.0;
-    const double r = std::round(v * mult) / mult;
-    if (std::abs(r - std::round(r)) < 1e-4) {
-        return std::to_string(static_cast<long long>(std::llround(r)));
+    return false;
+}
+
+bool anyPropertyOwnsAssTag(const std::vector<KeyframeProperty>& props, std::string_view tagName) noexcept {
+    for (const auto p : props) {
+        if (propertyOwnsAssTag(p, tagName)) {
+            return true;
+        }
     }
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(maxDec) << r;
-    std::string s = oss.str();
-    while (!s.empty() && s.back() == '0') s.pop_back();
-    if (!s.empty() && s.back() == '.') s.pop_back();
-    return s;
+    return false;
+}
+
+// Selectively removes only \t(...) transforms (or individual inner tags within combined \t(...))
+// owned by `managedProps`. Unrelated user/Lua \t(...) tags (e.g. \1c, \3c, \clip) survive untouched.
+bool stripManagedTransformTags(AssRichText& rt, const std::vector<KeyframeProperty>& managedProps) {
+    if (managedProps.empty()) {
+        return false;
+    }
+    return rt.transformLeadingTags("t", [&](std::string_view rawVal) -> std::optional<std::string> {
+        if (rawVal.size() < 4 || rawVal.front() != '(' || rawVal.back() != ')') {
+            return std::string(rawVal);
+        }
+        const std::string_view inner(rawVal.data() + 1, rawVal.size() - 2);
+        const size_t firstBackslash = inner.find('\\');
+        if (firstBackslash == std::string_view::npos) {
+            return std::string(rawVal);
+        }
+        const std::string_view prefix = inner.substr(0, firstBackslash);
+        const std::string_view tagBody = inner.substr(firstBackslash);
+        const auto innerRt = AssRichText::parse("{" + std::string(tagBody) + "}");
+        if (innerRt.segments().empty() || !innerRt.segments().front().isOverrideBlock) {
+            return std::string(rawVal);
+        }
+
+        const auto& innerTags = innerRt.segments().front().tags;
+        bool anyMatched = false;
+        bool anyRemainingNonComment = false;
+        std::string keptBody;
+        for (const auto& t : innerTags) {
+            if (!t.isComment && anyPropertyOwnsAssTag(managedProps, t.name)) {
+                anyMatched = true;
+                continue;
+            }
+            if (!t.isComment) {
+                anyRemainingNonComment = true;
+            }
+            keptBody += t.serialize();
+        }
+
+        if (!anyMatched) {
+            return std::string(rawVal); // Unrelated \t(...) — preserve byte-for-byte
+        }
+        if (!anyRemainingNonComment) {
+            return std::nullopt; // Entire \t(...) was owned by managed keyframe properties
+        }
+        return "(" + std::string(prefix) + keptBody + ")";
+    });
+}
+
+bool isLinearPositionEasing(const KeyframePoint& pt) noexcept {
+    if (pt.easing == KeyframeEasing::Linear) {
+        return true;
+    }
+    if (pt.easing == KeyframeEasing::CustomAccel && std::abs(pt.accel - 1.0) <= 0.01) {
+        return true;
+    }
+    return false;
+}
+
+bool trackHasNonLinearPositionSegment(const KeyframeTrack* tr) noexcept {
+    if (!tr || tr->points.size() < 2) {
+        return false;
+    }
+    for (size_t i = 0; i + 1 < tr->points.size(); ++i) {
+        if (!isLinearPositionEasing(tr->points[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<int64_t> collectPositionBreakpoints(
+    const KeyframeTrack* posX,
+    const KeyframeTrack* posY
+) {
+    std::vector<int64_t> times;
+    if (posX) {
+        for (const auto& pt : posX->points) times.push_back(std::max<int64_t>(0, pt.timeMs));
+    }
+    if (posY) {
+        for (const auto& pt : posY->points) times.push_back(std::max<int64_t>(0, pt.timeMs));
+    }
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+    return times;
+}
+
+bool isSegmentNonLinearOnAxis(const KeyframeTrack* tr, int64_t segStart, int64_t segEnd) noexcept {
+    if (!tr || tr->points.size() < 2 || segEnd <= segStart) {
+        return false;
+    }
+    for (size_t i = 0; i + 1 < tr->points.size(); ++i) {
+        const auto& a = tr->points[i];
+        const auto& b = tr->points[i + 1];
+        if (segStart >= a.timeMs && segEnd <= b.timeMs) {
+            if (a.easing == KeyframeEasing::Hold) {
+                return false; // Hold is constant over [segStart, segEnd)
+            }
+            return !isLinearPositionEasing(a);
+        }
+    }
+    return false;
+}
+
+bool isSegmentHoldOnAxis(const KeyframeTrack* tr, int64_t segStart, int64_t segEnd) noexcept {
+    if (!tr || tr->points.size() < 2 || segEnd <= segStart) {
+        return false;
+    }
+    for (size_t i = 0; i + 1 < tr->points.size(); ++i) {
+        const auto& a = tr->points[i];
+        const auto& b = tr->points[i + 1];
+        if (segStart >= a.timeMs && segEnd <= b.timeMs) {
+            return a.easing == KeyframeEasing::Hold;
+        }
+    }
+    return false;
 }
 
 std::string formatAlphaHexFromOpacityPct(double opacityPct) {
@@ -171,13 +327,13 @@ std::vector<KeyframeTrack> parseTracksMetadata(std::string_view meta) {
             const size_t c3 = ptTok.find(':', c2 + 1);
 
             KeyframePoint pt;
-            pt.timeMs = std::max<int64_t>(0, std::atoll(std::string(ptTok.substr(0, c1)).c_str()));
-            pt.value = std::atof(std::string(ptTok.substr(c1 + 1, c2 - c1 - 1)).c_str());
+            pt.timeMs = std::max<int64_t>(0, parseInt64Invariant(ptTok.substr(0, c1)).value_or(0));
+            pt.value = parseDoubleInvariant(ptTok.substr(c1 + 1, c2 - c1 - 1)).value_or(0.0);
             if (!std::isfinite(pt.value)) pt.value = 0.0;
             const std::string_view easeStr = (c3 == std::string_view::npos) ? ptTok.substr(c2 + 1) : ptTok.substr(c2 + 1, c3 - c2 - 1);
             pt.easing = keyframeEasingFromId(easeStr).value_or(KeyframeEasing::Linear);
             if (c3 != std::string_view::npos) {
-                const double acc = std::atof(std::string(ptTok.substr(c3 + 1)).c_str());
+                const double acc = parseDoubleInvariant(ptTok.substr(c3 + 1)).value_or(1.0);
                 pt.accel = std::isfinite(acc) ? std::clamp(acc, 0.1, 10.0) : 1.0;
             }
             track.points.push_back(pt);
@@ -431,6 +587,60 @@ double evaluateKeyframeTrack(const KeyframeTrack& track, int64_t timeMs) noexcep
     return track.points.back().value;
 }
 
+KeyframeCompileDiagnostics inspectKeyframeTrackAssCompatibility(
+    const std::vector<KeyframeTrack>& rawTracks
+) {
+    KeyframeCompileDiagnostics diag;
+    std::vector<KeyframeTrack> normalized;
+    normalized.reserve(rawTracks.size());
+    const KeyframeTrack* posX = nullptr;
+    const KeyframeTrack* posY = nullptr;
+    for (auto t : rawTracks) {
+        normalizeKeyframeTrack(t);
+        if (!t.points.empty()) {
+            normalized.push_back(std::move(t));
+        }
+    }
+    for (const auto& t : normalized) {
+        if (t.property == KeyframeProperty::PosX) posX = &t;
+        else if (t.property == KeyframeProperty::PosY) posY = &t;
+    }
+
+    const auto breakpoints = collectPositionBreakpoints(posX, posY);
+    diag.positionSegmentCount = breakpoints.size() >= 2 ? (breakpoints.size() - 1) : 0;
+
+    if (posX && posY && posX->points.size() >= 2 && posY->points.size() >= 2) {
+        if (posX->points.size() != posY->points.size()) {
+            diag.positionDesyncedAxes = true;
+        } else {
+            for (size_t i = 0; i < posX->points.size(); ++i) {
+                if (posX->points[i].timeMs != posY->points[i].timeMs) {
+                    diag.positionDesyncedAxes = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    const bool nonLinearPos = trackHasNonLinearPositionSegment(posX) || trackHasNonLinearPositionSegment(posY);
+    if (diag.positionSegmentCount > 1 || nonLinearPos || diag.positionDesyncedAxes) {
+        diag.positionApproximated = true;
+        if (diag.positionSegmentCount > 1) {
+            diag.warningMessage =
+                "Single-line ASS \\move supports only 2 linear endpoints; " +
+                std::to_string(diag.positionSegmentCount) +
+                " position segments are stored in metadata and require piecewise baking for exact libass playback.";
+        } else if (nonLinearPos) {
+            diag.warningMessage =
+                "Single-line ASS \\move is strictly linear; eased Position curves require piecewise baking for exact libass playback.";
+        } else {
+            diag.warningMessage =
+                "PosX and PosY use different keyframe timestamps; single-line ASS \\move spans their combined [min, max] interval.";
+        }
+    }
+    return diag;
+}
+
 bool applyKeyframeTracksToEvent(
     AssEvent& event,
     const std::vector<KeyframeTrack>& rawTracks,
@@ -438,26 +648,48 @@ bool applyKeyframeTracksToEvent(
     int playResY
 ) {
     auto rt = event.richText();
-    rt.removeTag("t");
-    rt.removeCommentMetadata(kKfMetaPrefix);
+
+    // Determine which properties were previously managed by KeyframeEngine so we remove ONLY
+    // keyframe-owned \t(...) transforms and never destroy unrelated user/Lua \t(...) tags.
+    std::vector<KeyframeProperty> managedProps;
+    bool hadManagedPos = false;
+    if (const auto prevMeta = rt.findCommentMetadata(kKfMetaPrefix)) {
+        const auto prevTracks = parseTracksMetadata(*prevMeta);
+        for (const auto& pt : prevTracks) {
+            if (pt.property == KeyframeProperty::PosX || pt.property == KeyframeProperty::PosY) {
+                hadManagedPos = true;
+            } else {
+                managedProps.push_back(pt.property);
+            }
+        }
+    }
 
     std::vector<KeyframeTrack> tracks;
     tracks.reserve(rawTracks.size());
     for (auto t : rawTracks) {
         normalizeKeyframeTrack(t);
         if (!t.points.empty()) {
+            if (t.property != KeyframeProperty::PosX && t.property != KeyframeProperty::PosY) {
+                managedProps.push_back(t.property);
+            }
             tracks.push_back(std::move(t));
         }
     }
 
+    stripManagedTransformTags(rt, managedProps);
+    rt.removeCommentMetadata(kKfMetaPrefix);
+
     if (tracks.empty()) {
+        if (hadManagedPos) {
+            rt.clearMove();
+        }
         const std::string next = rt.serialize();
         if (next == event.text) return false;
         event.text = next;
         return true;
     }
 
-    // Handle PosX / PosY jointly via \move(x1,y1,x2,y2,t1,t2) or static \pos(x,y)
+    // Handle PosX / PosY jointly via synchronized \move(x1,y1,x2,y2,t1,t2) or static \pos(x,y)
     const KeyframeTrack* posXTrack = nullptr;
     const KeyframeTrack* posYTrack = nullptr;
     for (const auto& t : tracks) {
@@ -467,36 +699,53 @@ bool applyKeyframeTracksToEvent(
 
     if (posXTrack || posYTrack) {
         const auto existingPos = rt.pos();
-        const double defX = existingPos ? existingPos->first : static_cast<double>(playResX) * 0.5;
-        const double defY = existingPos ? existingPos->second : static_cast<double>(playResY) * 0.85;
+        const auto existingMove = rt.move();
+        const double defX = existingPos ? existingPos->first
+                                        : (existingMove ? existingMove->x1 : static_cast<double>(playResX) * 0.5);
+        const double defY = existingPos ? existingPos->second
+                                        : (existingMove ? existingMove->y1 : static_cast<double>(playResY) * 0.85);
 
-        const double x1 = posXTrack ? posXTrack->points.front().value : defX;
-        const double y1 = posYTrack ? posYTrack->points.front().value : defY;
-        const double x2 = posXTrack ? posXTrack->points.back().value : defX;
-        const double y2 = posYTrack ? posYTrack->points.back().value : defY;
+        const bool xAnimated = posXTrack && posXTrack->points.size() >= 2;
+        const bool yAnimated = posYTrack && posYTrack->points.size() >= 2;
 
-        int64_t t1 = 0;
-        int64_t t2 = std::max<int64_t>(100, event.durationMs());
-        if (posXTrack && posXTrack->points.size() >= 2) {
-            t1 = posXTrack->points.front().timeMs;
-            t2 = posXTrack->points.back().timeMs;
-        } else if (posYTrack && posYTrack->points.size() >= 2) {
-            t1 = posYTrack->points.front().timeMs;
-            t2 = posYTrack->points.back().timeMs;
-        }
+        if (xAnimated || yAnimated) {
+            int64_t t1 = 0;
+            int64_t t2 = 0;
+            if (xAnimated && yAnimated) {
+                t1 = std::min(posXTrack->points.front().timeMs, posYTrack->points.front().timeMs);
+                t2 = std::max(posXTrack->points.back().timeMs, posYTrack->points.back().timeMs);
+            } else if (xAnimated) {
+                t1 = posXTrack->points.front().timeMs;
+                t2 = posXTrack->points.back().timeMs;
+            } else {
+                t1 = posYTrack->points.front().timeMs;
+                t2 = posYTrack->points.back().timeMs;
+            }
 
-        if ((posXTrack && posXTrack->points.size() >= 2) || (posYTrack && posYTrack->points.size() >= 2)) {
-            AssMove mv;
-            mv.x1 = x1;
-            mv.y1 = y1;
-            mv.x2 = x2;
-            mv.y2 = y2;
-            mv.t1 = static_cast<int>(std::max<int64_t>(0, t1));
-            mv.t2 = static_cast<int>(std::max<int64_t>(t1, t2));
-            rt.setMove(mv);
+            const double x1 = posXTrack ? evaluateKeyframeTrack(*posXTrack, t1) : defX;
+            const double y1 = posYTrack ? evaluateKeyframeTrack(*posYTrack, t1) : defY;
+            const double x2 = posXTrack ? evaluateKeyframeTrack(*posXTrack, t2) : defX;
+            const double y2 = posYTrack ? evaluateKeyframeTrack(*posYTrack, t2) : defY;
+
+            if (t2 > t1) {
+                AssMove mv;
+                mv.x1 = x1;
+                mv.y1 = y1;
+                mv.x2 = x2;
+                mv.y2 = y2;
+                mv.t1 = static_cast<int>(std::max<int64_t>(0, t1));
+                mv.t2 = static_cast<int>(std::max<int64_t>(t1, t2));
+                rt.setMove(mv);
+            } else {
+                rt.setPos(x1, y1);
+            }
         } else {
+            const double x1 = posXTrack ? posXTrack->points.front().value : defX;
+            const double y1 = posYTrack ? posYTrack->points.front().value : defY;
             rt.setPos(x1, y1);
         }
+    } else if (hadManagedPos) {
+        rt.clearMove();
     }
 
     // Compile scalar animatable tracks into initial tag + \t(...) segments
@@ -522,6 +771,165 @@ bool applyKeyframeTracksToEvent(
     }
     event.text = next;
     return true;
+}
+
+std::vector<AssEvent> bakePiecewisePositionEvents(
+    const AssEvent& sourceEvent,
+    const std::vector<KeyframeTrack>& rawTracks,
+    int playResX,
+    int playResY
+) {
+    std::vector<KeyframeTrack> tracks;
+    tracks.reserve(rawTracks.size());
+    for (auto t : rawTracks) {
+        normalizeKeyframeTrack(t);
+        if (!t.points.empty()) {
+            tracks.push_back(std::move(t));
+        }
+    }
+
+    const KeyframeTrack* posXTrack = nullptr;
+    const KeyframeTrack* posYTrack = nullptr;
+    for (const auto& t : tracks) {
+        if (t.property == KeyframeProperty::PosX) posXTrack = &t;
+        else if (t.property == KeyframeProperty::PosY) posYTrack = &t;
+    }
+
+    const int64_t evStartMs = sourceEvent.start.milliseconds();
+    const int64_t evEndMs = sourceEvent.end.milliseconds();
+    const int64_t evDurMs = evEndMs - evStartMs;
+
+    const auto diag = inspectKeyframeTrackAssCompatibility(tracks);
+    if (evDurMs <= 0 || (!posXTrack && !posYTrack) || !diag.positionApproximated) {
+        AssEvent single = sourceEvent;
+        (void)applyKeyframeTracksToEvent(single, tracks, playResX, playResY);
+        return {std::move(single)};
+    }
+
+    const auto rtOrig = sourceEvent.richText();
+    const auto existingPos = rtOrig.pos();
+    const auto existingMove = rtOrig.move();
+    const double defX = existingPos ? existingPos->first
+                                    : (existingMove ? existingMove->x1 : static_cast<double>(playResX) * 0.5);
+    const double defY = existingPos ? existingPos->second
+                                    : (existingMove ? existingMove->y1 : static_cast<double>(playResY) * 0.85);
+
+    // Build sorted relative timestamps spanning [0, evDurMs], subdividing non-linear position spans
+    std::vector<int64_t> basePts = collectPositionBreakpoints(posXTrack, posYTrack);
+    basePts.push_back(0);
+    basePts.push_back(evDurMs);
+    for (auto& t : basePts) {
+        t = std::clamp<int64_t>(t, 0, evDurMs);
+    }
+    std::sort(basePts.begin(), basePts.end());
+    basePts.erase(std::unique(basePts.begin(), basePts.end()), basePts.end());
+
+    std::vector<int64_t> cuts;
+    cuts.push_back(basePts.front());
+    constexpr int kNonLinearSubdivisions = 6;
+    for (size_t i = 0; i + 1 < basePts.size(); ++i) {
+        const int64_t a = basePts[i];
+        const int64_t b = basePts[i + 1];
+        if (b <= a) continue;
+        const bool needSubdiv =
+            (isSegmentNonLinearOnAxis(posXTrack, a, b) || isSegmentNonLinearOnAxis(posYTrack, a, b)) &&
+            (b - a >= 40);
+        if (needSubdiv) {
+            for (int s = 1; s < kNonLinearSubdivisions; ++s) {
+                const int64_t mid = a + ((b - a) * s) / kNonLinearSubdivisions;
+                if (mid > cuts.back() && mid < b) {
+                    cuts.push_back(mid);
+                }
+            }
+        }
+        if (b > cuts.back()) {
+            cuts.push_back(b);
+        }
+    }
+
+    if (cuts.size() < 2) {
+        AssEvent single = sourceEvent;
+        (void)applyKeyframeTracksToEvent(single, tracks, playResX, playResY);
+        return {std::move(single)};
+    }
+
+    std::vector<AssEvent> baked;
+    baked.reserve(cuts.size() - 1);
+
+    for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+        const int64_t relA = cuts[i];
+        const int64_t relB = cuts[i + 1];
+        if (relB <= relA) continue;
+        const int64_t segDur = relB - relA;
+
+        AssEvent segEv = sourceEvent;
+        segEv.start = AssTime(evStartMs + relA);
+        segEv.end = AssTime(evStartMs + relB);
+        segEv.dirty = true;
+
+        const bool holdX = isSegmentHoldOnAxis(posXTrack, relA, relB);
+        const bool holdY = isSegmentHoldOnAxis(posYTrack, relA, relB);
+        const double x1 = posXTrack ? evaluateKeyframeTrack(*posXTrack, relA) : defX;
+        const double y1 = posYTrack ? evaluateKeyframeTrack(*posYTrack, relA) : defY;
+        const double x2 = posXTrack ? (holdX ? x1 : evaluateKeyframeTrack(*posXTrack, relB)) : defX;
+        const double y2 = posYTrack ? (holdY ? y1 : evaluateKeyframeTrack(*posYTrack, relB)) : defY;
+
+        std::vector<KeyframeTrack> segTracks;
+        if (std::abs(x2 - x1) > 1e-4 || std::abs(y2 - y1) > 1e-4) {
+            KeyframeTrack tx;
+            tx.property = KeyframeProperty::PosX;
+            tx.points = {
+                KeyframePoint{0, x1, KeyframeEasing::Linear, 1.0},
+                KeyframePoint{segDur, x2, KeyframeEasing::Linear, 1.0}
+            };
+            KeyframeTrack ty;
+            ty.property = KeyframeProperty::PosY;
+            ty.points = {
+                KeyframePoint{0, y1, KeyframeEasing::Linear, 1.0},
+                KeyframePoint{segDur, y2, KeyframeEasing::Linear, 1.0}
+            };
+            segTracks.push_back(std::move(tx));
+            segTracks.push_back(std::move(ty));
+        } else {
+            KeyframeTrack tx;
+            tx.property = KeyframeProperty::PosX;
+            tx.points = {KeyframePoint{0, x1, KeyframeEasing::Linear, 1.0}};
+            KeyframeTrack ty;
+            ty.property = KeyframeProperty::PosY;
+            ty.points = {KeyframePoint{0, y1, KeyframeEasing::Linear, 1.0}};
+            segTracks.push_back(std::move(tx));
+            segTracks.push_back(std::move(ty));
+        }
+
+        // Slice scalar tracks cleanly into [relA, relB] -> [0, segDur]
+        for (const auto& tr : tracks) {
+            if (tr.property == KeyframeProperty::PosX || tr.property == KeyframeProperty::PosY) {
+                continue;
+            }
+            KeyframeTrack sliced;
+            sliced.property = tr.property;
+            sliced.points.push_back(KeyframePoint{
+                0, evaluateKeyframeTrack(tr, relA), KeyframeEasing::Linear, 1.0
+            });
+            for (const auto& pt : tr.points) {
+                if (pt.timeMs > relA && pt.timeMs < relB) {
+                    KeyframePoint shifted = pt;
+                    shifted.timeMs = pt.timeMs - relA;
+                    sliced.points.push_back(shifted);
+                }
+            }
+            sliced.points.push_back(KeyframePoint{
+                segDur, evaluateKeyframeTrack(tr, relB), KeyframeEasing::Linear, 1.0
+            });
+            normalizeKeyframeTrack(sliced);
+            segTracks.push_back(std::move(sliced));
+        }
+
+        (void)applyKeyframeTracksToEvent(segEv, segTracks, playResX, playResY);
+        baked.push_back(std::move(segEv));
+    }
+
+    return baked;
 }
 
 std::vector<KeyframeTrack> extractKeyframeTracksFromEvent(const AssEvent& event) {
@@ -576,11 +984,8 @@ std::vector<KeyframeTrack> extractKeyframeTracksFromEvent(const AssEvent& event)
                 const std::string_view tok = (c == std::string_view::npos) ? prefix.substr(p) : prefix.substr(p, c - p);
                 p = (c == std::string_view::npos) ? prefix.size() : c + 1;
                 if (tok.empty()) continue;
-                char* endPtr = nullptr;
-                const std::string tmp(tok);
-                const double v = std::strtod(tmp.c_str(), &endPtr);
-                if (endPtr != tmp.c_str() && std::isfinite(v)) {
-                    nums.push_back(v);
+                if (const auto parsed = parseDoubleInvariant(tok)) {
+                    nums.push_back(*parsed);
                 }
             }
         }
@@ -669,13 +1074,66 @@ std::vector<KeyframeTrack> extractKeyframeTracksFromEvent(const AssEvent& event)
 
 bool clearKeyframesFromEvent(AssEvent& event) {
     auto rt = event.richText();
-    const bool r1 = rt.removeTag("t");
+    std::vector<KeyframeProperty> ownedProps;
+    bool hadManagedPos = false;
+
+    if (const auto meta = rt.findCommentMetadata(kKfMetaPrefix)) {
+        const auto parsed = parseTracksMetadata(*meta);
+        for (const auto& tr : parsed) {
+            if (tr.property == KeyframeProperty::PosX || tr.property == KeyframeProperty::PosY) {
+                hadManagedPos = true;
+            } else {
+                ownedProps.push_back(tr.property);
+            }
+        }
+    } else {
+        ownedProps.assign(kAllScalarKeyframeProperties.begin(), kAllScalarKeyframeProperties.end());
+    }
+
+    const bool r1 = stripManagedTransformTags(rt, ownedProps);
     const bool r2 = rt.removeCommentMetadata(kKfMetaPrefix);
-    if (!r1 && !r2) {
+    bool r3 = false;
+    if (hadManagedPos && rt.move().has_value()) {
+        rt.clearMove();
+        r3 = true;
+    }
+    if (!r1 && !r2 && !r3) {
         return false;
     }
     event.text = rt.serialize();
     return true;
+}
+
+bool clearPropertyKeyframeTrack(
+    AssEvent& event,
+    KeyframeProperty property,
+    int playResX,
+    int playResY
+) {
+    auto tracks = extractKeyframeTracksFromEvent(event);
+    const size_t before = tracks.size();
+    std::erase_if(tracks, [property](const KeyframeTrack& tr) {
+        return tr.property == property;
+    });
+    if (tracks.size() == before) {
+        // Still strip any raw unmanaged \t(...) belonging strictly to `property` if present
+        auto rt = event.richText();
+        bool changed = false;
+        if (property == KeyframeProperty::PosX || property == KeyframeProperty::PosY) {
+            if (rt.move().has_value()) {
+                rt.clearMove();
+                changed = true;
+            }
+        } else {
+            changed = stripManagedTransformTags(rt, {property});
+        }
+        if (!changed) {
+            return false;
+        }
+        event.text = rt.serialize();
+        return true;
+    }
+    return applyKeyframeTracksToEvent(event, tracks, playResX, playResY);
 }
 
 } // namespace aegicut::core

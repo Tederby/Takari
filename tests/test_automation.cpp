@@ -457,7 +457,7 @@ TEST(Automation4Test, ScriptCategoryAndTakariAudioReactiveApi) {
     const auto karaokeScripts = reg.scriptsInCategory("karaoke");
     EXPECT_FALSE(karaokeScripts.empty());
 
-    // 2. Verify takari.audio.{available, rms, band, onsets}
+    // 2. Verify full takari.audio.{available, rms, peak, band(name|Hz), onsets, bpm, duration}
     MockAutomationHost host;
     host.audioSnap.durationMs = 4000;
     host.audioSnap.peaksPerSecond = 200;
@@ -467,9 +467,9 @@ TEST(Automation4Test, ScriptCategoryAndTakariAudioReactiveApi) {
     host.audioSnap.spectrogramColsPerSecond = 50;
     host.audioSnap.spectrogramData.assign(200 * 64, 20);
     for (int b = 0; b < 8; ++b) {
-        host.audioSnap.spectrogramData[50 * 64 + static_cast<size_t>(b)] = 240; // strong bass at 1000ms
+        host.audioSnap.spectrogramData[50 * 64 + static_cast<size_t>(b)] = 240; // strong bass (0..1000Hz) at 1000ms
     }
-    host.audioSnap.onsetTimesMs = {500, 1000, 1750, 3200};
+    host.audioSnap.onsetTimesMs = {500, 1000, 1500, 2000, 2500, 3000};
 
     AssDocument doc = AssDocument::createDefault();
     const std::string audioScript = R"lua(
@@ -477,12 +477,21 @@ script_name = "Audio Reactive Probe"
 script_category = "karaoke"
 function probe(subs, sel)
     assert(takari.audio.available() == true)
+    assert(takari.audio.duration() == 4000, "expected duration 4000, got " .. tostring(takari.audio.duration()))
     local rms = takari.audio.rms(1000, 20)
     assert(rms > 0.25, "expected rms > 0.25, got " .. tostring(rms))
+    local pk = takari.audio.peak(1000, 20)
+    assert(pk > 0.90, "expected peak > 0.90, got " .. tostring(pk))
     local bass = takari.audio.band(1000, "bass")
     assert(bass > 0.8, "expected bass > 0.8, got " .. tostring(bass))
-    local onsets = takari.audio.onsets(400, 2000)
-    assert(#onsets == 3, "expected 3 onsets in [400..2000], got " .. tostring(#onsets))
+    local lowHz = takari.audio.band(1000, 0, 1000)
+    assert(lowHz > 0.8, "expected band(0..1000Hz) > 0.8, got " .. tostring(lowHz))
+    local highHz = takari.audio.band(1000, 4000, 7500)
+    assert(highHz < 0.2, "expected band(4000..7500Hz) < 0.2, got " .. tostring(highHz))
+    local onsets = takari.audio.onsets(400, 1600)
+    assert(#onsets == 3, "expected 3 onsets in [400..1600], got " .. tostring(#onsets))
+    local bpm = takari.audio.bpm()
+    assert(bpm > 118 and bpm < 122, "expected bpm ~120, got " .. tostring(bpm))
 end
 aegisub.register_macro("Audio Probe", "", probe)
 )lua";
@@ -495,6 +504,66 @@ aegisub.register_macro("Audio Probe", "", probe)
     opt.host = &host;
     const auto res = runLuaScript(doc, {0}, 0, audioScript, opt);
     ASSERT_TRUE(res.ok) << res.errorMessage;
+}
+
+TEST(Automation4Test, SandboxRejectsBinaryBytecodeChunks) {
+    AssDocument doc = AssDocument::createDefault();
+
+    // 1. Inside Lua VM: load() and loadstring() must accept text chunks and reject binary bytecode
+    const std::string sandboxScript = R"lua(
+function test_sandbox(subs, sel)
+    local fn, err = loadstring("return 2 + 3")
+    assert(fn ~= nil and fn() == 5, "text loadstring failed: " .. tostring(err))
+
+    local fn2, err2 = load("return 6 * 7", "calc", "t")
+    assert(fn2 ~= nil and fn2() == 42, "text load failed: " .. tostring(err2))
+
+    -- Reader function returning text chunks must still work
+    local idx = 0
+    local parts = { "return ", "10 + 11" }
+    local fn3, err3 = load(function()
+        idx = idx + 1
+        return parts[idx]
+    end, "reader_text")
+    assert(fn3 ~= nil and fn3() == 21, "reader text load failed: " .. tostring(err3))
+
+    -- Binary bytecode from string.dump must be rejected by both loadstring and load
+    local bc = string.dump(function() return 99 end)
+    local bad1, berr1 = loadstring(bc)
+    assert(bad1 == nil and tostring(berr1):find("binary chunk") ~= nil, "loadstring allowed bytecode!")
+
+    local bad2, berr2 = load(bc)
+    assert(bad2 == nil and tostring(berr2):find("binary chunk") ~= nil, "load allowed bytecode!")
+
+    local bad3, berr3 = load("return 1", "t", "b")
+    assert(bad3 == nil and tostring(berr3):find("binary chunk") ~= nil, "load allowed mode 'b'!")
+
+    local bad4, berr4 = load("return 1", "t", "bt")
+    assert(bad4 == nil and tostring(berr4):find("binary chunk") ~= nil, "load allowed mode 'bt'!")
+
+    local sent = false
+    local bad5, berr5 = load(function()
+        if sent then return nil end
+        sent = true
+        return bc
+    end, "reader_bc")
+    assert(bad5 == nil and tostring(berr5):find("binary chunk") ~= nil, "reader load allowed bytecode!")
+end
+aegisub.register_macro("Sandbox Bytecode Test", "", test_sandbox)
+)lua";
+
+    const auto res = runLuaScript(doc, {0}, 0, sandboxScript);
+    ASSERT_TRUE(res.ok) << res.errorMessage;
+
+    // 2. Top-level entry points must also reject raw bytecode buffers starting with 0x1B
+    const std::string fakeBytecode("\x1B" "LJ\x02\x00\x00", 6);
+    const auto inspectRes = inspectLuaScript(fakeBytecode);
+    EXPECT_FALSE(inspectRes.ok);
+    EXPECT_NE(inspectRes.errorMessage.find("binary chunk"), std::string::npos);
+
+    const auto runRes = runLuaScript(doc, {0}, 0, fakeBytecode);
+    EXPECT_FALSE(runRes.ok);
+    EXPECT_NE(runRes.errorMessage.find("binary chunk"), std::string::npos);
 }
 
 

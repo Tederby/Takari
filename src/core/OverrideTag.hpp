@@ -65,12 +65,52 @@ public:
 
     [[nodiscard]] const std::vector<TextSegment>& segments() const noexcept { return m_segments; }
 
-    // Generic override tag operations (operates on first override block, creating one if needed)
+    // Generic override tag operations (operates across all contiguous leading {...} blocks)
+    [[nodiscard]] size_t leadingOverrideBlockCount() const noexcept;
     [[nodiscard]] std::optional<std::string> findTagValue(std::string_view tagName) const;
     [[nodiscard]] std::vector<std::string> findAllTagValues(std::string_view tagName) const;
     void setTag(std::string_view tagName, std::string_view value);
     void appendTag(std::string_view tagName, std::string_view value);
     bool removeTag(std::string_view tagName);
+
+    // Selectively transforms or removes matching tags across all contiguous leading {...} blocks.
+    // Callback receives `std::string_view currentValue`:
+    //  - return std::nullopt to erase the tag
+    //  - return a string equal to currentValue to leave the tag untouched (lossless)
+    //  - return a different string to update the tag's value in place
+    template <typename Fn>
+    bool transformLeadingTags(std::string_view tagName, Fn&& fn) {
+        const size_t leadCount = leadingOverrideBlockCount();
+        bool changed = false;
+        for (size_t s = 0; s < leadCount; ++s) {
+            auto& block = m_segments[s];
+            bool blockChanged = false;
+            for (auto it = block.tags.begin(); it != block.tags.end();) {
+                if (!it->isComment && it->name == tagName) {
+                    const std::optional<std::string> nextVal = fn(std::string_view(it->value));
+                    if (!nextVal.has_value()) {
+                        it = block.tags.erase(it);
+                        blockChanged = true;
+                        continue;
+                    }
+                    if (*nextVal != it->value) {
+                        it->value = *nextVal;
+                        it->raw.clear();
+                        blockChanged = true;
+                    }
+                }
+                ++it;
+            }
+            if (blockChanged) {
+                block.dirty = true;
+                changed = true;
+            }
+        }
+        if (changed) {
+            eraseEmptyLeadingBlocks(leadCount);
+        }
+        return changed;
+    }
 
     // Inline ASS comment metadata inside leading {...} block (ignored by libass, preserved losslessly)
     [[nodiscard]] std::optional<std::string> findCommentMetadata(std::string_view prefix) const;
@@ -159,6 +199,8 @@ public:
 
 private:
     TextSegment& ensureLeadingOverrideBlock();
+    TextSegment& ensureLastLeadingOverrideBlock();
+    void eraseEmptyLeadingBlocks(size_t maxCheckCount);
     std::vector<TextSegment> m_segments;
     bool m_hasUnclosedBraces{false};
 };

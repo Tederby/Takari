@@ -6,6 +6,7 @@
 #include "core/AudioSyncAnalyzer.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "core/KeyframeEngine.hpp"
+#include "core/LocaleSafeText.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -17,8 +18,6 @@ extern "C" {
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -124,9 +123,129 @@ int parseLuaErrorLine(std::string_view err) {
         ++endDigits;
     }
     if (endDigits > searchFrom && endDigits < err.size() && err[endDigits] == ':') {
-        return std::atoi(std::string(err.substr(searchFrom, endDigits - searchFrom)).c_str());
+        return core::parseIntInvariant(err.substr(searchFrom, endDigits - searchFrom)).value_or(-1);
     }
     return -1;
+}
+
+bool isLuaBytecodeChunk(const char* data, size_t len) noexcept {
+    return data != nullptr && len > 0 && static_cast<unsigned char>(data[0]) == 0x1Bu;
+}
+
+// Loads a Lua text-only chunk, rejecting LuaJIT/Lua binary bytecode (0x1B LUA_SIGNATURE).
+int loadTextOnlyBuffer(lua_State* L, std::string_view src, const char* chunkName) {
+    if (isLuaBytecodeChunk(src.data(), src.size())) {
+        lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+        return LUA_ERRSYNTAX;
+    }
+    return luaL_loadbuffer(L, src.data(), src.size(), chunkName);
+}
+
+int luaSafeLoadstring(lua_State* L) {
+    size_t len = 0;
+    const char* src = luaL_checklstring(L, 1, &len);
+    const char* chunkName = luaL_optstring(L, 2, src);
+    if (isLuaBytecodeChunk(src, len)) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+        return 2;
+    }
+    if (luaL_loadbuffer(L, src, len, chunkName) != 0) {
+        lua_pushnil(L);
+        lua_insert(L, -2);
+        return 2;
+    }
+    return 1;
+}
+
+int luaSafeLoad(lua_State* L) {
+    // Lua 5.1: load(func [, chunkname])
+    // Lua 5.2 / LuaJIT: load(ld [, source [, mode [, env]]])
+    // Enforce text-only mode ('t') so binary bytecode chunks can never bypass the sandbox.
+    if (!lua_isnoneornil(L, 3)) {
+        size_t modeLen = 0;
+        const char* modeStr = luaL_checklstring(L, 3, &modeLen);
+        const std::string_view mode(modeStr, modeLen);
+        if (mode.find('b') != std::string_view::npos || mode.find('t') == std::string_view::npos) {
+            lua_pushnil(L);
+            lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+            return 2;
+        }
+    }
+
+    std::string sourceBuf;
+    const char* chunkName = "=(load)";
+
+    if (lua_isstring(L, 1)) {
+        size_t len = 0;
+        const char* src = lua_tolstring(L, 1, &len);
+        chunkName = luaL_optstring(L, 2, src ? src : "=(load)");
+        if (src && len > 0) {
+            sourceBuf.assign(src, len);
+        }
+    } else if (lua_isfunction(L, 1)) {
+        chunkName = luaL_optstring(L, 2, "=(load)");
+        constexpr size_t kMaxChunkBytes = 16u * 1024u * 1024u;
+        while (true) {
+            lua_pushvalue(L, 1);
+            if (lua_pcall(L, 0, 1, 0) != 0) {
+                lua_pushnil(L);
+                lua_insert(L, -2);
+                return 2;
+            }
+            if (lua_isnil(L, -1)) {
+                lua_pop(L, 1);
+                break;
+            }
+            if (!lua_isstring(L, -1)) {
+                lua_pop(L, 1);
+                lua_pushnil(L);
+                lua_pushliteral(L, "reader function must return a string");
+                return 2;
+            }
+            size_t partLen = 0;
+            const char* part = lua_tolstring(L, -1, &partLen);
+            if (partLen == 0) {
+                lua_pop(L, 1);
+                break;
+            }
+            if (sourceBuf.empty() && isLuaBytecodeChunk(part, partLen)) {
+                lua_pop(L, 1);
+                lua_pushnil(L);
+                lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+                return 2;
+            }
+            if (sourceBuf.size() + partLen > kMaxChunkBytes) {
+                lua_pop(L, 1);
+                lua_pushnil(L);
+                lua_pushliteral(L, "chunk exceeds maximum sandbox size");
+                return 2;
+            }
+            sourceBuf.append(part, partLen);
+            lua_pop(L, 1);
+        }
+    } else {
+        return luaL_argerror(L, 1, "string or function expected");
+    }
+
+    if (isLuaBytecodeChunk(sourceBuf.data(), sourceBuf.size())) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "attempt to load a binary chunk (mode is 't')");
+        return 2;
+    }
+
+    if (luaL_loadbuffer(L, sourceBuf.data(), sourceBuf.size(), chunkName) != 0) {
+        lua_pushnil(L);
+        lua_insert(L, -2);
+        return 2;
+    }
+
+    if (!lua_isnoneornil(L, 4)) {
+        luaL_checktype(L, 4, LUA_TTABLE);
+        lua_pushvalue(L, 4);
+        lua_setfenv(L, -2);
+    }
+    return 1;
 }
 
 std::string formatLuaDebugArgs(lua_State* L, int startArg, int& outLevel) {
@@ -819,9 +938,9 @@ int luaTakariColor(lua_State* L) {
         if (s) {
             std::string sv(s);
             if (sv.size() >= 7 && sv[0] == '#') {
-                const int r = static_cast<int>(std::strtol(sv.substr(1, 2).c_str(), nullptr, 16));
-                const int g = static_cast<int>(std::strtol(sv.substr(3, 2).c_str(), nullptr, 16));
-                const int b = static_cast<int>(std::strtol(sv.substr(5, 2).c_str(), nullptr, 16));
+                const int r = core::parseIntInvariant(std::string_view(sv).substr(1, 2), 16).value_or(0);
+                const int g = core::parseIntInvariant(std::string_view(sv).substr(3, 2), 16).value_or(0);
+                const int b = core::parseIntInvariant(std::string_view(sv).substr(5, 2), 16).value_or(0);
                 const core::AssColor col{static_cast<uint8_t>(std::clamp(r, 0, 255)),
                                          static_cast<uint8_t>(std::clamp(g, 0, 255)),
                                          static_cast<uint8_t>(std::clamp(b, 0, 255)), 0};
@@ -852,9 +971,9 @@ int luaTakariStyleColor(lua_State* L) {
         if (s) {
             std::string sv(s);
             if (sv.size() >= 7 && sv[0] == '#') {
-                const int r = static_cast<int>(std::strtol(sv.substr(1, 2).c_str(), nullptr, 16));
-                const int g = static_cast<int>(std::strtol(sv.substr(3, 2).c_str(), nullptr, 16));
-                const int b = static_cast<int>(std::strtol(sv.substr(5, 2).c_str(), nullptr, 16));
+                const int r = core::parseIntInvariant(std::string_view(sv).substr(1, 2), 16).value_or(0);
+                const int g = core::parseIntInvariant(std::string_view(sv).substr(3, 2), 16).value_or(0);
+                const int b = core::parseIntInvariant(std::string_view(sv).substr(5, 2), 16).value_or(0);
                 const core::AssColor col{static_cast<uint8_t>(std::clamp(r, 0, 255)),
                                          static_cast<uint8_t>(std::clamp(g, 0, 255)),
                                          static_cast<uint8_t>(std::clamp(b, 0, 255)),
@@ -1109,6 +1228,7 @@ core::AudioFeatureView makeAudioFeatureView(const AudioFeaturesSnapshot& snap) n
     v.spectrogramBins = snap.spectrogramBins;
     v.spectrogramColsPerSecond = snap.spectrogramColsPerSecond;
     v.spectrogramData = snap.spectrogramData;
+    v.sampleRateHz = snap.sampleRateHz > 0 ? snap.sampleRateHz : 16000;
     return v;
 }
 
@@ -1135,13 +1255,36 @@ int luaTakariAudioRms(lua_State* L) {
     return 1;
 }
 
-int luaTakariAudioBand(lua_State* L) {
+int luaTakariAudioPeak(lua_State* L) {
     auto* ctx = getRunContext(L);
     const int64_t ms = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
-    const char* band = luaL_optstring(L, 2, "vocal");
+    const int64_t winMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 2, 40.0)));
     if (ctx && ctx->host) {
         if (const auto* snap = ctx->host->audioFeatures()) {
             const auto view = makeAudioFeatureView(*snap);
+            lua_pushnumber(L, core::sampleAudioPeak(view, ms, winMs));
+            return 1;
+        }
+    }
+    lua_pushnumber(L, 0.0);
+    return 1;
+}
+
+int luaTakariAudioBand(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t ms = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
+    if (ctx && ctx->host) {
+        if (const auto* snap = ctx->host->audioFeatures()) {
+            const auto view = makeAudioFeatureView(*snap);
+            // Support both takari.audio.band(ms, loHz, hiHz) and takari.audio.band(ms, "bass"|"mid"|"high"|"vocal")
+            if (lua_type(L, 2) == LUA_TNUMBER) {
+                const double loHz = lua_tonumber(L, 2);
+                const double nyquistHz = static_cast<double>(view.sampleRateHz > 0 ? view.sampleRateHz : 16000) * 0.5;
+                const double hiHz = luaL_optnumber(L, 3, nyquistHz);
+                lua_pushnumber(L, core::sampleAudioBandEnergyHz(view, ms, loHz, hiHz));
+                return 1;
+            }
+            const char* band = luaL_optstring(L, 2, "vocal");
             lua_pushnumber(L, core::sampleAudioBandEnergy(view, ms, band ? band : "vocal"));
             return 1;
         }
@@ -1181,6 +1324,33 @@ int luaTakariAudioOnsets(lua_State* L) {
     return 1;
 }
 
+int luaTakariAudioBpm(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    const int64_t startMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 1, 0.0)));
+    const int64_t endMs = static_cast<int64_t>(std::llround(luaL_optnumber(L, 2, 0.0)));
+    if (ctx && ctx->host) {
+        if (const auto* snap = ctx->host->audioFeatures()) {
+            const auto view = makeAudioFeatureView(*snap);
+            lua_pushnumber(L, core::estimateAudioBpm(view, snap->onsetTimesMs, startMs, endMs));
+            return 1;
+        }
+    }
+    lua_pushnumber(L, 0.0);
+    return 1;
+}
+
+int luaTakariAudioDuration(lua_State* L) {
+    auto* ctx = getRunContext(L);
+    if (ctx && ctx->host) {
+        if (const auto* snap = ctx->host->audioFeatures()) {
+            lua_pushnumber(L, static_cast<lua_Number>(std::max<int64_t>(0, snap->durationMs)));
+            return 1;
+        }
+    }
+    lua_pushnumber(L, 0.0);
+    return 1;
+}
+
 void setupLuaEnvironment(
     lua_State* L,
     RunContext& ctx,
@@ -1202,6 +1372,10 @@ void setupLuaEnvironment(
     // Strip unsafe raw file loaders; replaced by sandboxed include()
     lua_pushnil(L); lua_setglobal(L, "dofile");
     lua_pushnil(L); lua_setglobal(L, "loadfile");
+
+    // Restrict load() and loadstring() to text-only chunks ('t' mode) to prevent bytecode injection
+    lua_pushcfunction(L, &luaSafeLoad); lua_setglobal(L, "load");
+    lua_pushcfunction(L, &luaSafeLoadstring); lua_setglobal(L, "loadstring");
 
     // Redirect print() to output log
     lua_pushcfunction(L, &luaPrint);
@@ -1270,8 +1444,11 @@ void setupLuaEnvironment(
     lua_newtable(L);
     lua_pushcfunction(L, &luaTakariAudioAvailable); lua_setfield(L, -2, "available");
     lua_pushcfunction(L, &luaTakariAudioRms); lua_setfield(L, -2, "rms");
+    lua_pushcfunction(L, &luaTakariAudioPeak); lua_setfield(L, -2, "peak");
     lua_pushcfunction(L, &luaTakariAudioBand); lua_setfield(L, -2, "band");
     lua_pushcfunction(L, &luaTakariAudioOnsets); lua_setfield(L, -2, "onsets");
+    lua_pushcfunction(L, &luaTakariAudioBpm); lua_setfield(L, -2, "bpm");
+    lua_pushcfunction(L, &luaTakariAudioDuration); lua_setfield(L, -2, "duration");
     lua_setfield(L, -2, "audio");
 
     lua_setglobal(L, "takari");
@@ -1287,11 +1464,11 @@ std::pair<int, int> resolvePlayRes(const core::AssDocument& doc) {
     int rx = 1920;
     int ry = 1080;
     if (const auto sx = doc.scriptInfo("PlayResX")) {
-        const int v = std::atoi(sx->c_str());
+        const int v = core::parseIntInvariant(*sx).value_or(0);
         if (v > 0) rx = v;
     }
     if (const auto sy = doc.scriptInfo("PlayResY")) {
-        const int v = std::atoi(sy->c_str());
+        const int v = core::parseIntInvariant(*sy).value_or(0);
         if (v > 0) ry = v;
     }
     return {rx, ry};
@@ -1414,9 +1591,7 @@ void syncLegacyTablesBack(lua_State* L, core::AssDocument& doc, LuaExecutionResu
 std::string generateAssVectorShape(std::string_view shapeKind, double radiusPx) {
     const double r = std::clamp(std::isfinite(radiusPx) ? radiusPx : 12.0, 1.0, 500.0);
     auto fmt = [](double v) -> std::string {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.1f", v);
-        return std::string(buf);
+        return core::formatDoubleInvariant(v, 1, false);
     };
 
     if (shapeKind == "square") {
@@ -1845,7 +2020,7 @@ LuaScriptMetadata inspectLuaScript(std::string_view scriptSource, const LuaRunOp
     lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
 
     const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_inspect") : options.chunkName);
-    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0) {
+    if (loadTextOnlyBuffer(L, scriptSource, chunk.c_str()) != 0) {
         const char* err = lua_tostring(L, -1);
         meta.errorMessage = err ? err : "Lua syntax error";
         releaseRefs(L, ctx);
@@ -1921,7 +2096,7 @@ LuaValidationResult validateLuaMacro(
     lua_sethook(L, &watchdogHook, LUA_MASKCOUNT, 50000);
 
     const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_validate") : options.chunkName);
-    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0 ||
+    if (loadTextOnlyBuffer(L, scriptSource, chunk.c_str()) != 0 ||
         lua_pcall(L, 0, 0, 0) != 0) {
         const char* err = lua_tostring(L, -1);
         out.enabled = false;
@@ -2037,8 +2212,8 @@ LuaExecutionResult runLuaScript(
 
     const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_lua_script") : options.chunkName);
 
-    // 1. Load & execute top-level chunk
-    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0) {
+    // 1. Load & execute top-level chunk (text-only; rejects binary bytecode)
+    if (loadTextOnlyBuffer(L, scriptSource, chunk.c_str()) != 0) {
         handleLuaError("Lua syntax error");
         return result;
     }
@@ -2196,7 +2371,7 @@ LuaExecutionResult runLuaFilter(
     };
 
     const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_lua_filter") : options.chunkName);
-    if (luaL_loadbuffer(L, scriptSource.data(), scriptSource.size(), chunk.c_str()) != 0 ||
+    if (loadTextOnlyBuffer(L, scriptSource, chunk.c_str()) != 0 ||
         lua_pcall(L, 0, 0, 0) != 0) {
         const char* err = lua_tostring(L, -1);
         result.errorMessage = err ? err : "Lua filter load error";

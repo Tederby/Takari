@@ -1,10 +1,10 @@
 #include "core/QcAnalyzer.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
 #include <map>
-#include <sstream>
 
 namespace aegicut::core {
 
@@ -22,9 +22,7 @@ int countWrappedLines(std::string_view text) {
 }
 
 std::string formatDecimal(double v, int prec = 1) {
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(prec) << v;
-    return oss.str();
+    return formatDoubleInvariant(v, prec, false);
 }
 
 int maxLineCplUtf8(std::string_view text) {

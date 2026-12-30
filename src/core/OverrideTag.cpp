@@ -1,9 +1,10 @@
 #include "core/OverrideTag.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 
 namespace aegicut::core {
 
@@ -21,39 +22,11 @@ constexpr std::array<std::string_view, 57> kKnownTags = {
 };
 
 std::string formatNumber(double value) {
-    if (!std::isfinite(value)) {
-        return "0";
-    }
-    if (std::abs(value - std::round(value)) < 1e-4) {
-        char buf[32];
-        const int len = std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(std::llround(value)));
-        return std::string(buf, static_cast<size_t>(len > 0 ? len : 0));
-    }
-    char buf[48];
-    const int len = std::snprintf(buf, sizeof(buf), "%.2f", value);
-    std::string out(buf, static_cast<size_t>(len > 0 ? len : 0));
-    while (!out.empty() && out.back() == '0') {
-        out.pop_back();
-    }
-    if (!out.empty() && out.back() == '.') {
-        out.pop_back();
-    }
-    return out;
+    return formatDoubleInvariant(value, 2);
 }
 
 std::optional<double> parseDouble(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
-    if (sv.empty()) {
-        return std::nullopt;
-    }
-    std::string tmp(sv);
-    char* endPtr = nullptr;
-    const double val = std::strtod(tmp.c_str(), &endPtr);
-    if (endPtr == tmp.c_str()) {
-        return std::nullopt;
-    }
-    return val;
+    return parseDoubleInvariant(sv);
 }
 
 bool parseParenDoubles(std::string_view val, std::vector<double>& out) {
@@ -277,14 +250,22 @@ std::string AssRichText::plainText() const {
     return out;
 }
 
-std::optional<std::string> AssRichText::findTagValue(std::string_view tagName) const {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return std::nullopt;
+size_t AssRichText::leadingOverrideBlockCount() const noexcept {
+    size_t count = 0;
+    while (count < m_segments.size() && m_segments[count].isOverrideBlock) {
+        ++count;
     }
+    return count;
+}
+
+std::optional<std::string> AssRichText::findTagValue(std::string_view tagName) const {
+    const size_t leadCount = leadingOverrideBlockCount();
     std::optional<std::string> found;
-    for (const auto& tag : m_segments.front().tags) {
-        if (!tag.isComment && tag.name == tagName) {
-            found = tag.value;
+    for (size_t s = 0; s < leadCount; ++s) {
+        for (const auto& tag : m_segments[s].tags) {
+            if (!tag.isComment && tag.name == tagName) {
+                found = tag.value;
+            }
         }
     }
     return found;
@@ -292,12 +273,12 @@ std::optional<std::string> AssRichText::findTagValue(std::string_view tagName) c
 
 std::vector<std::string> AssRichText::findAllTagValues(std::string_view tagName) const {
     std::vector<std::string> out;
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return out;
-    }
-    for (const auto& tag : m_segments.front().tags) {
-        if (!tag.isComment && tag.name == tagName) {
-            out.push_back(tag.value);
+    const size_t leadCount = leadingOverrideBlockCount();
+    for (size_t s = 0; s < leadCount; ++s) {
+        for (const auto& tag : m_segments[s].tags) {
+            if (!tag.isComment && tag.name == tagName) {
+                out.push_back(tag.value);
+            }
         }
     }
     return out;
@@ -314,29 +295,68 @@ TextSegment& AssRichText::ensureLeadingOverrideBlock() {
     return m_segments.front();
 }
 
-void AssRichText::setTag(std::string_view tagName, std::string_view value) {
-    auto& block = ensureLeadingOverrideBlock();
-    // Update the LAST matching tag and erase any earlier duplicates so libass, findTagValue(),
-    // and setTag() always agree 100% (prevents duplicate tags like {\bord2\bord5} ignoring edits).
-    size_t lastIdx = std::string::npos;
-    for (size_t i = 0; i < block.tags.size(); ++i) {
-        if (!block.tags[i].isComment && block.tags[i].name == tagName) {
-            lastIdx = i;
+TextSegment& AssRichText::ensureLastLeadingOverrideBlock() {
+    const size_t leadCount = leadingOverrideBlockCount();
+    if (leadCount > 0) {
+        return m_segments[leadCount - 1];
+    }
+    return ensureLeadingOverrideBlock();
+}
+
+void AssRichText::eraseEmptyLeadingBlocks(size_t maxCheckCount) {
+    const size_t limit = std::min(maxCheckCount, m_segments.size());
+    for (size_t i = limit; i-- > 0;) {
+        if (m_segments[i].isOverrideBlock && m_segments[i].dirty && m_segments[i].tags.empty()) {
+            m_segments.erase(m_segments.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
-    if (lastIdx != std::string::npos) {
-        block.tags[lastIdx].value = std::string(value);
-        block.tags[lastIdx].raw.clear();
-        // Erase earlier duplicates while keeping the updated tag at its position
-        for (size_t i = lastIdx; i-- > 0;) {
-            if (!block.tags[i].isComment && block.tags[i].name == tagName) {
-                block.tags.erase(block.tags.begin() + static_cast<std::ptrdiff_t>(i));
+}
+
+void AssRichText::setTag(std::string_view tagName, std::string_view value) {
+    const size_t leadCount = leadingOverrideBlockCount();
+    // Update the LAST matching tag across all contiguous leading override blocks and erase any
+    // earlier duplicates so libass, findTagValue(), and setTag() always agree 100% while
+    // preserving untouched leading blocks losslessly.
+    size_t lastSegIdx = std::string::npos;
+    size_t lastTagIdx = std::string::npos;
+    for (size_t s = 0; s < leadCount; ++s) {
+        const auto& tags = m_segments[s].tags;
+        for (size_t i = 0; i < tags.size(); ++i) {
+            if (!tags[i].isComment && tags[i].name == tagName) {
+                lastSegIdx = s;
+                lastTagIdx = i;
             }
         }
-        block.dirty = true;
+    }
+
+    if (lastSegIdx != std::string::npos) {
+        auto& targetBlock = m_segments[lastSegIdx];
+        targetBlock.tags[lastTagIdx].value = std::string(value);
+        targetBlock.tags[lastTagIdx].raw.clear();
+        // Erase earlier duplicates in the target block
+        for (size_t i = lastTagIdx; i-- > 0;) {
+            if (!targetBlock.tags[i].isComment && targetBlock.tags[i].name == tagName) {
+                targetBlock.tags.erase(targetBlock.tags.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+        targetBlock.dirty = true;
+
+        // Erase any earlier duplicates in preceding leading blocks
+        for (size_t s = 0; s < lastSegIdx; ++s) {
+            auto& blk = m_segments[s];
+            const size_t before = blk.tags.size();
+            std::erase_if(blk.tags, [tagName](const OverrideTag& t) {
+                return !t.isComment && t.name == tagName;
+            });
+            if (blk.tags.size() != before) {
+                blk.dirty = true;
+            }
+        }
+        eraseEmptyLeadingBlocks(lastSegIdx);
         return;
     }
 
+    auto& block = ensureLastLeadingOverrideBlock();
     OverrideTag newTag;
     newTag.isComment = false;
     newTag.name = std::string(tagName);
@@ -346,7 +366,7 @@ void AssRichText::setTag(std::string_view tagName, std::string_view value) {
 }
 
 void AssRichText::appendTag(std::string_view tagName, std::string_view value) {
-    auto& block = ensureLeadingOverrideBlock();
+    auto& block = ensureLastLeadingOverrideBlock();
     OverrideTag newTag;
     newTag.isComment = false;
     newTag.name = std::string(tagName);
@@ -356,30 +376,34 @@ void AssRichText::appendTag(std::string_view tagName, std::string_view value) {
 }
 
 std::optional<std::string> AssRichText::findCommentMetadata(std::string_view prefix) const {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return std::nullopt;
-    }
-    for (const auto& tag : m_segments.front().tags) {
-        if (tag.isComment && tag.value.size() >= prefix.size() &&
-            std::string_view(tag.value).substr(0, prefix.size()) == prefix) {
-            return tag.value.substr(prefix.size());
+    const size_t leadCount = leadingOverrideBlockCount();
+    for (size_t s = 0; s < leadCount; ++s) {
+        for (const auto& tag : m_segments[s].tags) {
+            if (tag.isComment && tag.value.size() >= prefix.size() &&
+                std::string_view(tag.value).substr(0, prefix.size()) == prefix) {
+                return tag.value.substr(prefix.size());
+            }
         }
     }
     return std::nullopt;
 }
 
 void AssRichText::setCommentMetadata(std::string_view prefix, std::string_view payload) {
-    auto& block = ensureLeadingOverrideBlock();
+    const size_t leadCount = leadingOverrideBlockCount();
     const std::string full = std::string(prefix) + std::string(payload);
-    for (auto& tag : block.tags) {
-        if (tag.isComment && tag.value.size() >= prefix.size() &&
-            std::string_view(tag.value).substr(0, prefix.size()) == prefix) {
-            tag.value = full;
-            tag.raw = full;
-            block.dirty = true;
-            return;
+    for (size_t s = 0; s < leadCount; ++s) {
+        auto& block = m_segments[s];
+        for (auto& tag : block.tags) {
+            if (tag.isComment && tag.value.size() >= prefix.size() &&
+                std::string_view(tag.value).substr(0, prefix.size()) == prefix) {
+                tag.value = full;
+                tag.raw = full;
+                block.dirty = true;
+                return;
+            }
         }
     }
+    auto& block = ensureLeadingOverrideBlock();
     OverrideTag comment;
     comment.isComment = true;
     comment.value = full;
@@ -390,42 +414,44 @@ void AssRichText::setCommentMetadata(std::string_view prefix, std::string_view p
 }
 
 bool AssRichText::removeCommentMetadata(std::string_view prefix) {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return false;
+    const size_t leadCount = leadingOverrideBlockCount();
+    bool removed = false;
+    for (size_t s = 0; s < leadCount; ++s) {
+        auto& block = m_segments[s];
+        const size_t before = block.tags.size();
+        std::erase_if(block.tags, [prefix](const OverrideTag& t) {
+            return t.isComment && t.value.size() >= prefix.size() &&
+                   std::string_view(t.value).substr(0, prefix.size()) == prefix;
+        });
+        if (block.tags.size() != before) {
+            block.dirty = true;
+            removed = true;
+        }
     }
-    auto& block = m_segments.front();
-    const size_t before = block.tags.size();
-    std::erase_if(block.tags, [prefix](const OverrideTag& t) {
-        return t.isComment && t.value.size() >= prefix.size() &&
-               std::string_view(t.value).substr(0, prefix.size()) == prefix;
-    });
-    if (block.tags.size() == before) {
-        return false;
+    if (removed) {
+        eraseEmptyLeadingBlocks(leadCount);
     }
-    block.dirty = true;
-    if (block.tags.empty()) {
-        m_segments.erase(m_segments.begin());
-    }
-    return true;
+    return removed;
 }
 
 bool AssRichText::removeTag(std::string_view tagName) {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return false;
+    const size_t leadCount = leadingOverrideBlockCount();
+    bool removed = false;
+    for (size_t s = 0; s < leadCount; ++s) {
+        auto& block = m_segments[s];
+        const size_t before = block.tags.size();
+        std::erase_if(block.tags, [tagName](const OverrideTag& t) {
+            return !t.isComment && t.name == tagName;
+        });
+        if (block.tags.size() != before) {
+            block.dirty = true;
+            removed = true;
+        }
     }
-    auto& block = m_segments.front();
-    const size_t before = block.tags.size();
-    std::erase_if(block.tags, [tagName](const OverrideTag& t) {
-        return !t.isComment && t.name == tagName;
-    });
-    if (block.tags.size() == before) {
-        return false;
+    if (removed) {
+        eraseEmptyLeadingBlocks(leadCount);
     }
-    block.dirty = true;
-    if (block.tags.empty()) {
-        m_segments.erase(m_segments.begin());
-    }
-    return true;
+    return removed;
 }
 
 std::optional<std::pair<double, double>> AssRichText::pos() const {
@@ -474,13 +500,13 @@ void AssRichText::setScaleY(double sy) {
 }
 
 std::optional<double> AssRichText::rotationZ() const {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return std::nullopt;
-    }
+    const size_t leadCount = leadingOverrideBlockCount();
     std::optional<std::string> found;
-    for (const auto& tag : m_segments.front().tags) {
-        if (!tag.isComment && (tag.name == "frz" || tag.name == "fr")) {
-            found = tag.value;
+    for (size_t s = 0; s < leadCount; ++s) {
+        for (const auto& tag : m_segments[s].tags) {
+            if (!tag.isComment && (tag.name == "frz" || tag.name == "fr")) {
+                found = tag.value;
+            }
         }
     }
     return found ? parseDouble(*found) : std::nullopt;
@@ -680,13 +706,13 @@ void AssRichText::clearFade() {
 }
 
 std::optional<AssColor> AssRichText::primaryColor() const {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return std::nullopt;
-    }
+    const size_t leadCount = leadingOverrideBlockCount();
     std::optional<std::string> found;
-    for (const auto& tag : m_segments.front().tags) {
-        if (!tag.isComment && (tag.name == "1c" || tag.name == "c")) {
-            found = tag.value;
+    for (size_t s = 0; s < leadCount; ++s) {
+        for (const auto& tag : m_segments[s].tags) {
+            if (!tag.isComment && (tag.name == "1c" || tag.name == "c")) {
+                found = tag.value;
+            }
         }
     }
     return found ? AssColor::parse(*found) : std::nullopt;
@@ -729,23 +755,18 @@ std::optional<uint8_t> AssRichText::overallAlpha() const {
     if (!val || val->empty()) {
         return std::nullopt;
     }
-    std::string_view sv(*val);
+    std::string_view sv = trimAsciiWs(*val);
     if (sv.size() >= 2 && sv[0] == '&' && (sv[1] == 'H' || sv[1] == 'h')) {
         sv.remove_prefix(2);
     }
     if (!sv.empty() && sv.back() == '&') {
         sv.remove_suffix(1);
     }
-    if (sv.empty()) {
+    const auto parsed = parseUInt64Invariant(sv, 16);
+    if (!parsed) {
         return std::nullopt;
     }
-    std::string tmp(sv);
-    char* endPtr = nullptr;
-    const unsigned long parsed = std::strtoul(tmp.c_str(), &endPtr, 16);
-    if (endPtr == tmp.c_str()) {
-        return std::nullopt;
-    }
-    return static_cast<uint8_t>(parsed > 255ul ? 255ul : parsed);
+    return static_cast<uint8_t>(*parsed > 255u ? 255u : *parsed);
 }
 
 void AssRichText::setOverallAlpha(uint8_t alpha) {
@@ -837,15 +858,15 @@ void AssRichText::clearOrigin() {
 }
 
 std::optional<AssRectClip> AssRichText::rectClip() const {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return std::nullopt;
-    }
+    const size_t leadCount = leadingOverrideBlockCount();
     bool inv = false;
     std::optional<std::string> val;
-    for (const auto& tag : m_segments.front().tags) {
-        if (!tag.isComment && (tag.name == "clip" || tag.name == "iclip")) {
-            val = tag.value;
-            inv = (tag.name == "iclip");
+    for (size_t s = 0; s < leadCount; ++s) {
+        for (const auto& tag : m_segments[s].tags) {
+            if (!tag.isComment && (tag.name == "clip" || tag.name == "iclip")) {
+                val = tag.value;
+                inv = (tag.name == "iclip");
+            }
         }
     }
     if (!val) {
@@ -881,24 +902,25 @@ void AssRichText::clearRectClip() {
 }
 
 bool AssRichText::clearLeadingStyleOverrides() {
-    if (m_segments.empty() || !m_segments.front().isOverrideBlock) {
-        return false;
+    const size_t leadCount = leadingOverrideBlockCount();
+    bool removed = false;
+    for (size_t s = 0; s < leadCount; ++s) {
+        auto& block = m_segments[s];
+        const size_t before = block.tags.size();
+        std::erase_if(block.tags, [](const OverrideTag& t) {
+            if (t.isComment) return false;
+            const bool isKara = (t.name == "k" || t.name == "kf" || t.name == "K" || t.name == "ko" || t.name == "kt");
+            return !isKara;
+        });
+        if (block.tags.size() != before) {
+            block.dirty = true;
+            removed = true;
+        }
     }
-    auto& block = m_segments.front();
-    const size_t before = block.tags.size();
-    std::erase_if(block.tags, [](const OverrideTag& t) {
-        if (t.isComment) return false;
-        const bool isKara = (t.name == "k" || t.name == "kf" || t.name == "K" || t.name == "ko" || t.name == "kt");
-        return !isKara;
-    });
-    if (block.tags.size() == before) {
-        return false;
+    if (removed) {
+        eraseEmptyLeadingBlocks(leadCount);
     }
-    block.dirty = true;
-    if (block.tags.empty()) {
-        m_segments.erase(m_segments.begin());
-    }
-    return true;
+    return removed;
 }
 
 } // namespace aegicut::core

@@ -1,9 +1,10 @@
 #include "core/AudioSyncAnalyzer.hpp"
 
+#include "core/LocaleSafeText.hpp"
 #include "core/OverrideTag.hpp"
 
 #include <algorithm>
-#include <cctype>
+#include <array>
 #include <cmath>
 #include <numeric>
 
@@ -135,6 +136,31 @@ double sampleAudioRms(const AudioFeatureView& view, int64_t timeMs, int64_t wind
     return (n > 0) ? std::clamp(std::sqrt(sumSq / static_cast<double>(n)), 0.0, 1.0) : 0.0;
 }
 
+double sampleAudioPeak(const AudioFeatureView& view, int64_t timeMs, int64_t windowMs) noexcept {
+    if (!view.hasPeaks() || timeMs < 0) {
+        return 0.0;
+    }
+    const int64_t halfWin = std::max<int64_t>(0, windowMs / 2);
+    const int64_t t0 = std::max<int64_t>(0, timeMs - halfWin);
+    const int64_t t1 = timeMs + halfWin;
+    const size_t i0 = static_cast<size_t>((t0 * static_cast<int64_t>(view.peaksPerSecond)) / 1000);
+    const size_t i1 = std::min(
+        view.peakMax.size(),
+        std::max(i0 + 1, static_cast<size_t>((t1 * static_cast<int64_t>(view.peaksPerSecond)) / 1000) + 1)
+    );
+    if (i0 >= view.peakMax.size()) {
+        return 0.0;
+    }
+    double maxVal = 0.0;
+    for (size_t i = i0; i < i1; ++i) {
+        const double v = static_cast<double>(std::clamp(view.peakMax[i], 0.0f, 1.0f));
+        if (v > maxVal) {
+            maxVal = v;
+        }
+    }
+    return std::clamp(maxVal, 0.0, 1.0);
+}
+
 double sampleAudioBandEnergy(
     const AudioFeatureView& view,
     int64_t timeMs,
@@ -177,6 +203,141 @@ double sampleAudioBandEnergy(
         sum += static_cast<double>(view.spectrogramData[base + b]) / 255.0;
     }
     return std::clamp(sum / static_cast<double>(b1 - b0), 0.0, 1.0);
+}
+
+double sampleAudioBandEnergyHz(
+    const AudioFeatureView& view,
+    int64_t timeMs,
+    double loHz,
+    double hiHz
+) noexcept {
+    if (!view.hasSpectrogram() || timeMs < 0) {
+        return sampleAudioRms(view, timeMs, 40);
+    }
+    const size_t numCols = spectrogramColumnCount(view);
+    if (numCols == 0) {
+        return 0.0;
+    }
+    const size_t col = std::min(
+        numCols - 1,
+        static_cast<size_t>((timeMs * static_cast<int64_t>(view.spectrogramColsPerSecond)) / 1000)
+    );
+    const size_t bins = static_cast<size_t>(view.spectrogramBins);
+    const double nyquistHz = static_cast<double>(view.sampleRateHz > 0 ? view.sampleRateHz : 16000) * 0.5;
+    double lo = std::isfinite(loHz) ? loHz : 0.0;
+    double hi = std::isfinite(hiHz) ? hiHz : nyquistHz;
+    if (lo > hi) {
+        std::swap(lo, hi);
+    }
+    lo = std::clamp(lo, 0.0, nyquistHz);
+    hi = std::clamp(hi, lo, nyquistHz);
+
+    const double binsD = static_cast<double>(bins);
+    size_t b0 = static_cast<size_t>(std::floor((lo / nyquistHz) * binsD));
+    size_t b1 = static_cast<size_t>(std::ceil((hi / nyquistHz) * binsD));
+    b0 = std::min(b0, bins - 1);
+    b1 = std::clamp(b1, b0 + 1, bins);
+
+    const size_t base = col * bins;
+    double sum = 0.0;
+    for (size_t b = b0; b < b1; ++b) {
+        sum += static_cast<double>(view.spectrogramData[base + b]) / 255.0;
+    }
+    return std::clamp(sum / static_cast<double>(b1 - b0), 0.0, 1.0);
+}
+
+double estimateAudioBpm(
+    const AudioFeatureView& view,
+    std::span<const int64_t> precomputedOnsets,
+    int64_t startMs,
+    int64_t endMs
+) {
+    const int64_t effStart = std::max<int64_t>(0, startMs);
+    const int64_t effEnd = (endMs > effStart) ? endMs : view.durationMs;
+
+    std::vector<int64_t> onsets;
+    if (!precomputedOnsets.empty()) {
+        onsets.reserve(precomputedOnsets.size());
+        for (const int64_t t : precomputedOnsets) {
+            if (t >= effStart && (effEnd <= effStart || t <= effEnd)) {
+                onsets.push_back(t);
+            }
+        }
+    } else if (effEnd > effStart && (view.hasSpectrogram() || view.hasPeaks())) {
+        onsets = detectVocalOnsets(view, effStart, effEnd, 0.55, 80);
+    }
+
+    if (onsets.size() < 2) {
+        return 0.0;
+    }
+
+    // Inter-onset interval (IOI) histogram folded into musical octave [60, 180] BPM
+    constexpr int kMinBpm = 60;
+    constexpr int kMaxBpm = 180;
+    constexpr size_t kNumBins = static_cast<size_t>(kMaxBpm - kMinBpm + 1);
+    std::array<double, kNumBins> hist{};
+
+    struct SampledTempo {
+        double bpm{0.0};
+        double weight{0.0};
+    };
+    std::vector<SampledTempo> samples;
+    samples.reserve(onsets.size() * 4);
+
+    for (size_t i = 0; i < onsets.size(); ++i) {
+        const size_t maxJ = std::min(onsets.size(), i + 5);
+        for (size_t j = i + 1; j < maxJ; ++j) {
+            const int64_t dtMs = onsets[j] - onsets[i];
+            if (dtMs < 180 || dtMs > 2000) {
+                continue;
+            }
+            double bpm = 60000.0 / static_cast<double>(dtMs);
+            while (bpm < static_cast<double>(kMinBpm)) bpm *= 2.0;
+            while (bpm > static_cast<double>(kMaxBpm)) bpm *= 0.5;
+            if (bpm < static_cast<double>(kMinBpm) || bpm > static_cast<double>(kMaxBpm)) {
+                continue;
+            }
+            const double w = 1.0 / static_cast<double>(j - i);
+            samples.push_back(SampledTempo{bpm, w});
+
+            const int center = static_cast<int>(std::lround(bpm)) - kMinBpm;
+            for (int d = -2; d <= 2; ++d) {
+                const int idx = center + d;
+                if (idx >= 0 && static_cast<size_t>(idx) < kNumBins) {
+                    const double kernel = (d == 0) ? 1.0 : ((std::abs(d) == 1) ? 0.6 : 0.25);
+                    hist[static_cast<size_t>(idx)] += w * kernel;
+                }
+            }
+        }
+    }
+
+    if (samples.empty()) {
+        return 0.0;
+    }
+
+    size_t bestIdx = 0;
+    double bestScore = -1.0;
+    for (size_t i = 0; i < kNumBins; ++i) {
+        if (hist[i] > bestScore) {
+            bestScore = hist[i];
+            bestIdx = i;
+        }
+    }
+    if (bestScore <= 0.0) {
+        return 0.0;
+    }
+
+    const double peakBpm = static_cast<double>(kMinBpm + static_cast<int>(bestIdx));
+    double num = 0.0;
+    double den = 0.0;
+    for (const auto& s : samples) {
+        if (std::abs(s.bpm - peakBpm) <= 3.0) {
+            num += s.bpm * s.weight;
+            den += s.weight;
+        }
+    }
+    const double refined = (den > 0.0) ? (num / den) : peakBpm;
+    return std::round(refined * 10.0) / 10.0;
 }
 
 std::vector<int64_t> detectVocalOnsets(
@@ -537,10 +698,12 @@ std::string normalizeLyricForMatch(std::string_view rawAssText) {
         }
         const unsigned char c = static_cast<unsigned char>(plain[i]);
         if (c < 0x80u) {
-            if (std::isalnum(c)) {
-                out.push_back(static_cast<char>(std::tolower(c)));
+            const bool isAlnum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+            const bool isSpace = (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f');
+            if (isAlnum) {
+                out.push_back(toLowerAsciiChar(c));
                 lastWasSpace = false;
-            } else if (std::isspace(c)) {
+            } else if (isSpace) {
                 if (!lastWasSpace) {
                     out.push_back(' ');
                     lastWasSpace = true;

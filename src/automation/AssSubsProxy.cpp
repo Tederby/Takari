@@ -2,6 +2,7 @@
 
 #include "core/AssColor.hpp"
 #include "core/KaraokeEngine.hpp"
+#include "core/LocaleSafeText.hpp"
 #include "core/OverrideTag.hpp"
 
 extern "C" {
@@ -11,7 +12,6 @@ extern "C" {
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <set>
 
@@ -22,11 +22,7 @@ namespace {
 constexpr const char* kSubsMetatableName = "takari.aegisub.subs";
 
 std::string toLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
+    return core::toLowerAscii(sv);
 }
 
 std::string getTableString(lua_State* L, int idx, const char* field, const std::string& def) {
@@ -196,7 +192,7 @@ std::vector<ParsedAegiKaraokeSyl> parseAegisubKaraokeData(std::string_view rawTe
                 } else {
                     flushPendingTags(leadingPrefix);
                 }
-                const int cs = std::max(0, std::atoi(tag.value.c_str()));
+                const int cs = std::max(0, core::parseIntInvariant(tag.value).value_or(0));
                 cursorMs = static_cast<int64_t>(cs) * 10;
             } else if (isK) {
                 if (startedFirstSyl) {
@@ -211,7 +207,7 @@ std::vector<ParsedAegiKaraokeSyl> parseAegisubKaraokeData(std::string_view rawTe
                     }
                     startedFirstSyl = true;
                 }
-                const int cs = std::max(0, std::atoi(tag.value.c_str()));
+                const int cs = std::max(0, core::parseIntInvariant(tag.value).value_or(0));
                 const int64_t durMs = static_cast<int64_t>(cs) * 10;
                 current.durationMs = durMs;
                 current.startMs = cursorMs;
@@ -903,8 +899,8 @@ int AssSubsProxy::luaScriptResolution(lua_State* L) {
     for (const auto& e : self->m_entries) {
         if (e.kind == EntryKind::Info) {
             const std::string k = toLowerAscii(e.infoKey);
-            if (k == "playresx") rx = std::atoi(e.infoValue.c_str());
-            else if (k == "playresy") ry = std::atoi(e.infoValue.c_str());
+            if (k == "playresx") rx = core::parseIntInvariant(e.infoValue).value_or(0);
+            else if (k == "playresy") ry = core::parseIntInvariant(e.infoValue).value_or(0);
         }
     }
     if (rx <= 0 && ry <= 0) {

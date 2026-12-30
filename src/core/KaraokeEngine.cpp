@@ -1,11 +1,10 @@
 #include "core/KaraokeEngine.hpp"
 
+#include "core/LocaleSafeText.hpp"
 #include "core/OverrideTag.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
-#include <cstdlib>
 
 namespace aegicut::core {
 
@@ -16,12 +15,12 @@ bool isAsciiAlpha(unsigned char c) noexcept {
 }
 
 bool isAsciiVowel(unsigned char c) noexcept {
-    const unsigned char lc = static_cast<unsigned char>(std::tolower(c));
+    const char lc = toLowerAsciiChar(c);
     return lc == 'a' || lc == 'e' || lc == 'i' || lc == 'o' || lc == 'u';
 }
 
 char toLowerAscii(unsigned char c) noexcept {
-    return static_cast<char>(std::tolower(c));
+    return toLowerAsciiChar(c);
 }
 
 bool isWhitespaceOrPunct(unsigned char c) noexcept {
@@ -457,7 +456,7 @@ std::vector<KaraokeSyllable> parseKaraokeSyllables(std::string_view rawAssText) 
                         // Empty syllable before consecutive \k tag
                         syllables.push_back(KaraokeSyllable{"", pendingDur, pendingType});
                     }
-                    pendingDur = std::atoi(tag.value.c_str());
+                    pendingDur = parseIntInvariant(tag.value).value_or(0);
                     pendingType = parseTagType(tag.name);
                     hasPendingTag = true;
                 }

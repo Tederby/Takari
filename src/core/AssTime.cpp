@@ -1,21 +1,13 @@
 #include "core/AssTime.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <charconv>
 #include <cstdio>
 
 namespace aegicut::core {
 
 namespace {
-
-std::string_view trimView(std::string_view s) noexcept {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
-        s.remove_prefix(1);
-    }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
-        s.remove_suffix(1);
-    }
-    return s;
-}
 
 bool parseUInt(std::string_view sv, int64_t& out) noexcept {
     if (sv.empty()) {
@@ -56,7 +48,7 @@ bool parseFractionMs(std::string_view fracStr, int64_t& msOut) noexcept {
 } // namespace
 
 std::optional<AssTime> AssTime::parse(std::string_view text) noexcept {
-    text = trimView(text);
+    text = trimAsciiWs(text);
     const auto c1 = text.find(':');
     if (c1 == std::string_view::npos) {
         return std::nullopt;
@@ -89,7 +81,7 @@ std::optional<AssTime> AssTime::parse(std::string_view text) noexcept {
 }
 
 std::optional<AssTime> AssTime::parseFlexible(std::string_view text) noexcept {
-    text = trimView(text);
+    text = trimAsciiWs(text);
     if (text.empty()) {
         return std::nullopt;
     }

@@ -1,37 +1,82 @@
 #include "core/AssDocument.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace aegicut::core {
 
 namespace {
 
-std::string trimCopy(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
+uint64_t currentProcessId() noexcept {
+#ifdef _WIN32
+    return static_cast<uint64_t>(GetCurrentProcessId());
+#else
+    return static_cast<uint64_t>(getpid());
+#endif
 }
 
-std::string toLowerCopy(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
+std::filesystem::path makeSiblingTempPath(const std::filesystem::path& targetPath) {
+    static std::atomic<uint64_t> s_tempCounter{0};
+    const uint64_t seq = s_tempCounter.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t pid = currentProcessId();
+    std::filesystem::path tmp = targetPath;
+    tmp += ".takari.tmp." + std::to_string(pid) + "." + std::to_string(seq);
+    return tmp;
 }
 
-bool startsWithCaseInsensitive(std::string_view str, std::string_view prefix) {
-    if (str.size() < prefix.size()) {
+bool replaceFileAtomically(
+    const std::filesystem::path& tempPath,
+    const std::filesystem::path& targetPath,
+    std::string* errorOut
+) {
+#ifdef _WIN32
+    constexpr DWORD kFlags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (MoveFileExW(tempPath.c_str(), targetPath.c_str(), kFlags) != 0) {
+            return true;
+        }
+        const DWORD err = GetLastError();
+        if ((err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) && attempt < 3) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        if (errorOut) {
+            *errorOut = "Failed to atomically replace target file (Win32 error " +
+                        std::to_string(static_cast<unsigned long>(err)) + ")";
+        }
         return false;
     }
-    return toLowerCopy(str.substr(0, prefix.size())) == toLowerCopy(prefix);
+    return false;
+#else
+    std::error_code ec;
+    std::filesystem::rename(tempPath, targetPath, ec);
+    if (ec) {
+        if (errorOut) {
+            *errorOut = "Failed to atomically replace target file: " + ec.message();
+        }
+        return false;
+    }
+    return true;
+#endif
 }
 
 std::vector<std::string> parseFormatFields(std::string_view line) {
@@ -45,31 +90,22 @@ std::vector<std::string> parseFormatFields(std::string_view line) {
     while (start <= payload.size()) {
         const size_t comma = payload.find(',', start);
         if (comma == std::string_view::npos) {
-            fields.push_back(trimCopy(payload.substr(start)));
+            fields.emplace_back(trimAsciiWs(payload.substr(start)));
             break;
         }
-        fields.push_back(trimCopy(payload.substr(start, comma - start)));
+        fields.emplace_back(trimAsciiWs(payload.substr(start, comma - start)));
         start = comma + 1;
     }
     return fields;
 }
 
 bool isEventPrefix(std::string_view line) {
-    return startsWithCaseInsensitive(line, "Dialogue:") ||
-           startsWithCaseInsensitive(line, "Comment:") ||
-           startsWithCaseInsensitive(line, "Picture:") ||
-           startsWithCaseInsensitive(line, "Sound:") ||
-           startsWithCaseInsensitive(line, "Movie:") ||
-           startsWithCaseInsensitive(line, "Command:");
-}
-
-std::filesystem::path pathFromUtf8(std::string_view utf8Path) {
-    std::u8string u8;
-    u8.reserve(utf8Path.size());
-    for (const char c : utf8Path) {
-        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(c)));
-    }
-    return std::filesystem::path(std::move(u8));
+    return startsWithAsciiInsensitive(line, "Dialogue:") ||
+           startsWithAsciiInsensitive(line, "Comment:") ||
+           startsWithAsciiInsensitive(line, "Picture:") ||
+           startsWithAsciiInsensitive(line, "Sound:") ||
+           startsWithAsciiInsensitive(line, "Movie:") ||
+           startsWithAsciiInsensitive(line, "Command:");
 }
 
 std::vector<SectionLine>::iterator insertPosBeforeTrailingBlanks(std::vector<SectionLine>& lines) {
@@ -142,13 +178,13 @@ AssDocument AssDocument::parse(std::string_view content) {
             line.remove_suffix(1);
         }
 
-        const std::string trimmed = trimCopy(line);
+        const std::string_view trimmed = trimAsciiWs(line);
         if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
             AssSection sec;
             sec.header = std::string(line);
             doc.m_sections.push_back(std::move(sec));
             currentSection = &doc.m_sections.back();
-            currentHeaderLower = toLowerCopy(trimmed);
+            currentHeaderLower = toLowerAscii(trimmed);
             if (currentHeaderLower == "[v4 styles]") {
                 doc.m_isV4Plus = false;
             } else if (currentHeaderLower == "[v4+ styles]") {
@@ -175,10 +211,10 @@ AssDocument AssDocument::parse(std::string_view content) {
             const size_t colon = line.find(':');
             if (colon != std::string_view::npos) {
                 sline.kind = SectionLineKind::KeyValue;
-                sline.key = trimCopy(line.substr(0, colon));
-                sline.value = trimCopy(line.substr(colon + 1));
-                if (currentHeaderLower == "[script info]" && toLowerCopy(sline.key) == "scripttype") {
-                    const std::string valLower = toLowerCopy(sline.value);
+                sline.key = std::string(trimAsciiWs(line.substr(0, colon)));
+                sline.value = std::string(trimAsciiWs(line.substr(colon + 1)));
+                if (currentHeaderLower == "[script info]" && toLowerAscii(sline.key) == "scripttype") {
+                    const std::string valLower = toLowerAscii(sline.value);
                     if (valLower == "v4.00") {
                         doc.m_isV4Plus = false;
                     } else if (valLower == "v4.00+") {
@@ -193,10 +229,10 @@ AssDocument AssDocument::parse(std::string_view content) {
         }
 
         if (currentHeaderLower == "[v4+ styles]" || currentHeaderLower == "[v4 styles]") {
-            if (startsWithCaseInsensitive(trimmed, "Format:")) {
+            if (startsWithAsciiInsensitive(trimmed, "Format:")) {
                 sline.kind = SectionLineKind::Format;
                 currentSection->formatFields = parseFormatFields(line);
-            } else if (startsWithCaseInsensitive(trimmed, "Style:")) {
+            } else if (startsWithAsciiInsensitive(trimmed, "Style:")) {
                 const bool isV4Plus = (currentHeaderLower == "[v4+ styles]");
                 doc.m_styles.push_back(AssStyle::parseLine(line, currentSection->formatFields, isV4Plus));
                 sline.kind = SectionLineKind::StyleRef;
@@ -209,7 +245,7 @@ AssDocument AssDocument::parse(std::string_view content) {
         }
 
         if (currentHeaderLower == "[events]") {
-            if (startsWithCaseInsensitive(trimmed, "Format:")) {
+            if (startsWithAsciiInsensitive(trimmed, "Format:")) {
                 sline.kind = SectionLineKind::Format;
                 currentSection->formatFields = parseFormatFields(line);
             } else if (isEventPrefix(trimmed)) {
@@ -240,7 +276,7 @@ std::string AssDocument::serialize() const {
 
     for (const auto& sec : m_sections) {
         outLines.push_back(sec.header);
-        const std::string headerLower = toLowerCopy(trimCopy(sec.header));
+        const std::string headerLower = toLowerAscii(trimAsciiWs(sec.header));
         const bool isV4Plus = (headerLower != "[v4 styles]");
 
         for (const auto& line : sec.lines) {
@@ -303,18 +339,53 @@ std::optional<AssDocument> AssDocument::loadFromFile(const std::string& path, st
 }
 
 bool AssDocument::saveToFile(const std::string& path, std::string* errorOut) const {
-    std::ofstream ofs(pathFromUtf8(path), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) {
+    if (path.empty()) {
         if (errorOut) {
-            *errorOut = "Failed to open file for writing: " + path;
+            *errorOut = "Empty target path for saving ASS file.";
         }
         return false;
     }
+
+    const std::filesystem::path targetPath = pathFromUtf8(path);
+    const std::filesystem::path tempPath = makeSiblingTempPath(targetPath);
     const std::string data = serialize();
-    ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
-    if (!ofs.good()) {
+
+    {
+        std::ofstream ofs(tempPath, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            if (errorOut) {
+                *errorOut = "Failed to open temporary file for writing: " + path;
+            }
+            return false;
+        }
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            std::error_code rmEc;
+            std::filesystem::remove(tempPath, rmEc);
+            if (errorOut) {
+                *errorOut = "Failed while writing temporary file for: " + path;
+            }
+            return false;
+        }
+        ofs.close();
+        if (ofs.fail()) {
+            std::error_code rmEc;
+            std::filesystem::remove(tempPath, rmEc);
+            if (errorOut) {
+                *errorOut = "Failed while closing temporary file for: " + path;
+            }
+            return false;
+        }
+    }
+
+    std::string replaceErr;
+    if (!replaceFileAtomically(tempPath, targetPath, &replaceErr)) {
+        std::error_code rmEc;
+        std::filesystem::remove(tempPath, rmEc);
         if (errorOut) {
-            *errorOut = "Failed while writing file: " + path;
+            *errorOut = replaceErr + " (" + path + ")";
         }
         return false;
     }
@@ -323,7 +394,7 @@ bool AssDocument::saveToFile(const std::string& path, std::string* errorOut) con
 
 AssSection* AssDocument::findSection(std::string_view headerLower) noexcept {
     for (auto& sec : m_sections) {
-        if (toLowerCopy(trimCopy(sec.header)) == headerLower) {
+        if (toLowerAscii(trimAsciiWs(sec.header)) == headerLower) {
             return &sec;
         }
     }
@@ -332,7 +403,7 @@ AssSection* AssDocument::findSection(std::string_view headerLower) noexcept {
 
 const AssSection* AssDocument::findSection(std::string_view headerLower) const noexcept {
     for (const auto& sec : m_sections) {
-        if (toLowerCopy(trimCopy(sec.header)) == headerLower) {
+        if (toLowerAscii(trimAsciiWs(sec.header)) == headerLower) {
             return &sec;
         }
     }
@@ -340,7 +411,7 @@ const AssSection* AssDocument::findSection(std::string_view headerLower) const n
 }
 
 AssSection& AssDocument::ensureSection(std::string_view header) {
-    const std::string lower = toLowerCopy(trimCopy(header));
+    const std::string lower = toLowerAscii(trimAsciiWs(header));
     if (auto* sec = findSection(lower)) {
         return *sec;
     }
@@ -361,9 +432,9 @@ std::optional<std::string> AssDocument::scriptInfo(std::string_view key) const {
     if (!sec) {
         return std::nullopt;
     }
-    const std::string target = toLowerCopy(key);
+    const std::string target = toLowerAscii(key);
     for (const auto& line : sec->lines) {
-        if (line.kind == SectionLineKind::KeyValue && toLowerCopy(line.key) == target) {
+        if (line.kind == SectionLineKind::KeyValue && toLowerAscii(line.key) == target) {
             return line.value;
         }
     }
@@ -372,9 +443,9 @@ std::optional<std::string> AssDocument::scriptInfo(std::string_view key) const {
 
 void AssDocument::setScriptInfo(std::string_view key, std::string_view value) {
     auto& sec = ensureSection("[Script Info]");
-    const std::string target = toLowerCopy(key);
+    const std::string target = toLowerAscii(key);
     for (auto& line : sec.lines) {
-        if (line.kind == SectionLineKind::KeyValue && toLowerCopy(line.key) == target) {
+        if (line.kind == SectionLineKind::KeyValue && toLowerAscii(line.key) == target) {
             line.value = std::string(value);
             line.dirty = true;
             return;
@@ -395,9 +466,9 @@ std::optional<std::string> AssDocument::projectGarbage(std::string_view key) con
     if (!sec) {
         return std::nullopt;
     }
-    const std::string target = toLowerCopy(key);
+    const std::string target = toLowerAscii(key);
     for (const auto& line : sec->lines) {
-        if (line.kind == SectionLineKind::KeyValue && toLowerCopy(line.key) == target) {
+        if (line.kind == SectionLineKind::KeyValue && toLowerAscii(line.key) == target) {
             return line.value;
         }
     }
@@ -406,9 +477,9 @@ std::optional<std::string> AssDocument::projectGarbage(std::string_view key) con
 
 void AssDocument::setProjectGarbage(std::string_view key, std::string_view value) {
     auto& sec = ensureSection("[Aegisub Project Garbage]");
-    const std::string target = toLowerCopy(key);
+    const std::string target = toLowerAscii(key);
     for (auto& line : sec.lines) {
-        if (line.kind == SectionLineKind::KeyValue && toLowerCopy(line.key) == target) {
+        if (line.kind == SectionLineKind::KeyValue && toLowerAscii(line.key) == target) {
             line.value = std::string(value);
             line.dirty = true;
             return;
@@ -470,7 +541,7 @@ bool AssDocument::renameStyle(size_t index, std::string_view newName, bool updat
     if (index >= m_styles.size()) {
         return false;
     }
-    const std::string trimmed = trimCopy(newName);
+    const std::string trimmed(trimAsciiWs(newName));
     if (trimmed.empty()) {
         return false;
     }
@@ -527,7 +598,7 @@ std::optional<size_t> AssDocument::duplicateStyle(size_t index, std::string_view
     if (index >= m_styles.size()) {
         return std::nullopt;
     }
-    std::string candidate = trimCopy(newName);
+    std::string candidate(trimAsciiWs(newName));
     if (candidate.empty()) {
         candidate = m_styles[index].name + " Copy";
     }

@@ -1,6 +1,7 @@
 #include "automation/LuaStdLib.hpp"
 
 #include "automation/LuaBundledAegisub.hpp"
+#include "core/LocaleSafeText.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -37,12 +38,7 @@ AutomationHost* getStdLibHost(lua_State* L) {
 }
 
 std::filesystem::path utf8ToPath(std::string_view utf8) {
-    std::u8string u8;
-    u8.reserve(utf8.size());
-    for (const char c : utf8) {
-        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(c)));
-    }
-    return std::filesystem::path(std::move(u8));
+    return core::pathFromUtf8(utf8);
 }
 
 std::optional<std::string> readTextFileUtf8(const std::filesystem::path& p) {
@@ -826,6 +822,9 @@ int luaInclude(lua_State* L) {
     }
 
     const std::string chunkName = "@" + filename;
+    if (!src->empty() && static_cast<unsigned char>((*src)[0]) == 0x1Bu) {
+        return luaL_error(L, "attempt to load a binary chunk (mode is 't'): '%s'", filename.c_str());
+    }
     if (luaL_loadbuffer(L, src->data(), src->size(), chunkName.c_str()) != 0) {
         return lua_error(L);
     }
@@ -852,6 +851,9 @@ int luaRequireIncludeSearcher(lua_State* L) {
 
     for (const auto& cand : candidates) {
         if (const auto src = resolveIncludeSource(L, cand)) {
+            if (!src->empty() && static_cast<unsigned char>((*src)[0]) == 0x1Bu) {
+                return luaL_error(L, "attempt to load a binary chunk (mode is 't'): '%s'", cand.c_str());
+            }
             const std::string chunkName = "@" + cand;
             if (luaL_loadbuffer(L, src->data(), src->size(), chunkName.c_str()) != 0) {
                 return lua_error(L);

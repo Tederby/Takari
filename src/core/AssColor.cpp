@@ -1,26 +1,14 @@
 #include "core/AssColor.hpp"
 
+#include "core/LocaleSafeText.hpp"
+
 #include <charconv>
 #include <cstdio>
 
 namespace aegicut::core {
 
-namespace {
-
-std::string_view trimColor(std::string_view s) noexcept {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
-        s.remove_prefix(1);
-    }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
-        s.remove_suffix(1);
-    }
-    return s;
-}
-
-} // namespace
-
 std::optional<AssColor> AssColor::parse(std::string_view text) noexcept {
-    text = trimColor(text);
+    text = trimAsciiWs(text);
     if (text.empty()) {
         return std::nullopt;
     }

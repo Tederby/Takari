@@ -6,6 +6,7 @@
 #include <QMetaObject>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QSaveFile>
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -87,8 +88,11 @@ void MpvVideoWidget::initMpvHandle() {
     if (m_mpv) {
         return;
     }
-    // libmpv requires C numeric locale (critical on non-English Windows locales)
-    std::setlocale(LC_NUMERIC, "C");
+    // libmpv requires C numeric locale (main.cpp sets it before UI startup; avoid redundant mutation).
+    const char* currentNumericLocale = std::setlocale(LC_NUMERIC, nullptr);
+    if (!currentNumericLocale || std::strcmp(currentNumericLocale, "C") != 0) {
+        std::setlocale(LC_NUMERIC, "C");
+    }
 
     m_mpv = mpv_create();
     if (!m_mpv) {
@@ -578,34 +582,43 @@ void MpvVideoWidget::applyPendingSubtitle() {
         return;
     }
 
-    if (!m_liveAssTempFile) {
-        m_liveAssTempFile = std::make_unique<QTemporaryFile>(
+    // Double-/multi-buffered temp files + atomic QSaveFile commit prevent libmpv's background
+    // reader from ever observing a truncated or partially written .ass file during rapid edits.
+    const size_t slot = m_liveAssNextSlot;
+    auto& slotFile = m_liveAssTempFiles[slot];
+    if (!slotFile) {
+        slotFile = std::make_unique<QTemporaryFile>(
             QDir::tempPath() + QStringLiteral("/takari_live_XXXXXX.ass")
         );
-        m_liveAssTempFile->setAutoRemove(true);
-        if (!m_liveAssTempFile->open()) {
-            m_liveAssTempFile.reset();
+        slotFile->setAutoRemove(true);
+        if (!slotFile->open()) {
+            slotFile.reset();
             return;
         }
-        m_liveAssTempFile->close();
+        slotFile->close();
     }
 
-    QFile f(m_liveAssTempFile->fileName());
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    const QString targetPath = slotFile->fileName();
+    QSaveFile saveFile(targetPath);
+    if (!saveFile.open(QIODevice::WriteOnly)) {
         return;
     }
-    f.write(m_pendingAssUtf8);
-    f.close();
-
-    const QByteArray subPath = m_liveAssTempFile->fileName().toUtf8();
-    if (!m_subTrackAdded) {
-        const char* cmd[] = {"sub-add", subPath.constData(), "select", nullptr};
-        mpv_command_async(m_mpv, 0, cmd);
-        m_subTrackAdded = true;
-    } else {
-        const char* cmd[] = {"sub-reload", nullptr};
-        mpv_command_async(m_mpv, 0, cmd);
+    const qint64 written = saveFile.write(m_pendingAssUtf8);
+    if (written != static_cast<qint64>(m_pendingAssUtf8.size()) || !saveFile.commit()) {
+        saveFile.cancelWriting();
+        return;
     }
+
+    m_liveAssNextSlot = (slot + 1) % kLiveAssSlotCount;
+
+    const QByteArray subPath = targetPath.toUtf8();
+    if (m_subTrackAdded) {
+        const char* removeCmd[] = {"sub-remove", nullptr};
+        mpv_command_async(m_mpv, 0, removeCmd);
+    }
+    const char* addCmd[] = {"sub-add", subPath.constData(), "select", nullptr};
+    mpv_command_async(m_mpv, 0, addCmd);
+    m_subTrackAdded = true;
 }
 
 void MpvVideoWidget::setPaused(bool paused) {

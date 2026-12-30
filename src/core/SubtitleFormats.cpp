@@ -1,6 +1,7 @@
 #include "core/SubtitleFormats.hpp"
 
 #include "core/KaraokeEngine.hpp"
+#include "core/LocaleSafeText.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -8,7 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
+#include <locale>
 #include <map>
 #include <sstream>
 #include <vector>
@@ -17,13 +18,35 @@ namespace aegicut::core {
 
 namespace {
 
-std::filesystem::path utf8ToPath(std::string_view utf8Path) {
-    std::u8string u8;
-    u8.reserve(utf8Path.size());
-    for (const char c : utf8Path) {
-        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(c)));
+std::optional<int64_t> parseNonNegativeInt(std::string_view sv) noexcept {
+    const auto v = parseInt64Invariant(sv);
+    if (!v || *v < 0) {
+        return std::nullopt;
     }
-    return std::filesystem::path(std::move(u8));
+    return v;
+}
+
+std::optional<int64_t> parseFractionMsDigits(std::string_view frac) noexcept {
+    if (frac.empty()) {
+        return std::nullopt;
+    }
+    int64_t val = 0;
+    int digits = 0;
+    for (const char ch : frac) {
+        if (ch < '0' || ch > '9') {
+            break;
+        }
+        if (digits < 3) {
+            val = val * 10 + static_cast<int64_t>(ch - '0');
+            ++digits;
+        }
+    }
+    if (digits == 0) {
+        return std::nullopt;
+    }
+    if (digits == 1) val *= 100;
+    else if (digits == 2) val *= 10;
+    return val;
 }
 
 std::string formatSrtTime(int64_t ms, char decimalSep) {
@@ -43,62 +66,62 @@ std::string formatSrtTime(int64_t ms, char decimalSep) {
 }
 
 std::optional<int64_t> parseSrtTimestamp(std::string_view sv) {
-    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
-    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+    sv = trimAsciiWs(sv);
     // Strip optional trailing VTT cue settings after whitespace
     if (const size_t sp = sv.find_first_of(" \t"); sp != std::string_view::npos) {
         sv = sv.substr(0, sp);
     }
-    int h = 0, m = 0, s = 0, ms = 0;
-    std::string copy(sv);
-    for (char& c : copy) {
-        if (c == ',') c = '.';
+    if (sv.empty()) {
+        return std::nullopt;
     }
-    auto parseFractionMs = [](const std::string& str) -> std::optional<int> {
-        const size_t dot = str.rfind('.');
-        if (dot == std::string::npos || dot + 1 >= str.size()) {
+
+    // Handle TTML seconds suffix (e.g. "1.5s" or "12s") locale-independently
+    if (sv.back() == 's' && sv.find(':') == std::string_view::npos) {
+        if (const auto secs = parseDoubleInvariant(sv.substr(0, sv.size() - 1)); secs && *secs >= 0.0) {
+            return static_cast<int64_t>(std::llround(*secs * 1000.0));
+        }
+        return std::nullopt;
+    }
+
+    // Split optional fractional part ('.' or ',')
+    size_t fracSep = sv.find('.');
+    if (fracSep == std::string_view::npos) {
+        fracSep = sv.find(',');
+    }
+    const std::string_view mainPart = (fracSep == std::string_view::npos) ? sv : sv.substr(0, fracSep);
+    int64_t ms = 0;
+    if (fracSep != std::string_view::npos) {
+        const auto frac = parseFractionMsDigits(sv.substr(fracSep + 1));
+        if (!frac) {
             return std::nullopt;
         }
-        int val = 0;
-        int digits = 0;
-        for (size_t i = dot + 1; i < str.size(); ++i) {
-            const unsigned char ch = static_cast<unsigned char>(str[i]);
-            if (!std::isdigit(ch)) {
-                break;
-            }
-            if (digits < 3) {
-                val = val * 10 + static_cast<int>(ch - '0');
-                ++digits;
-            }
-        }
-        if (digits == 0) {
+        ms = *frac;
+    }
+
+    const size_t c1 = mainPart.find(':');
+    if (c1 == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const size_t c2 = mainPart.find(':', c1 + 1);
+    if (c2 != std::string_view::npos) {
+        // HH:MM:SS[.mmm]
+        const auto h = parseNonNegativeInt(mainPart.substr(0, c1));
+        const auto m = parseNonNegativeInt(mainPart.substr(c1 + 1, c2 - c1 - 1));
+        const auto s = parseNonNegativeInt(mainPart.substr(c2 + 1));
+        if (!h || !m || !s) {
             return std::nullopt;
         }
-        if (digits == 1) val *= 100;
-        else if (digits == 2) val *= 10;
-        return val;
-    };
-    if (std::sscanf(copy.c_str(), "%d:%d:%d.%d", &h, &m, &s, &ms) == 4) {
-        if (const auto frac = parseFractionMs(copy); frac.has_value()) {
-            ms = *frac;
-        }
-        return static_cast<int64_t>(h) * 3600000 + static_cast<int64_t>(m) * 60000 +
-               static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
+        return (*h) * 3600000 + (*m) * 60000 + (*s) * 1000 + ms;
     }
-    if (std::sscanf(copy.c_str(), "%d:%d.%d", &m, &s, &ms) == 3) {
-        if (const auto frac = parseFractionMs(copy); frac.has_value()) {
-            ms = *frac;
+
+    // MM:SS.mmm (WebVTT short form requires fractional part)
+    if (fracSep != std::string_view::npos) {
+        const auto m = parseNonNegativeInt(mainPart.substr(0, c1));
+        const auto s = parseNonNegativeInt(mainPart.substr(c1 + 1));
+        if (!m || !s) {
+            return std::nullopt;
         }
-        return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
-    }
-    if (std::sscanf(copy.c_str(), "%d:%d:%d", &h, &m, &s) == 3) {
-        return static_cast<int64_t>(h) * 3600000 + static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000;
-    }
-    if (!copy.empty() && copy.back() == 's') {
-        double secs = 0.0;
-        if (std::sscanf(copy.c_str(), "%lf", &secs) == 1 && secs >= 0.0) {
-            return static_cast<int64_t>(std::llround(secs * 1000.0));
-        }
+        return (*m) * 60000 + (*s) * 1000 + ms;
     }
     return std::nullopt;
 }
@@ -157,22 +180,30 @@ std::string formatLrcTime(int64_t ms) {
 }
 
 std::optional<int64_t> parseLrcBracketTime(std::string_view token) {
-    int m = 0, s = 0, frac = 0;
-    if (std::sscanf(std::string(token).c_str(), "%d:%d.%d", &m, &s, &frac) == 3) {
-        const size_t dot = token.find('.');
-        const size_t digits = (dot != std::string_view::npos) ? (token.size() - dot - 1) : 2;
-        int ms = frac;
-        if (digits == 1) ms = frac * 100;
-        else if (digits == 2) ms = frac * 10;
-        else if (digits > 3) {
-            while (ms >= 1000) ms /= 10;
+    token = trimAsciiWs(token);
+    const size_t colon = token.find(':');
+    if (colon == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto m = parseNonNegativeInt(token.substr(0, colon));
+    if (!m) {
+        return std::nullopt;
+    }
+    const std::string_view rest = token.substr(colon + 1);
+    const size_t dot = rest.find('.');
+    if (dot != std::string_view::npos) {
+        const auto s = parseNonNegativeInt(rest.substr(0, dot));
+        const auto ms = parseFractionMsDigits(rest.substr(dot + 1));
+        if (!s || !ms) {
+            return std::nullopt;
         }
-        return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000 + static_cast<int64_t>(ms);
+        return (*m) * 60000 + (*s) * 1000 + (*ms);
     }
-    if (std::sscanf(std::string(token).c_str(), "%d:%d", &m, &s) == 2) {
-        return static_cast<int64_t>(m) * 60000 + static_cast<int64_t>(s) * 1000;
+    const auto s = parseNonNegativeInt(rest);
+    if (!s) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    return (*m) * 60000 + (*s) * 1000;
 }
 
 std::string replaceAssLineBreaks(std::string text) {
@@ -257,10 +288,7 @@ std::string stripHtmlTagsForSrtImport(std::string_view text) {
         if (text[i] == '<') {
             const size_t close = text.find('>', i + 1);
             if (close != std::string_view::npos) {
-                std::string tag(text.substr(i + 1, close - i - 1));
-                std::transform(tag.begin(), tag.end(), tag.begin(), [](unsigned char c) {
-                    return static_cast<char>(std::tolower(c));
-                });
+                const std::string tag = toLowerAscii(text.substr(i + 1, close - i - 1));
                 if (tag == "i") out += "{\\i1}";
                 else if (tag == "/i") out += "{\\i0}";
                 else if (tag == "b") out += "{\\b1}";
@@ -344,6 +372,7 @@ AssDocument importFromSrt(std::string_view srtContent) {
 
 std::string exportToSrt(const AssDocument& doc) {
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
     size_t seq = 1;
     for (const auto& ev : doc.events()) {
         if (ev.type != AssEventType::Dialogue) {
@@ -382,6 +411,8 @@ std::string exportToVtt(const AssDocument& doc) {
 std::string exportToYouTubeYtt(const AssDocument& doc) {
     std::ostringstream head;
     std::ostringstream body;
+    head.imbue(std::locale::classic());
+    body.imbue(std::locale::classic());
 
     head << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
          << "<timedtext format=\"3\">\n"
@@ -646,18 +677,18 @@ AssDocument importFromMicroDvdSub(std::string_view subContent, double defaultFps
         const size_t c2 = ln.find('}', c1 + 2);
         if (c2 == std::string::npos) continue;
 
-        long long startFrame = 0;
-        long long endFrame = 0;
-        if (std::sscanf(ln.substr(1, c1 - 1).c_str(), "%lld", &startFrame) != 1 ||
-            std::sscanf(ln.substr(c1 + 2, c2 - c1 - 2).c_str(), "%lld", &endFrame) != 1) {
+        const auto startOpt = parseInt64Invariant(std::string_view(ln).substr(1, c1 - 1));
+        const auto endOpt = parseInt64Invariant(std::string_view(ln).substr(c1 + 2, c2 - c1 - 2));
+        if (!startOpt || !endOpt) {
             continue;
         }
+        const int64_t startFrame = *startOpt;
+        const int64_t endFrame = *endOpt;
         std::string body = ln.substr(c2 + 1);
         // Optional MicroDVD FPS declaration line: {1}{1}25.000
         if (startFrame == 1 && endFrame == 1) {
-            double parsedFps = 0.0;
-            if (std::sscanf(body.c_str(), "%lf", &parsedFps) == 1 && parsedFps > 5.0 && parsedFps < 240.0) {
-                fps = parsedFps;
+            if (const auto parsedFps = parseDoubleInvariant(body); parsedFps && *parsedFps > 5.0 && *parsedFps < 240.0) {
+                fps = *parsedFps;
                 continue;
             }
         }
@@ -878,10 +909,7 @@ AssDocument importFromTtml(std::string_view ttmlContent) {
             if (body[i] == '<') {
                 const size_t gt = body.find('>', i + 1);
                 if (gt != std::string_view::npos) {
-                    std::string tag(body.substr(i + 1, gt - i - 1));
-                    std::transform(tag.begin(), tag.end(), tag.begin(), [](unsigned char c) {
-                        return static_cast<char>(std::tolower(c));
-                    });
+                    const std::string tag = toLowerAscii(body.substr(i + 1, gt - i - 1));
                     if (tag.rfind("br", 0) == 0) text += "\\N";
                     i = gt;
                     continue;
@@ -982,7 +1010,7 @@ AssDocument importSubtitleByExtension(
 }
 
 bool writeUtf8TextFile(const std::string& path, std::string_view content, std::string* errorOut) {
-    std::ofstream ofs(utf8ToPath(path), std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(pathFromUtf8(path), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
         if (errorOut) *errorOut = "Could not open file for writing: " + path;
         return false;
@@ -996,7 +1024,7 @@ bool writeUtf8TextFile(const std::string& path, std::string_view content, std::s
 }
 
 std::optional<std::string> readUtf8TextFile(const std::string& path, std::string* errorOut) {
-    std::ifstream ifs(utf8ToPath(path), std::ios::binary);
+    std::ifstream ifs(pathFromUtf8(path), std::ios::binary);
     if (!ifs.is_open()) {
         if (errorOut) *errorOut = "Could not open file for reading: " + path;
         return std::nullopt;
