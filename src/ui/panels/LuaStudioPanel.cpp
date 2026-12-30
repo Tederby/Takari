@@ -3,12 +3,22 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QRegularExpression>
+#include <QScrollBar>
 #include <QSplitter>
+#include <QStyle>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextDocument>
+#include <QTime>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace aegicut::ui {
 
@@ -104,7 +114,7 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     m_targetLabel = new QLabel(QStringLiteral("Target: 1 selected line"), this);
     m_targetLabel->setObjectName(QStringLiteral("subtleLabel"));
     m_targetLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_targetLabel->setFixedHeight(17);
+    m_targetLabel->setFixedHeight(19);
     root->addWidget(m_targetLabel);
 
     // Main 2-Mode Tab Widget + Collapsible Console Splitter
@@ -140,20 +150,120 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
 
     m_apiRefBtn = new QPushButton(QStringLiteral("API Quick Ref"), codePage);
     m_apiRefBtn->setProperty("compact", true);
+    m_apiRefBtn->setToolTip(QStringLiteral("Insert aegisub.*, takari.*, and subs.* API calls (Ctrl+Space autocomplete, Ctrl+/ toggle comment)"));
     connect(m_apiRefBtn, &QPushButton::clicked, this, &LuaStudioPanel::showApiReferenceMenu);
 
-    auto* hintLbl = new QLabel(QStringLiteral("Ctrl+Space Complete • Ctrl+/ Comment • F5 Preview • Ctrl+Enter Apply"), codePage);
-    hintLbl->setObjectName(QStringLiteral("subtleLabel"));
-    hintLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    auto* findBtn = new QPushButton(QStringLiteral("Find"), codePage);
+    findBtn->setProperty("compact", true);
+    findBtn->setToolTip(QStringLiteral("Toggle inline Find / Replace (Ctrl+F / Ctrl+H)"));
+    connect(findBtn, &QPushButton::clicked, this, [this]() {
+        if (m_findBar && m_findBar->isVisible()) {
+            closeFindBar();
+        } else {
+            openFindBar(false);
+        }
+    });
 
+    snipBtn->setToolTip(QStringLiteral("Insert reusable Lua/Takari code snippets"));
     snippetRow->addWidget(snipBtn);
     snippetRow->addWidget(m_apiRefBtn);
-    snippetRow->addSpacing(4);
-    snippetRow->addWidget(hintLbl, 1);
+    snippetRow->addWidget(findBtn);
+    snippetRow->addStretch();
     codeLayout->addLayout(snippetRow);
+
+    // Inline toggleable Find / Replace strip (hidden by default so minimumSizeHint stays compact)
+    m_findBar = new QWidget(codePage);
+    auto* findBarLayout = new QVBoxLayout(m_findBar);
+    findBarLayout->setContentsMargins(0, 2, 0, 2);
+    findBarLayout->setSpacing(3);
+
+    auto* findRow = new QHBoxLayout();
+    findRow->setContentsMargins(0, 0, 0, 0);
+    findRow->setSpacing(3);
+
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setPlaceholderText(QStringLiteral("Find in script..."));
+    m_findEdit->setClearButtonEnabled(true);
+    m_findEdit->installEventFilter(this);
+
+    m_findCaseBtn = new QPushButton(QStringLiteral("Aa"), m_findBar);
+    m_findCaseBtn->setProperty("compact", true);
+    m_findCaseBtn->setCheckable(true);
+    m_findCaseBtn->setFixedWidth(28);
+    m_findCaseBtn->setToolTip(QStringLiteral("Match Case"));
+
+    auto* findPrevBtn = new QPushButton(QStringLiteral("▲"), m_findBar);
+    findPrevBtn->setProperty("compact", true);
+    findPrevBtn->setFixedWidth(24);
+    findPrevBtn->setToolTip(QStringLiteral("Previous Match (Shift+Enter)"));
+
+    auto* findNextBtn = new QPushButton(QStringLiteral("▼"), m_findBar);
+    findNextBtn->setProperty("compact", true);
+    findNextBtn->setFixedWidth(24);
+    findNextBtn->setToolTip(QStringLiteral("Next Match (Enter)"));
+
+    m_findMatchLabel = new QLabel(QString(), m_findBar);
+    m_findMatchLabel->setObjectName(QStringLiteral("subtleLabel"));
+    m_findMatchLabel->setMinimumWidth(36);
+    m_findMatchLabel->setAlignment(Qt::AlignCenter);
+
+    m_toggleReplaceBtn = new QPushButton(QStringLiteral("Repl"), m_findBar);
+    m_toggleReplaceBtn->setProperty("compact", true);
+    m_toggleReplaceBtn->setCheckable(true);
+    m_toggleReplaceBtn->setToolTip(QStringLiteral("Show Replace Row (Ctrl+H)"));
+
+    auto* closeFindBtn = new QPushButton(QStringLiteral("×"), m_findBar);
+    closeFindBtn->setProperty("compact", true);
+    closeFindBtn->setFixedWidth(22);
+    closeFindBtn->setToolTip(QStringLiteral("Close Find Bar (Esc)"));
+
+    findRow->addWidget(m_findEdit, 1);
+    findRow->addWidget(m_findCaseBtn);
+    findRow->addWidget(findPrevBtn);
+    findRow->addWidget(findNextBtn);
+    findRow->addWidget(m_findMatchLabel);
+    findRow->addWidget(m_toggleReplaceBtn);
+    findRow->addWidget(closeFindBtn);
+    findBarLayout->addLayout(findRow);
+
+    m_replaceRowWidget = new QWidget(m_findBar);
+    auto* replRow = new QHBoxLayout(m_replaceRowWidget);
+    replRow->setContentsMargins(0, 0, 0, 0);
+    replRow->setSpacing(3);
+
+    m_replaceEdit = new QLineEdit(m_replaceRowWidget);
+    m_replaceEdit->setPlaceholderText(QStringLiteral("Replace with..."));
+    m_replaceEdit->installEventFilter(this);
+
+    auto* replaceOneBtn = new QPushButton(QStringLiteral("Replace"), m_replaceRowWidget);
+    replaceOneBtn->setProperty("compact", true);
+    auto* replaceAllBtn = new QPushButton(QStringLiteral("All"), m_replaceRowWidget);
+    replaceAllBtn->setProperty("compact", true);
+    replaceAllBtn->setToolTip(QStringLiteral("Replace All occurrences (single undo step)"));
+
+    replRow->addWidget(m_replaceEdit, 1);
+    replRow->addWidget(replaceOneBtn);
+    replRow->addWidget(replaceAllBtn);
+    m_replaceRowWidget->setVisible(false);
+    findBarLayout->addWidget(m_replaceRowWidget);
+
+    m_findBar->setVisible(false);
+    codeLayout->addWidget(m_findBar);
+
+    connect(m_findEdit, &QLineEdit::textChanged, this, [this]() { updateFindMatchCount(); });
+    connect(m_findEdit, &QLineEdit::returnPressed, this, [this]() { findInEditor(false); });
+    connect(m_findCaseBtn, &QPushButton::toggled, this, [this]() { updateFindMatchCount(); });
+    connect(findPrevBtn, &QPushButton::clicked, this, [this]() { findInEditor(true); });
+    connect(findNextBtn, &QPushButton::clicked, this, [this]() { findInEditor(false); });
+    connect(m_toggleReplaceBtn, &QPushButton::toggled, m_replaceRowWidget, &QWidget::setVisible);
+    connect(closeFindBtn, &QPushButton::clicked, this, &LuaStudioPanel::closeFindBar);
+    connect(replaceOneBtn, &QPushButton::clicked, this, &LuaStudioPanel::replaceCurrentInEditor);
+    connect(replaceAllBtn, &QPushButton::clicked, this, &LuaStudioPanel::replaceAllInEditor);
+    connect(m_replaceEdit, &QLineEdit::returnPressed, this, &LuaStudioPanel::replaceCurrentInEditor);
 
     m_codeEditor = new LuaCodeEditor(codePage);
     m_codeEditor->setMinimumHeight(64);
+    m_codeEditor->setToolTip(QStringLiteral("Ctrl+Space Complete • Ctrl+/ Comment • Ctrl+F Find • Ctrl+H Replace • F5 Preview • Ctrl+Enter Apply"));
     codeLayout->addWidget(m_codeEditor, 1);
 
     // Tab 2: Power Visual Pipeline Builder
@@ -189,12 +299,14 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
 
     m_consoleEdit = new QPlainTextEdit(consolePanel);
     m_consoleEdit->setReadOnly(true);
+    m_consoleEdit->setMaximumBlockCount(400);
     QFont mono(QStringLiteral("JetBrains Mono"));
     mono.setStyleHint(QFont::Monospace);
     mono.setPointSize(9);
     m_consoleEdit->setFont(mono);
     m_consoleEdit->setMinimumHeight(44);
-    m_consoleEdit->setPlaceholderText(QStringLiteral("Lua logs, execution time, modified line count, and errors appear here."));
+    m_consoleEdit->setPlaceholderText(QStringLiteral("Lua logs, stack tracebacks (click frame to jump), execution time, and errors appear here."));
+    m_consoleEdit->viewport()->installEventFilter(this);
     consoleLayout->addWidget(m_consoleEdit, 1);
 
     splitter->addWidget(m_modeTabs);
@@ -219,6 +331,8 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     });
     connect(m_codeEditor, &LuaCodeEditor::previewShortcutRequested, this, &LuaStudioPanel::previewRequested);
     connect(m_codeEditor, &LuaCodeEditor::applyShortcutRequested, this, [this]() { emit applyRequested(false); });
+    connect(m_codeEditor, &LuaCodeEditor::findShortcutRequested, this, [this]() { openFindBar(false); });
+    connect(m_codeEditor, &LuaCodeEditor::replaceShortcutRequested, this, [this]() { openFindBar(true); });
 
     connect(m_modeTabs, &QTabWidget::currentChanged, this, [this](int idx) {
         if (idx == 0 && m_visualBuilder) {
@@ -295,7 +409,14 @@ void LuaStudioPanel::setConsoleExpanded(bool expanded) {
 void LuaStudioPanel::setTargetSummary(const QString& summaryText, bool hasWarning) {
     m_targetLabel->setText(summaryText);
     m_targetLabel->setToolTip(summaryText);
-    m_targetLabel->setStyleSheet(hasWarning ? QStringLiteral("color: #ffb224;") : QString());
+    const QString nextBadge = hasWarning ? QStringLiteral("warn") : QString();
+    if (m_targetLabel->property("badge").toString() != nextBadge) {
+        m_targetLabel->setProperty("badge", nextBadge);
+        if (m_targetLabel->style()) {
+            m_targetLabel->style()->unpolish(m_targetLabel);
+            m_targetLabel->style()->polish(m_targetLabel);
+        }
+    }
 }
 
 void LuaStudioPanel::replaceEditorTextUndoable(const QString& text) {
@@ -333,7 +454,7 @@ bool LuaStudioPanel::confirmOverwriteManualCode(const QString& incomingLua) {
     }
     m_statusBadge->setBadge(QStringLiteral("Code-Owned"), BadgeLevel::Warn);
     setConsoleExpanded(true);
-    m_consoleEdit->setPlainText(QStringLiteral(
+    appendConsoleEntry(QStringLiteral(
         "[GUARD] Code Mode contains manual Lua edits — Visual Builder output was not written over your code."
     ));
     return false;
@@ -377,7 +498,7 @@ void LuaStudioPanel::openScriptSource(
         m_titleLabel->setText(title);
         if (extracted.embeddedMetadataFound && extracted.codeModifiedManually) {
             setConsoleExpanded(true);
-            m_consoleEdit->setPlainText(QStringLiteral(
+            appendConsoleEntry(QStringLiteral(
                 "[INFO] File contains an embedded Takari Visual Recipe, but the Lua code was edited manually — opened in Code Mode."
             ));
         }
@@ -445,21 +566,72 @@ void LuaStudioPanel::insertParamsBoilerplate() {
     insertSnippetById(0);
 }
 
+int LuaStudioPanel::extractTracebackLine(const QString& text) {
+    // Strip optional leading console timestamp "[HH:mm:ss] " so clock colons are never mistaken for line numbers
+    static const QRegularExpression stampRe(QStringLiteral(R"(^\[\d{2}:\d{2}:\d{2}\]\s*)"));
+    QString cleaned = text;
+    cleaned.remove(stampRe);
+
+    static const QRegularExpression chunkRe(QStringLiteral(R"(\[string\s+"[^"]*"\]:(\d+):)"));
+    if (const auto m = chunkRe.match(cleaned); m.hasMatch()) {
+        bool ok = false;
+        const int line = m.captured(1).toInt(&ok);
+        if (ok && line > 0) return line;
+    }
+    static const QRegularExpression fileRe(QStringLiteral(R"((?:^|[\s\t])[^\s:][^:\r\n]*\.lua:(\d+):)"));
+    if (const auto m = fileRe.match(cleaned); m.hasMatch()) {
+        bool ok = false;
+        const int line = m.captured(1).toInt(&ok);
+        if (ok && line > 0) return line;
+    }
+    static const QRegularExpression genericRe(QStringLiteral(R"([^\d\s]:(\d+):(?:\s|$))"));
+    if (const auto m = genericRe.match(cleaned); m.hasMatch()) {
+        bool ok = false;
+        const int line = m.captured(1).toInt(&ok);
+        if (ok && line > 0) return line;
+    }
+    return -1;
+}
+
+void LuaStudioPanel::appendConsoleEntry(const QString& text) {
+    if (!m_consoleEdit || text.isEmpty()) return;
+    const QString stamped = QStringLiteral("[%1] %2")
+        .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), text);
+    m_consoleEdit->appendPlainText(stamped);
+    if (auto* sb = m_consoleEdit->verticalScrollBar()) {
+        sb->setValue(sb->maximum());
+    }
+}
+
 void LuaStudioPanel::displayExecutionResult(const automation::LuaExecutionResult& res, bool wasPreview) {
     setRunningState(false);
-    QString log = QString::fromStdString(res.outputLog);
+    QString log = QString::fromStdString(res.outputLog).trimmed();
     if (!res.ok) {
-        m_lastErrorLine = res.errorLine;
-        if (res.errorLine > 0) {
-            m_codeEditor->setErrorLine(res.errorLine);
+        const QString errMsg = QString::fromStdString(res.errorMessage).trimmed();
+        int errLine = res.errorLine;
+        if (errLine <= 0) {
+            for (const QString& frameLine : errMsg.split(QLatin1Char('\n'))) {
+                const int parsed = extractTracebackLine(frameLine);
+                if (parsed > 0) {
+                    errLine = parsed;
+                    break;
+                }
+            }
+        }
+        m_lastErrorLine = errLine;
+        if (errLine > 0) {
+            m_codeEditor->setErrorLine(errLine);
         }
         setConsoleExpanded(true);
-        if (!log.isEmpty()) log += QLatin1Char('\n');
-        log += QStringLiteral("[ERROR] %1").arg(QString::fromStdString(res.errorMessage));
-        m_consoleEdit->setPlainText(log);
+        QString entry;
+        if (!log.isEmpty()) {
+            entry += log + QLatin1Char('\n');
+        }
+        entry += QStringLiteral("[ERROR] %1").arg(errMsg);
+        appendConsoleEntry(entry);
         m_statusBadge->setBadge(QStringLiteral("Error"), BadgeLevel::Error);
         m_metricsLabel->setText(QStringLiteral("Error (line %1) • %2 ms")
-                                    .arg(res.errorLine > 0 ? QString::number(res.errorLine) : QStringLiteral("?"))
+                                    .arg(errLine > 0 ? QString::number(errLine) : QStringLiteral("?"))
                                     .arg(res.elapsedMs, 0, 'f', 1));
         return;
     }
@@ -469,6 +641,7 @@ void LuaStudioPanel::displayExecutionResult(const automation::LuaExecutionResult
     if (res.cancelled) {
         m_statusBadge->setBadge(QStringLiteral("Stopped"), BadgeLevel::Warn);
         m_metricsLabel->setText(QStringLiteral("Cancelled • %1 ms").arg(res.elapsedMs, 0, 'f', 1));
+        appendConsoleEntry(QStringLiteral("[STOPPED] Execution cancelled (%1 ms)").arg(res.elapsedMs, 0, 'f', 1));
         return;
     }
 
@@ -480,10 +653,13 @@ void LuaStudioPanel::displayExecutionResult(const automation::LuaExecutionResult
                                 .arg(res.elapsedMs, 0, 'f', 1)
                                 .arg(res.linesModified)
                                 .arg(res.stylesModified));
-    if (!log.isEmpty()) log += QLatin1Char('\n');
-    log += QStringLiteral("[%1] %2  (%3 ms)")
-               .arg(modeStr, QString::fromStdString(res.undoDescription), QString::number(res.elapsedMs, 'f', 1));
-    m_consoleEdit->setPlainText(log);
+    QString entry;
+    if (!log.isEmpty()) {
+        entry += log + QLatin1Char('\n');
+    }
+    entry += QStringLiteral("[%1] %2  (%3 ms)")
+                 .arg(modeStr, QString::fromStdString(res.undoDescription), QString::number(res.elapsedMs, 'f', 1));
+    appendConsoleEntry(entry);
 }
 
 void LuaStudioPanel::setRunningState(bool running, const QString& statusText) {
@@ -603,19 +779,182 @@ void LuaStudioPanel::showApiReferenceMenu() {
         QStringLiteral("takari.emit_fx(line, id) — Mark line as idempotent takari-lua:<id>"),
         QStringLiteral("takari.archive_source(line, id) — Archive source line as Comment"),
         QStringLiteral("takari.cleanup_fx(subs, id) — Remove previous FX & restore sources"),
-        QStringLiteral("takari.audio.rms(ms) — Normalized audio RMS loudness [0..1]"),
-        QStringLiteral("takari.audio.peak(ms) — Normalized audio peak amplitude [0..1]"),
-        QStringLiteral("takari.audio.band(ms, loHz, hiHz) — Spectral energy in frequency band"),
+        QStringLiteral("takari.audio.available() — Returns true if decoded audio features exist"),
+        QStringLiteral("takari.audio.duration() — Audio track duration in milliseconds"),
+        QStringLiteral("takari.audio.rms(ms, winMs) — Normalized audio RMS loudness [0..1]"),
+        QStringLiteral("takari.audio.peak(ms, winMs) — Normalized audio peak amplitude [0..1]"),
+        QStringLiteral("takari.audio.band(ms, loHz, hiHz) — Spectral energy in Hz band (or named band)"),
         QStringLiteral("takari.audio.onsets(startMs, endMs, sens) — Detected vocal/beat onset timestamps"),
-        QStringLiteral("takari.audio.bpm() — Estimated track BPM")
+        QStringLiteral("takari.audio.bpm(startMs, endMs) — Estimated track BPM")
     });
     menu.exec(m_apiRefBtn->mapToGlobal(QPoint(0, m_apiRefBtn->height())));
 }
 
 void LuaStudioPanel::handleConsoleClick() {
-    if (m_lastErrorLine > 0) {
+    int lineToJump = -1;
+    if (m_consoleEdit) {
+        const QString curLineText = m_consoleEdit->textCursor().block().text();
+        lineToJump = extractTracebackLine(curLineText);
+    }
+    if (lineToJump <= 0) {
+        lineToJump = m_lastErrorLine;
+    }
+    if (lineToJump > 0) {
         m_modeTabs->setCurrentIndex(0);
-        m_codeEditor->jumpToLine(m_lastErrorLine);
+        m_codeEditor->jumpToLine(lineToJump);
+    }
+}
+
+bool LuaStudioPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (m_consoleEdit && watched == m_consoleEdit->viewport() &&
+        event->type() == QEvent::MouseButtonRelease) {
+        const auto* me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::LeftButton && !m_consoleEdit->textCursor().hasSelection()) {
+            const QTextCursor tc = m_consoleEdit->cursorForPosition(me->position().toPoint());
+            const int parsedLine = extractTracebackLine(tc.block().text());
+            if (parsedLine > 0) {
+                m_modeTabs->setCurrentIndex(0);
+                m_codeEditor->jumpToLine(parsedLine);
+                return false;
+            }
+        }
+    }
+    if ((watched == m_findEdit || watched == m_replaceEdit) &&
+        event->type() == QEvent::KeyPress) {
+        const auto* ke = static_cast<QKeyEvent*>(event);
+        if (ke->key() == Qt::Key_Escape) {
+            closeFindBar();
+            return true;
+        }
+        if (watched == m_findEdit &&
+            (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
+            (ke->modifiers() & Qt::ShiftModifier)) {
+            findInEditor(true);
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void LuaStudioPanel::openFindBar(bool showReplace) {
+    if (!m_findBar || !m_findEdit || !m_codeEditor) return;
+    m_modeTabs->setCurrentIndex(0);
+    m_findBar->setVisible(true);
+    if (m_toggleReplaceBtn) {
+        m_toggleReplaceBtn->setChecked(showReplace);
+    }
+    if (m_replaceRowWidget) {
+        m_replaceRowWidget->setVisible(showReplace);
+    }
+    const QString sel = m_codeEditor->textCursor().selectedText();
+    if (!sel.isEmpty() && !sel.contains(QChar::ParagraphSeparator)) {
+        m_findEdit->setText(sel);
+    }
+    m_findEdit->setFocus();
+    m_findEdit->selectAll();
+    updateFindMatchCount();
+}
+
+void LuaStudioPanel::closeFindBar() {
+    if (!m_findBar) return;
+    m_findBar->setVisible(false);
+    if (m_codeEditor) {
+        m_codeEditor->setFocus();
+    }
+}
+
+void LuaStudioPanel::updateFindMatchCount() {
+    if (!m_findMatchLabel || !m_findEdit || !m_codeEditor) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) {
+        m_findMatchLabel->clear();
+        return;
+    }
+    const Qt::CaseSensitivity cs = (m_findCaseBtn && m_findCaseBtn->isChecked())
+        ? Qt::CaseSensitive
+        : Qt::CaseInsensitive;
+    const QString haystack = m_codeEditor->toPlainText();
+    int total = 0;
+    int currentIdx = 0;
+    const int selStart = m_codeEditor->textCursor().selectionStart();
+    qsizetype pos = haystack.indexOf(needle, 0, cs);
+    while (pos >= 0) {
+        ++total;
+        if (static_cast<int>(pos) == selStart) {
+            currentIdx = total;
+        }
+        pos = haystack.indexOf(needle, pos + std::max<qsizetype>(1, needle.size()), cs);
+    }
+    if (total == 0) {
+        m_findMatchLabel->setText(QStringLiteral("0/0"));
+    } else if (currentIdx > 0) {
+        m_findMatchLabel->setText(QStringLiteral("%1/%2").arg(currentIdx).arg(total));
+    } else {
+        m_findMatchLabel->setText(QStringLiteral("%1").arg(total));
+    }
+}
+
+void LuaStudioPanel::findInEditor(bool backward) {
+    if (!m_findEdit || !m_codeEditor) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) {
+        updateFindMatchCount();
+        return;
+    }
+    QTextDocument::FindFlags flags;
+    if (backward) flags |= QTextDocument::FindBackward;
+    if (m_findCaseBtn && m_findCaseBtn->isChecked()) flags |= QTextDocument::FindCaseSensitively;
+
+    if (!m_codeEditor->find(needle, flags)) {
+        // Wrap around document
+        QTextCursor wrapTc = m_codeEditor->textCursor();
+        wrapTc.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+        m_codeEditor->setTextCursor(wrapTc);
+        m_codeEditor->find(needle, flags);
+    }
+    m_codeEditor->centerCursor();
+    updateFindMatchCount();
+}
+
+void LuaStudioPanel::replaceCurrentInEditor() {
+    if (!m_findEdit || !m_replaceEdit || !m_codeEditor) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+
+    const Qt::CaseSensitivity cs = (m_findCaseBtn && m_findCaseBtn->isChecked())
+        ? Qt::CaseSensitive
+        : Qt::CaseInsensitive;
+    QTextCursor tc = m_codeEditor->textCursor();
+    if (tc.hasSelection() && QString::compare(tc.selectedText(), needle, cs) == 0) {
+        tc.insertText(m_replaceEdit->text());
+        m_codeEditor->setTextCursor(tc);
+    }
+    findInEditor(false);
+}
+
+void LuaStudioPanel::replaceAllInEditor() {
+    if (!m_findEdit || !m_replaceEdit || !m_codeEditor) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) return;
+
+    const QString replacement = m_replaceEdit->text();
+    QTextDocument::FindFlags flags;
+    if (m_findCaseBtn && m_findCaseBtn->isChecked()) flags |= QTextDocument::FindCaseSensitively;
+
+    QTextDocument* doc = m_codeEditor->document();
+    QTextCursor editCursor(doc);
+    editCursor.beginEditBlock();
+    QTextCursor match = doc->find(needle, 0, flags);
+    int replaced = 0;
+    while (!match.isNull()) {
+        match.insertText(replacement);
+        ++replaced;
+        match = doc->find(needle, match.position(), flags);
+    }
+    editCursor.endEditBlock();
+
+    if (m_findMatchLabel) {
+        m_findMatchLabel->setText(QStringLiteral("%1 repl").arg(replaced));
     }
 }
 

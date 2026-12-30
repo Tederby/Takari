@@ -5,9 +5,11 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QSet>
 #include <QStringListModel>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -15,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -71,6 +75,7 @@ QStringList buildLuaCompletionWords() {
         QStringLiteral("takari.emit_fx"),
         QStringLiteral("takari.archive_source"),
         QStringLiteral("takari.cleanup_fx"),
+        QStringLiteral("takari.audio.available"),
         QStringLiteral("takari.audio.rms"),
         QStringLiteral("takari.audio.peak"),
         QStringLiteral("takari.audio.band"),
@@ -127,6 +132,101 @@ QStringList buildLuaCompletionWords() {
     };
 }
 
+constexpr int kStateNormal = 0;
+constexpr int kStateLongCommentBase = 1000;
+constexpr int kStateLongStringBase = 2000;
+constexpr int kMaxBracketLevel = 64;
+
+bool matchLongBracketOpen(const QString& text, qsizetype pos, int& outLevel, qsizetype& outEndPos) {
+    const qsizetype len = text.size();
+    if (pos >= len || text[pos] != QLatin1Char('[')) {
+        return false;
+    }
+    qsizetype p = pos + 1;
+    int level = 0;
+    while (p < len && text[p] == QLatin1Char('=')) {
+        ++p;
+        ++level;
+    }
+    if (p < len && text[p] == QLatin1Char('[')) {
+        outLevel = std::min(level, kMaxBracketLevel);
+        outEndPos = p + 1;
+        return true;
+    }
+    return false;
+}
+
+qsizetype findLongBracketClose(const QString& text, qsizetype fromPos, int level) {
+    const qsizetype len = text.size();
+    const int clamped = std::clamp(level, 0, kMaxBracketLevel);
+    qsizetype p = fromPos;
+    while (p < len) {
+        const qsizetype idx = text.indexOf(QLatin1Char(']'), p);
+        if (idx < 0) {
+            return -1;
+        }
+        qsizetype q = idx + 1;
+        int eqCount = 0;
+        while (q < len && text[q] == QLatin1Char('=') && eqCount < clamped) {
+            ++q;
+            ++eqCount;
+        }
+        if (eqCount == clamped && q < len && text[q] == QLatin1Char(']')) {
+            return idx;
+        }
+        p = idx + 1;
+    }
+    return -1;
+}
+
+bool isHexDigit(QChar ch) {
+    const char16_t u = ch.unicode();
+    return (u >= u'0' && u <= u'9') || (u >= u'a' && u <= u'f') || (u >= u'A' && u <= u'F');
+}
+
+bool isOpenBracket(QChar ch) {
+    return ch == QLatin1Char('(') || ch == QLatin1Char('{') || ch == QLatin1Char('[');
+}
+
+bool isCloseBracket(QChar ch) {
+    return ch == QLatin1Char(')') || ch == QLatin1Char('}') || ch == QLatin1Char(']');
+}
+
+QChar matchingBracketFor(QChar openCh) {
+    if (openCh == QLatin1Char('(')) return QLatin1Char(')');
+    if (openCh == QLatin1Char('{')) return QLatin1Char('}');
+    if (openCh == QLatin1Char('[')) return QLatin1Char(']');
+    return QChar();
+}
+
+const QSet<QString>& luaKeywords() {
+    static const QSet<QString> kws = {
+        QStringLiteral("and"), QStringLiteral("break"), QStringLiteral("do"),
+        QStringLiteral("else"), QStringLiteral("elseif"), QStringLiteral("end"),
+        QStringLiteral("false"), QStringLiteral("for"), QStringLiteral("function"),
+        QStringLiteral("if"), QStringLiteral("in"), QStringLiteral("local"),
+        QStringLiteral("nil"), QStringLiteral("not"), QStringLiteral("or"),
+        QStringLiteral("repeat"), QStringLiteral("return"), QStringLiteral("then"),
+        QStringLiteral("true"), QStringLiteral("until"), QStringLiteral("while")
+    };
+    return kws;
+}
+
+const QSet<QString>& luaApiGlobals() {
+    static const QSet<QString> apis = {
+        QStringLiteral("aegisub"), QStringLiteral("takari"), QStringLiteral("karaskel"),
+        QStringLiteral("subs"), QStringLiteral("subtitles"), QStringLiteral("styles"),
+        QStringLiteral("selected_lines"), QStringLiteral("active_line"),
+        QStringLiteral("play_res_x"), QStringLiteral("play_res_y"),
+        QStringLiteral("math"), QStringLiteral("string"), QStringLiteral("table"),
+        QStringLiteral("bit"), QStringLiteral("unicode"), QStringLiteral("re"),
+        QStringLiteral("util"), QStringLiteral("include"), QStringLiteral("require"),
+        QStringLiteral("ipairs"), QStringLiteral("pairs"), QStringLiteral("tostring"),
+        QStringLiteral("tonumber"), QStringLiteral("print")
+    };
+    return apis;
+}
+
 } // namespace
 
 // ---------------- LuaCodeHighlighter ----------------
@@ -155,89 +255,188 @@ void LuaCodeHighlighter::highlightBlock(const QString& text) {
     commentFmt.setForeground(QColor(110, 118, 138));
     commentFmt.setFontItalic(true);
 
-    static const QRegularExpression kwRe(QStringLiteral(
-        R"(\b(and|break|do|else|elseif|end|false|for|function|if|in|local|nil|not|or|repeat|return|then|true|until|while)\b)"
+    // Highlight ASS override tags strictly inside Lua string literals
+    static const QRegularExpression assQuotedRe(QStringLiteral(
+        R"(\\\\([1-4]?[ca]|an|pos|move|org|clip|iclip|fsc[xy]|fr[xyz]|fa[xy]|bord|shad|blur|be|fad|fade|fs|fn|k[fo]?|t|p\d)\b)"
     ));
-    for (auto it = kwRe.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), kwFmt);
-    }
-
-    static const QRegularExpression apiRe(QStringLiteral(
-        R"(\b(aegisub|takari|karaskel|subs|subtitles|styles|selected_lines|active_line|play_res_x|play_res_y|math|string|table|bit|unicode|re|util|include|require|ipairs|pairs|tostring|tonumber|print)\b)"
+    static const QRegularExpression assLongRe(QStringLiteral(
+        R"(\\{1,2}([1-4]?[ca]|an|pos|move|org|clip|iclip|fsc[xy]|fr[xyz]|fa[xy]|bord|shad|blur|be|fad|fade|fs|fn|k[fo]?|t|p\d)\b)"
     ));
-    for (auto it = apiRe.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), apiFmt);
-    }
-
-    static const QRegularExpression numRe(QStringLiteral(R"(\b0x[0-9a-fA-F]+\b|\b\d+(\.\d+)?\b)"));
-    for (auto it = numRe.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), numFmt);
-    }
-
-    static const QRegularExpression strRe(QStringLiteral(R"("([^"\\]|\\.)*"|'([^'\\]|\\.)*')"));
-    for (auto it = strRe.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), strFmt);
-    }
-
-    // Highlight ASS override tags embedded inside Lua strings (e.g. \\pos, \\fscx, \\t)
-    static const QRegularExpression assRe(QStringLiteral(R"(\\\\([1-4]?[ca]|an|pos|move|org|clip|iclip|fsc[xy]|fr[xyz]|fa[xy]|bord|shad|blur|be|fad|fade|fs|fn|k[fo]?|t|p\d)\b)"));
-    for (auto it = assRe.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), assTagFmt);
-    }
-
-    // Multi-line comment state (--[[ ... ]])
-    setCurrentBlockState(0);
-    qsizetype startIdx = 0;
-    if (previousBlockState() != 1) {
-        startIdx = text.indexOf(QStringLiteral("--[["));
-    }
-    while (startIdx >= 0) {
-        const qsizetype endIdx = text.indexOf(QStringLiteral("]]"), startIdx + (previousBlockState() == 1 ? 0 : 4));
-        qsizetype commentLen = 0;
-        if (endIdx < 0) {
-            setCurrentBlockState(1);
-            commentLen = text.size() - startIdx;
-        } else {
-            commentLen = endIdx - startIdx + 2;
+    auto highlightAssInStringRange = [&](qsizetype start, qsizetype length, bool isLongString) {
+        if (length <= 0) return;
+        const QString slice = text.mid(start, length);
+        const QRegularExpression& re = isLongString ? assLongRe : assQuotedRe;
+        for (auto it = re.globalMatch(slice); it.hasNext();) {
+            const auto m = it.next();
+            setFormat(
+                static_cast<int>(start + m.capturedStart()),
+                static_cast<int>(m.capturedLength()),
+                assTagFmt
+            );
         }
-        setFormat(static_cast<int>(startIdx), static_cast<int>(commentLen), commentFmt);
-        if (endIdx < 0) break;
-        startIdx = text.indexOf(QStringLiteral("--[["), endIdx + 2);
+    };
+
+    const qsizetype len = text.size();
+    qsizetype i = 0;
+    int state = previousBlockState();
+    if (state < 0) {
+        state = kStateNormal;
     }
 
-    // Single-line -- comment (outside multi-line state and outside string literals)
-    if (currentBlockState() != 1) {
-        QChar activeQuote;
-        bool escaped = false;
-        for (qsizetype i = 0; i + 1 < text.size(); ++i) {
-            const QChar ch = text[i];
-            if (!activeQuote.isNull()) {
-                if (escaped) {
-                    escaped = false;
-                } else if (ch == QLatin1Char('\\')) {
-                    escaped = true;
-                } else if (ch == activeQuote) {
-                    activeQuote = QChar();
+    // Resume multi-line long comment (--[=[ ... ]=]) or long string ([=[ ... ]=])
+    if (state >= kStateLongCommentBase && state < kStateLongStringBase) {
+        const int level = state - kStateLongCommentBase;
+        const qsizetype closeIdx = findLongBracketClose(text, 0, level);
+        if (closeIdx < 0) {
+            setFormat(0, static_cast<int>(len), commentFmt);
+            setCurrentBlockState(state);
+            return;
+        }
+        const qsizetype closeEnd = closeIdx + 2 + level;
+        setFormat(0, static_cast<int>(closeEnd), commentFmt);
+        i = closeEnd;
+        state = kStateNormal;
+    } else if (state >= kStateLongStringBase) {
+        const int level = state - kStateLongStringBase;
+        const qsizetype closeIdx = findLongBracketClose(text, 0, level);
+        if (closeIdx < 0) {
+            setFormat(0, static_cast<int>(len), strFmt);
+            highlightAssInStringRange(0, len, true);
+            setCurrentBlockState(state);
+            return;
+        }
+        const qsizetype closeEnd = closeIdx + 2 + level;
+        setFormat(0, static_cast<int>(closeEnd), strFmt);
+        highlightAssInStringRange(0, closeIdx, true);
+        i = closeEnd;
+        state = kStateNormal;
+    }
+
+    const auto& keywords = luaKeywords();
+    const auto& apis = luaApiGlobals();
+
+    // Single-pass Lua lexer
+    while (i < len) {
+        const QChar ch = text[i];
+
+        // 1. Comments: --[=[...]=] or single-line --
+        if (ch == QLatin1Char('-') && i + 1 < len && text[i + 1] == QLatin1Char('-')) {
+            int level = 0;
+            qsizetype openEnd = 0;
+            if (matchLongBracketOpen(text, i + 2, level, openEnd)) {
+                const qsizetype closeIdx = findLongBracketClose(text, openEnd, level);
+                if (closeIdx < 0) {
+                    setFormat(static_cast<int>(i), static_cast<int>(len - i), commentFmt);
+                    setCurrentBlockState(kStateLongCommentBase + level);
+                    return;
                 }
+                const qsizetype closeEnd = closeIdx + 2 + level;
+                setFormat(static_cast<int>(i), static_cast<int>(closeEnd - i), commentFmt);
+                i = closeEnd;
                 continue;
             }
-            if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
-                activeQuote = ch;
+            setFormat(static_cast<int>(i), static_cast<int>(len - i), commentFmt);
+            break;
+        }
+
+        // 2. Long string literal: [[...]] or [=[...]=]
+        if (ch == QLatin1Char('[')) {
+            int level = 0;
+            qsizetype openEnd = 0;
+            if (matchLongBracketOpen(text, i, level, openEnd)) {
+                const qsizetype closeIdx = findLongBracketClose(text, openEnd, level);
+                if (closeIdx < 0) {
+                    setFormat(static_cast<int>(i), static_cast<int>(len - i), strFmt);
+                    highlightAssInStringRange(openEnd, len - openEnd, true);
+                    setCurrentBlockState(kStateLongStringBase + level);
+                    return;
+                }
+                const qsizetype closeEnd = closeIdx + 2 + level;
+                setFormat(static_cast<int>(i), static_cast<int>(closeEnd - i), strFmt);
+                highlightAssInStringRange(openEnd, closeIdx - openEnd, true);
+                i = closeEnd;
                 continue;
             }
-            if (ch == QLatin1Char('-') && text[i + 1] == QLatin1Char('-')) {
-                if (text.mid(i, 4) != QStringLiteral("--[[")) {
-                    setFormat(static_cast<int>(i), static_cast<int>(text.size() - i), commentFmt);
-                }
-                break;
-            }
+            ++i;
+            continue;
         }
+
+        // 3. Quoted string literal: "..." or '...'
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+            const qsizetype start = i;
+            ++i;
+            while (i < len) {
+                if (text[i] == QLatin1Char('\\')) {
+                    i = std::min(len, i + 2);
+                } else if (text[i] == ch) {
+                    ++i;
+                    break;
+                } else {
+                    ++i;
+                }
+            }
+            setFormat(static_cast<int>(start), static_cast<int>(i - start), strFmt);
+            highlightAssInStringRange(start, i - start, false);
+            continue;
+        }
+
+        // 4. Identifiers, keywords, and built-in/Takari API globals
+        if (ch.isLetter() || ch == QLatin1Char('_')) {
+            const qsizetype start = i;
+            ++i;
+            while (i < len && (text[i].isLetterOrNumber() || text[i] == QLatin1Char('_'))) {
+                ++i;
+            }
+            const QString word = text.mid(start, i - start);
+            if (keywords.contains(word)) {
+                setFormat(static_cast<int>(start), static_cast<int>(i - start), kwFmt);
+            } else if (apis.contains(word)) {
+                setFormat(static_cast<int>(start), static_cast<int>(i - start), apiFmt);
+            }
+            continue;
+        }
+
+        // 5. Numeric literals (hex 0x... or decimal/float, avoiding Lua's '..' concat operator)
+        if (ch.isDigit() || (ch == QLatin1Char('.') && i + 1 < len && text[i + 1].isDigit())) {
+            const qsizetype start = i;
+            if (ch == QLatin1Char('0') && i + 1 < len &&
+                (text[i + 1] == QLatin1Char('x') || text[i + 1] == QLatin1Char('X'))) {
+                i += 2;
+                while (i < len && isHexDigit(text[i])) {
+                    ++i;
+                }
+            } else {
+                while (i < len && text[i].isDigit()) {
+                    ++i;
+                }
+                if (i < len && text[i] == QLatin1Char('.') &&
+                    (i + 1 < len && text[i + 1] != QLatin1Char('.'))) {
+                    ++i;
+                    while (i < len && text[i].isDigit()) {
+                        ++i;
+                    }
+                }
+                if (i < len && (text[i] == QLatin1Char('e') || text[i] == QLatin1Char('E'))) {
+                    qsizetype expPos = i + 1;
+                    if (expPos < len && (text[expPos] == QLatin1Char('+') || text[expPos] == QLatin1Char('-'))) {
+                        ++expPos;
+                    }
+                    if (expPos < len && text[expPos].isDigit()) {
+                        i = expPos + 1;
+                        while (i < len && text[i].isDigit()) {
+                            ++i;
+                        }
+                    }
+                }
+            }
+            setFormat(static_cast<int>(start), static_cast<int>(i - start), numFmt);
+            continue;
+        }
+
+        ++i;
     }
+
+    setCurrentBlockState(kStateNormal);
 }
 
 // ---------------- LuaCodeEditor ----------------
@@ -386,6 +585,158 @@ void LuaCodeEditor::highlightExtraSelections() {
             extra.append(errSel);
         }
     }
+
+    // Real bracket/brace matching for (), {}, [] (skipping Lua strings & comments)
+    const QTextDocument* doc = document();
+    const int curPos = textCursor().position();
+    const int docLen = std::max(0, doc->characterCount() - 1);
+    int targetPos = -1;
+    const QChar charBefore = (curPos > 0) ? doc->characterAt(curPos - 1) : QChar();
+    const QChar charAt = (curPos < docLen) ? doc->characterAt(curPos) : QChar();
+    if (isCloseBracket(charBefore)) {
+        targetPos = curPos - 1;
+    } else if (isOpenBracket(charAt)) {
+        targetPos = curPos;
+    } else if (isOpenBracket(charBefore)) {
+        targetPos = curPos - 1;
+    } else if (isCloseBracket(charAt)) {
+        targetPos = curPos;
+    }
+
+    if (targetPos >= 0) {
+        const int curBlockNum = textCursor().blockNumber();
+        const int firstBlockNum = std::max(0, curBlockNum - 250);
+        const int lastBlockNum = std::min(std::max(0, blockCount() - 1), curBlockNum + 250);
+
+        QTextBlock blk = doc->findBlockByNumber(firstBlockNum);
+        int state = (blk.isValid() && blk.previous().isValid()) ? blk.previous().userState() : kStateNormal;
+        if (state < 0) state = kStateNormal;
+
+        std::vector<std::pair<QChar, int>> stack;
+        stack.reserve(64);
+        bool targetIsCodeBracket = false;
+        int matchedPos = -1;
+
+        while (blk.isValid() && blk.blockNumber() <= lastBlockNum) {
+            const QString txt = blk.text();
+            const qsizetype len = txt.size();
+            const int blkBase = blk.position();
+            qsizetype i = 0;
+
+            if (state >= kStateLongCommentBase && state < kStateLongStringBase) {
+                const int level = state - kStateLongCommentBase;
+                const qsizetype closeIdx = findLongBracketClose(txt, 0, level);
+                if (closeIdx < 0) {
+                    blk = blk.next();
+                    continue;
+                }
+                i = closeIdx + 2 + level;
+                state = kStateNormal;
+            } else if (state >= kStateLongStringBase) {
+                const int level = state - kStateLongStringBase;
+                const qsizetype closeIdx = findLongBracketClose(txt, 0, level);
+                if (closeIdx < 0) {
+                    blk = blk.next();
+                    continue;
+                }
+                i = closeIdx + 2 + level;
+                state = kStateNormal;
+            }
+
+            while (i < len) {
+                const QChar ch = txt[i];
+                if (ch == QLatin1Char('-') && i + 1 < len && txt[i + 1] == QLatin1Char('-')) {
+                    int level = 0;
+                    qsizetype openEnd = 0;
+                    if (matchLongBracketOpen(txt, i + 2, level, openEnd)) {
+                        const qsizetype closeIdx = findLongBracketClose(txt, openEnd, level);
+                        if (closeIdx < 0) {
+                            state = kStateLongCommentBase + level;
+                            break;
+                        }
+                        i = closeIdx + 2 + level;
+                        continue;
+                    }
+                    break;
+                }
+                if (ch == QLatin1Char('[')) {
+                    int level = 0;
+                    qsizetype openEnd = 0;
+                    if (matchLongBracketOpen(txt, i, level, openEnd)) {
+                        const qsizetype closeIdx = findLongBracketClose(txt, openEnd, level);
+                        if (closeIdx < 0) {
+                            state = kStateLongStringBase + level;
+                            break;
+                        }
+                        i = closeIdx + 2 + level;
+                        continue;
+                    }
+                }
+                if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+                    ++i;
+                    while (i < len) {
+                        if (txt[i] == QLatin1Char('\\')) {
+                            i = std::min(len, i + 2);
+                        } else if (txt[i] == ch) {
+                            ++i;
+                            break;
+                        } else {
+                            ++i;
+                        }
+                    }
+                    continue;
+                }
+
+                const int absPos = blkBase + static_cast<int>(i);
+                if (isOpenBracket(ch)) {
+                    if (absPos == targetPos) {
+                        targetIsCodeBracket = true;
+                    }
+                    stack.emplace_back(ch, absPos);
+                } else if (isCloseBracket(ch)) {
+                    if (absPos == targetPos) {
+                        targetIsCodeBracket = true;
+                    }
+                    if (!stack.empty() && matchingBracketFor(stack.back().first) == ch) {
+                        const int openPos = stack.back().second;
+                        stack.pop_back();
+                        if (openPos == targetPos) {
+                            matchedPos = absPos;
+                        } else if (absPos == targetPos) {
+                            matchedPos = openPos;
+                        }
+                    }
+                }
+                ++i;
+            }
+            blk = blk.next();
+        }
+
+        if (targetIsCodeBracket) {
+            auto addBracketSel = [&](int pos, bool matched) {
+                QTextEdit::ExtraSelection sel;
+                sel.cursor = QTextCursor(document());
+                sel.cursor.setPosition(pos);
+                sel.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
+                sel.format.setFontWeight(QFont::Bold);
+                if (matched) {
+                    sel.format.setBackground(QColor(42, 148, 138, 82));
+                    sel.format.setForeground(QColor(255, 206, 102));
+                } else {
+                    sel.format.setBackground(QColor(186, 48, 58, 130));
+                    sel.format.setForeground(QColor(255, 178, 184));
+                }
+                extra.append(sel);
+            };
+            if (matchedPos >= 0) {
+                addBracketSel(targetPos, true);
+                addBracketSel(matchedPos, true);
+            } else {
+                addBracketSel(targetPos, false);
+            }
+        }
+    }
+
     setExtraSelections(extra);
 }
 
@@ -485,6 +836,19 @@ void LuaCodeEditor::insertCompletion(const QString& completion) {
     setTextCursor(tc);
 }
 
+bool LuaCodeEditor::event(QEvent* e) {
+    if (e && e->type() == QEvent::ShortcutOverride) {
+        const auto* ke = static_cast<QKeyEvent*>(e);
+        if (ke->matches(QKeySequence::Find) ||
+            ((ke->modifiers() == Qt::ControlModifier) &&
+             (ke->key() == Qt::Key_F || ke->key() == Qt::Key_H))) {
+            e->accept();
+            return true;
+        }
+    }
+    return QPlainTextEdit::event(e);
+}
+
 void LuaCodeEditor::keyPressEvent(QKeyEvent* event) {
     if (m_completer && m_completer->popup()->isVisible()) {
         switch (event->key()) {
@@ -498,6 +862,17 @@ void LuaCodeEditor::keyPressEvent(QKeyEvent* event) {
             default:
                 break;
         }
+    }
+
+    if (event->matches(QKeySequence::Find) ||
+        (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_F)) {
+        emit findShortcutRequested();
+        return;
+    }
+
+    if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_H) {
+        emit replaceShortcutRequested();
+        return;
     }
 
     if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_Slash) {
@@ -520,10 +895,15 @@ void LuaCodeEditor::keyPressEvent(QKeyEvent* event) {
         if (!m_completer) return;
         const QString prefix = textUnderCursor();
         m_completer->setCompletionPrefix(prefix);
-        QRect cr = cursorRect();
-        cr.setWidth(m_completer->popup()->sizeHintForColumn(0) +
-                    m_completer->popup()->verticalScrollBar()->sizeHint().width() + 24);
-        m_completer->complete(cr);
+        m_completer->popup()->setCurrentIndex(m_completer->completionModel()->index(0, 0));
+        if (m_completer->completionCount() > 0) {
+            QRect cr = cursorRect();
+            cr.setWidth(m_completer->popup()->sizeHintForColumn(0) +
+                        m_completer->popup()->verticalScrollBar()->sizeHint().width() + 24);
+            m_completer->complete(cr);
+        } else {
+            m_completer->popup()->hide();
+        }
         return;
     }
 

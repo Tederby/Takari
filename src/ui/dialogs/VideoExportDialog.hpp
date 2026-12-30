@@ -47,6 +47,13 @@ public:
     [[nodiscard]] static QString escapePathForFfmpegFilter(const QString& path);
     [[nodiscard]] static QString mapPresetForCodec(const QString& vcodec, const QString& uiPreset);
     [[nodiscard]] static bool isHardwareCodec(const QString& vcodec);
+    [[nodiscard]] static QString ensureMkvExtension(const QString& path);
+    [[nodiscard]] static QString checkContainerAudioCompatibility(
+        ExportMode mode,
+        const QString& sourcePath,
+        const QString& outputPath,
+        const QString& audioMode
+    );
     [[nodiscard]] QStringList buildFfmpegArguments(
         const QString& tempAssPath,
         const QString& fontsDirPath = {}
@@ -76,6 +83,7 @@ private:
 
     void updateSuggestedOutputPath();
     void updateCodecUiOptions();
+    void updateCompatibilityHint();
     void setRunningState(bool running);
     static QHash<QString, FfmpegProbeResult>& probeCache();
     void startFfmpegProbe(bool forceRefresh = false);
@@ -137,6 +145,7 @@ private:
     QCheckBox* m_softKeepExistingSubsCheck{nullptr};
 
     // Execution feedback
+    QLabel* m_compatWarningLabel{nullptr};
     QProgressBar* m_progressBar{nullptr};
     QLabel* m_statusLabel{nullptr};
     QPlainTextEdit* m_logView{nullptr};

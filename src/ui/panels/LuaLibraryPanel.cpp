@@ -6,6 +6,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QSettings>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace aegicut::ui {
@@ -73,24 +74,32 @@ LuaLibraryPanel::LuaLibraryPanel(QWidget* parent)
 
     auto* btnRow = new QHBoxLayout();
     btnRow->setSpacing(4);
-    auto* newBtn = new QPushButton(QStringLiteral("New"), libPage);
-    newBtn->setProperty("compact", true);
-    auto* openBtn = new QPushButton(QStringLiteral("Open..."), libPage);
-    openBtn->setProperty("compact", true);
-    auto* rescanBtn = new QPushButton(QStringLiteral("Rescan"), libPage);
-    rescanBtn->setProperty("compact", true);
-    auto* mgrBtn = new QPushButton(QStringLiteral("Manager"), libPage);
-    mgrBtn->setProperty("compact", true);
     auto* applyBtn = new QPushButton(QStringLiteral("Apply"), libPage);
     applyBtn->setProperty("compact", true);
-    applyBtn->setProperty("accent", true);
+    applyBtn->setProperty("primary", true);
     applyBtn->setToolTip(QStringLiteral("Apply the active script/preset to selected subtitles"));
 
-    btnRow->addWidget(newBtn);
-    btnRow->addWidget(openBtn);
-    btnRow->addWidget(rescanBtn);
-    btnRow->addWidget(mgrBtn);
-    btnRow->addWidget(applyBtn);
+    auto* scriptsBtn = new QToolButton(libPage);
+    scriptsBtn->setText(QStringLiteral("Scripts ▾"));
+    scriptsBtn->setProperty("compact", true);
+    scriptsBtn->setPopupMode(QToolButton::InstantPopup);
+    scriptsBtn->setToolTip(QStringLiteral("Create, open, rescan, or manage Lua scripts"));
+    auto* scriptsMenu = new QMenu(scriptsBtn);
+    scriptsMenu->addAction(QStringLiteral("New Script..."), this, [this]() {
+        m_lastActivatedItem = nullptr;
+        emit newScriptRequested();
+    });
+    scriptsMenu->addAction(QStringLiteral("Open .lua File..."), this, [this]() {
+        m_lastActivatedItem = nullptr;
+        emit loadFileRequested();
+    });
+    scriptsMenu->addSeparator();
+    scriptsMenu->addAction(QStringLiteral("Rescan Script Folders"), this, &LuaLibraryPanel::rescanRequested);
+    scriptsMenu->addAction(QStringLiteral("Script Manager..."), this, &LuaLibraryPanel::managerRequested);
+    scriptsBtn->setMenu(scriptsMenu);
+
+    btnRow->addWidget(applyBtn, 1);
+    btnRow->addWidget(scriptsBtn);
     libLayout->addLayout(btnRow);
 
     // Bottom Pane: Always-visible Reactive Parameters (zero tab switching!)
@@ -127,30 +136,39 @@ LuaLibraryPanel::LuaLibraryPanel(QWidget* parent)
         }
     });
     connect(applyBtn, &QPushButton::clicked, this, &LuaLibraryPanel::quickApplyRequested);
-    connect(m_tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
-        if (!item) return;
-        const QString desc = item->data(0, kRoleDesc).toString();
-        if (!desc.isEmpty()) {
-            m_descLabel->setText(desc);
-            m_descLabel->setToolTip(desc);
-        }
-        const int kind = item->data(0, kRoleKind).toInt();
-        if (kind == 1) {
-            emit scriptSelected(item->data(0, kRoleId).toString(), item->data(0, kRolePath).toString());
-        } else if (kind == 2) {
-            emit visualRecipeSelected(item->data(0, kRoleId).toInt());
-        }
+    connect(m_tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
+        if (m_rebuildingTree || !current || current == m_lastActivatedItem) return;
+        activateTreeItem(current);
     });
-    connect(newBtn, &QPushButton::clicked, this, &LuaLibraryPanel::newScriptRequested);
-    connect(openBtn, &QPushButton::clicked, this, &LuaLibraryPanel::loadFileRequested);
-    connect(rescanBtn, &QPushButton::clicked, this, &LuaLibraryPanel::rescanRequested);
-    connect(mgrBtn, &QPushButton::clicked, this, &LuaLibraryPanel::managerRequested);
+    connect(m_tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
+        if (m_rebuildingTree || !item || item == m_lastActivatedItem) return;
+        activateTreeItem(item);
+    });
     connect(m_paramsWidget, &LuaParamsWidget::paramsChanged, this, &LuaLibraryPanel::paramsChanged);
     connect(m_paramsWidget, &LuaParamsWidget::insertParamsSnippetRequested,
             this, &LuaLibraryPanel::insertParamsSnippetRequested);
 }
 
+void LuaLibraryPanel::activateTreeItem(QTreeWidgetItem* item) {
+    if (!item) return;
+    const QString desc = item->data(0, kRoleDesc).toString();
+    if (!desc.isEmpty()) {
+        m_descLabel->setText(desc);
+        m_descLabel->setToolTip(desc);
+    }
+    const int kind = item->data(0, kRoleKind).toInt();
+    if (kind == 1) {
+        m_lastActivatedItem = item;
+        emit scriptSelected(item->data(0, kRoleId).toString(), item->data(0, kRolePath).toString());
+    } else if (kind == 2) {
+        m_lastActivatedItem = item;
+        emit visualRecipeSelected(item->data(0, kRoleId).toInt());
+    }
+}
+
 void LuaLibraryPanel::refreshLibrary(const automation::LuaScriptRegistry& registry) {
+    m_rebuildingTree = true;
+    m_lastActivatedItem = nullptr;
     m_tree->clear();
 
     auto makeGroup = [&](const QString& title, const QColor& accent) {
@@ -210,6 +228,7 @@ void LuaLibraryPanel::refreshLibrary(const automation::LuaScriptRegistry& regist
     autoloadRoot->setExpanded(autoloadRoot->childCount() > 0);
     userRoot->setExpanded(userRoot->childCount() > 0);
     applyFilter(m_searchEdit->text());
+    m_rebuildingTree = false;
 }
 
 void LuaLibraryPanel::setActiveScriptParams(

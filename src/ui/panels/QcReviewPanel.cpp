@@ -16,18 +16,31 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     root->setContentsMargins(6, 6, 6, 6);
     root->setSpacing(6);
 
-    auto* topRow = new QHBoxLayout();
-    topRow->setSpacing(5);
+    // Row 1: Summary badge (Errors / Warnings / Info / Avg CPS) + Scan CTA
+    auto* topRow1 = new QHBoxLayout();
+    topRow1->setSpacing(4);
 
-    m_summaryLabel = new QLabel(QStringLiteral("0 Errors • 0 Warnings"), this);
+    m_summaryLabel = new QLabel(QStringLiteral("0E • 0W • 0I • 0.0 CPS"), this);
     m_summaryLabel->setProperty("badge", QStringLiteral("ok"));
+    m_summaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+
+    auto* rescanBtn = new QPushButton(QStringLiteral("Scan"), this);
+    rescanBtn->setProperty("compact", true);
+    rescanBtn->setToolTip(QStringLiteral("Run an immediate full-document QC audit"));
+
+    topRow1->addWidget(m_summaryLabel, 1);
+    topRow1->addWidget(rescanBtn);
+    root->addLayout(topRow1);
+
+    // Row 2: Profile + Severity filters (50/50 split, zero clipping at 320px)
+    auto* topRow2 = new QHBoxLayout();
+    topRow2->setSpacing(4);
 
     m_profileCombo = new QComboBox(this);
     m_profileCombo->addItem(QStringLiteral("Fansub"), static_cast<int>(core::QcProfile::Fansub));
     m_profileCombo->addItem(QStringLiteral("Netflix"), static_cast<int>(core::QcProfile::Netflix));
     m_profileCombo->addItem(QStringLiteral("Broadcast"), static_cast<int>(core::QcProfile::Broadcast));
     m_profileCombo->addItem(QStringLiteral("Karaoke"), static_cast<int>(core::QcProfile::Karaoke));
-    m_profileCombo->setFixedWidth(92);
     m_profileCombo->setToolTip(QStringLiteral("QC Profile (CPS, CPL, duration & gap standards)"));
     installWheelScrollGuard(m_profileCombo);
 
@@ -36,17 +49,12 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     m_severityFilter->addItem(QStringLiteral("Errors Only"), static_cast<int>(core::QcSeverity::Error));
     m_severityFilter->addItem(QStringLiteral("Warnings"), static_cast<int>(core::QcSeverity::Warning));
     m_severityFilter->addItem(QStringLiteral("Info"), static_cast<int>(core::QcSeverity::Info));
-    m_severityFilter->setFixedWidth(98);
+    m_severityFilter->setToolTip(QStringLiteral("Filter visible issues by severity level"));
     installWheelScrollGuard(m_severityFilter);
 
-    auto* rescanBtn = new QPushButton(QStringLiteral("Scan"), this);
-    rescanBtn->setProperty("compact", true);
-
-    topRow->addWidget(m_summaryLabel, 1);
-    topRow->addWidget(m_profileCombo);
-    topRow->addWidget(m_severityFilter);
-    topRow->addWidget(rescanBtn);
-    root->addLayout(topRow);
+    topRow2->addWidget(m_profileCombo, 1);
+    topRow2->addWidget(m_severityFilter, 1);
+    root->addLayout(topRow2);
 
     m_issueList = new QListWidget(this);
     m_issueList->setAlternatingRowColors(true);
@@ -63,18 +71,23 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     cleanBtn->setProperty("compact", true);
     cleanBtn->setToolTip(QStringLiteral("Trim outer whitespace and fix invalid durations across the entire script"));
 
-    auto* polishBtn = new QPushButton(QStringLiteral("Timing Polish..."), this);
+    auto* polishBtn = new QPushButton(QStringLiteral("Polish..."), this);
     polishBtn->setProperty("compact", true);
     polishBtn->setToolTip(QStringLiteral("Open 3-Stage Timing Post-Processor (Lead-in/out, Close Gaps, Keyframe Snap)"));
 
-    auto* shiftBtn = new QPushButton(QStringLiteral("Shift Times..."), this);
+    auto* shiftBtn = new QPushButton(QStringLiteral("Shift..."), this);
     shiftBtn->setProperty("compact", true);
     shiftBtn->setToolTip(QStringLiteral("Shift all or selected subtitles by ms or video frames"));
 
-    btnRow->addWidget(cleanBtn);
-    btnRow->addWidget(polishBtn);
-    btnRow->addWidget(shiftBtn);
+    btnRow->addWidget(cleanBtn, 1);
+    btnRow->addWidget(polishBtn, 1);
+    btnRow->addWidget(shiftBtn, 1);
     root->addLayout(btnRow);
+
+    m_debounceTimer = new QTimer(this);
+    m_debounceTimer->setSingleShot(true);
+    m_debounceTimer->setInterval(250);
+    connect(m_debounceTimer, &QTimer::timeout, this, &QcAuditorPanel::refreshAudit);
 
     connect(rescanBtn, &QPushButton::clicked, this, &QcAuditorPanel::refreshAudit);
     connect(m_profileCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
@@ -96,17 +109,29 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::documentReset, this, &QcAuditorPanel::refreshAudit);
-        connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() {
-            if (isVisible()) refreshAudit();
-        });
-        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
-            if (isVisible()) refreshAudit();
-        });
-        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
-            if (isVisible()) refreshAudit();
-        });
+        connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() { scheduleAuditRefresh(); });
+        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() { scheduleAuditRefresh(); });
+        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) { scheduleAuditRefresh(); });
     }
     refreshAudit();
+}
+
+void QcAuditorPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (m_dirtyWhileHidden) {
+        m_dirtyWhileHidden = false;
+        refreshAudit();
+    }
+}
+
+void QcAuditorPanel::scheduleAuditRefresh() {
+    if (!isVisible()) {
+        m_dirtyWhileHidden = true;
+        return;
+    }
+    if (m_debounceTimer) {
+        m_debounceTimer->start();
+    }
 }
 
 void QcAuditorPanel::setQcProfile(core::QcProfile profile) {
@@ -127,15 +152,28 @@ core::QcProfile QcAuditorPanel::activeProfile() const noexcept {
 }
 
 void QcAuditorPanel::refreshAudit() {
+    if (m_debounceTimer && m_debounceTimer->isActive()) {
+        m_debounceTimer->stop();
+    }
+    m_dirtyWhileHidden = false;
     if (!m_model) {
         return;
     }
     m_report = core::analyzeDocumentQc(m_model->document(), core::qcThresholdsForProfile(activeProfile()));
     m_summaryLabel->setText(
-        QStringLiteral("%1 Err • %2 Warn • %3 Avg CPS")
+        QStringLiteral("%1E • %2W • %3I • %4 CPS")
             .arg(m_report.errorCount)
             .arg(m_report.warningCount)
+            .arg(m_report.infoCount)
             .arg(m_report.averageCps, 0, 'f', 1)
+    );
+    m_summaryLabel->setToolTip(
+        QStringLiteral("%1 Error(s) • %2 Warning(s) • %3 Info\nAverage CPS: %4 • Peak CPS: %5")
+            .arg(m_report.errorCount)
+            .arg(m_report.warningCount)
+            .arg(m_report.infoCount)
+            .arg(m_report.averageCps, 0, 'f', 1)
+            .arg(m_report.peakCps, 0, 'f', 1)
     );
     const QString nextBadge = (m_report.errorCount > 0)
                                   ? QStringLiteral("error")

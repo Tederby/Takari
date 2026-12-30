@@ -243,6 +243,12 @@ VideoExportDialog::VideoExportDialog(
     m_optionsStack->addWidget(softPage);
     root->addWidget(m_optionsStack);
 
+    m_compatWarningLabel = new QLabel(this);
+    m_compatWarningLabel->setProperty("badge", QStringLiteral("warn"));
+    m_compatWarningLabel->setWordWrap(true);
+    m_compatWarningLabel->setVisible(false);
+    root->addWidget(m_compatWarningLabel);
+
     // 3. Progress & Log
     m_statusLabel = new QLabel(QStringLiteral("Ready to export."), this);
     m_statusLabel->setObjectName(QStringLiteral("subtleLabel"));
@@ -325,9 +331,19 @@ VideoExportDialog::VideoExportDialog(
     connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         m_optionsStack->setCurrentIndex(idx);
         updateSuggestedOutputPath();
+        updateCompatibilityHint();
     });
     connect(m_videoCodecCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
         updateCodecUiOptions();
+    });
+    connect(m_audioModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        updateCompatibilityHint();
+    });
+    connect(m_sourceVideoEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        updateCompatibilityHint();
+    });
+    connect(m_outputFileEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        updateCompatibilityHint();
     });
     connect(srcBrowse, &QPushButton::clicked, this, [this]() {
         const QString path = QFileDialog::getOpenFileName(
@@ -356,7 +372,7 @@ VideoExportDialog::VideoExportDialog(
             filter
         );
         if (!path.isEmpty()) {
-            m_outputFileEdit->setText(path);
+            m_outputFileEdit->setText(isSoft ? ensureMkvExtension(path) : path);
         }
     });
     connect(ffBrowse, &QPushButton::clicked, this, [this]() {
@@ -387,6 +403,7 @@ VideoExportDialog::VideoExportDialog(
 
     updateSuggestedOutputPath();
     updateCodecUiOptions();
+    updateCompatibilityHint();
     if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
         QTimer::singleShot(0, this, [this]() { startFfmpegProbe(false); });
     }
@@ -453,6 +470,55 @@ QString VideoExportDialog::mapPresetForCodec(const QString& vcodec, const QStrin
 
 bool VideoExportDialog::isHardwareCodec(const QString& vcodec) {
     return vcodec != QLatin1String("libx264") && vcodec != QLatin1String("libx265");
+}
+
+QString VideoExportDialog::ensureMkvExtension(const QString& path) {
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (trimmed.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive)) {
+        return trimmed;
+    }
+    const QFileInfo fi(trimmed);
+    const QString suffix = fi.suffix();
+    if (suffix.isEmpty()) {
+        return trimmed + QStringLiteral(".mkv");
+    }
+    return trimmed.chopped(suffix.size() + 1) + QStringLiteral(".mkv");
+}
+
+QString VideoExportDialog::checkContainerAudioCompatibility(
+    ExportMode mode,
+    const QString& sourcePath,
+    const QString& outputPath,
+    const QString& audioMode
+) {
+    const QString src = sourcePath.trimmed();
+    const QString out = outputPath.trimmed();
+    if (mode == ExportMode::SoftsubMkvMux) {
+        if (!out.isEmpty() && !out.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive)) {
+            return QStringLiteral(
+                "Softsub MKV Mux requires a .mkv output container (.mp4 cannot mux raw ASS tracks). "
+                "Output extension will be corrected to .mkv before export."
+            );
+        }
+        return {};
+    }
+
+    if (audioMode == QLatin1String("copy") &&
+        out.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive) &&
+        (src.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive) ||
+         src.endsWith(QStringLiteral(".webm"), Qt::CaseInsensitive))) {
+        const QString ext = src.endsWith(QStringLiteral(".webm"), Qt::CaseInsensitive)
+                                ? QStringLiteral(".webm")
+                                : QStringLiteral(".mkv");
+        return QStringLiteral(
+            "Compatibility tip: Source is %1 and output is .mp4 with Audio Copy. "
+            "MKV/WebM audio (FLAC, Opus, PCM, DTS) often fails in MP4 — switching Audio to \"Encode AAC 192 kbps\" is recommended."
+        ).arg(ext);
+    }
+    return {};
 }
 
 void VideoExportDialog::setRenderRange(bool enabled, const QString& startTime, const QString& endTime) {
@@ -623,6 +689,21 @@ void VideoExportDialog::updateSuggestedOutputPath() {
     const QString suffix = isSoft ? QStringLiteral("_softsub.mkv") : QStringLiteral("_hardsub.mp4");
     const QString suggested = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName() + suffix;
     m_outputFileEdit->setText(suggested);
+}
+
+void VideoExportDialog::updateCompatibilityHint() {
+    if (!m_compatWarningLabel || !m_modeCombo || !m_sourceVideoEdit || !m_outputFileEdit || !m_audioModeCombo) {
+        return;
+    }
+    const auto mode = static_cast<ExportMode>(m_modeCombo->currentIndex());
+    const QString warning = checkContainerAudioCompatibility(
+        mode,
+        m_sourceVideoEdit->text(),
+        m_outputFileEdit->text(),
+        m_audioModeCombo->currentData().toString()
+    );
+    m_compatWarningLabel->setText(warning);
+    m_compatWarningLabel->setVisible(!warning.isEmpty());
 }
 
 void VideoExportDialog::updateCodecUiOptions() {
@@ -899,7 +980,7 @@ bool VideoExportDialog::stageEmbeddedFonts(const QString& jobId) {
 
 void VideoExportDialog::startExport() {
     const QString srcPath = m_sourceVideoEdit->text().trimmed();
-    const QString outPath = m_outputFileEdit->text().trimmed();
+    QString outPath = m_outputFileEdit->text().trimmed();
     const QString ffPath = m_ffmpegPathEdit->text().trimmed();
     const bool isSoft = (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::SoftsubMkvMux));
 
@@ -910,6 +991,26 @@ void VideoExportDialog::startExport() {
     if (outPath.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Output Path Missing"), QStringLiteral("Please choose an output destination file."));
         return;
+    }
+    if (isSoft && !outPath.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive)) {
+        const QString corrected = ensureMkvExtension(outPath);
+        if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+            const auto reply = QMessageBox::question(
+                this,
+                QStringLiteral("MKV Container Required"),
+                QStringLiteral(
+                    "Softsub MKV Mux requires a .mkv output container (MP4 does not support lossless ASS copy).\n\n"
+                    "Switch output file to:\n%1?"
+                ).arg(corrected),
+                QMessageBox::Yes | QMessageBox::Cancel,
+                QMessageBox::Yes
+            );
+            if (reply != QMessageBox::Yes) {
+                return;
+            }
+        }
+        outPath = corrected;
+        m_outputFileEdit->setText(outPath);
     }
     if (QFileInfo(srcPath).canonicalFilePath() == QFileInfo(outPath).canonicalFilePath() &&
         !QFileInfo(srcPath).canonicalFilePath().isEmpty()) {

@@ -5,12 +5,14 @@
 
 #include <QLabel>
 #include <QPushButton>
+#include <QShowEvent>
+#include <QTimer>
 #include <QWidget>
 
 namespace aegicut::ui {
 
 // Right Dock of the "Review & Export" workspace:
-// Script health summary, PlayRes check, and 1-click multi-format Export & Import hub.
+// Script health summary, PlayRes check, and 1-click multi-format Export deliverables hub.
 class ExportHubPanel : public QWidget {
     Q_OBJECT
 
@@ -32,17 +34,21 @@ signals:
     void exportSbvRequested();
     void exportTxtRequested();
     void videoExportRequested();
-    void importSrtRequested();
-    void importTxtRequested();
-    void extractMkvSubRequested();
     void scriptPropertiesRequested();
     void styleManagerRequested();
 
+protected:
+    void showEvent(QShowEvent* event) override;
+
 private:
+    void scheduleSummaryRefresh();
+
     SubtitleTableModel* m_model{nullptr};
     core::QcProfile m_qcProfile{core::QcProfile::Fansub};
     QLabel* m_statsLabel{nullptr};
     QLabel* m_readinessLabel{nullptr};
+    QTimer* m_debounceTimer{nullptr};
+    bool m_dirtyWhileHidden{false};
 };
 
 } // namespace aegicut::ui

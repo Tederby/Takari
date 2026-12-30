@@ -14,6 +14,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace aegicut::ui {
@@ -61,8 +63,12 @@ private:
     void duplicateSelectedBlock();
     void moveSelectedBlock(int delta);
     void addParamRow();
+    void syncParamTokens();
+    [[nodiscard]] std::optional<size_t> findParamIndexByToken(uint64_t token) const noexcept;
 
     automation::VisualLuaRecipe m_recipe;
+    std::vector<uint64_t> m_paramTokens;
+    uint64_t m_nextParamToken{1};
     BlockPath m_selectedPath;
     bool m_syncing{false};
 

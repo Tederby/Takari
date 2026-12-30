@@ -7,7 +7,9 @@
 #include "ui/widgets/LuaCodeEditor.hpp"
 
 #include <QCheckBox>
+#include <QEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTabWidget>
@@ -56,6 +58,10 @@ public:
     [[nodiscard]] VisualLuaBuilderWidget* visualBuilder() const noexcept { return m_visualBuilder; }
     [[nodiscard]] QPlainTextEdit* consoleEdit() const noexcept { return m_consoleEdit; }
     [[nodiscard]] QSize minimumSizeHint() const override { return QSize(280, 180); }
+    [[nodiscard]] static int extractTracebackLine(const QString& text);
+
+    void openFindBar(bool showReplace = false);
+    void closeFindBar();
 
 signals:
     void sourceEdited(const QString& sourceCode, const QString& scriptId);
@@ -67,13 +73,21 @@ signals:
     void saveScriptRequested(const QString& suggestedPath, const QString& sourceCode, bool forceSaveAs);
     void cancelRunRequested();
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void insertSnippetById(int id);
     void showApiReferenceMenu();
     void handleConsoleClick();
+    void appendConsoleEntry(const QString& text);
     void setConsoleExpanded(bool expanded);
     void replaceEditorTextUndoable(const QString& text);
     [[nodiscard]] bool confirmOverwriteManualCode(const QString& incomingLua);
+    void findInEditor(bool backward);
+    void replaceCurrentInEditor();
+    void replaceAllInEditor();
+    void updateFindMatchCount();
 
     QString m_scriptId{"custom_script"};
     QString m_filePath;
@@ -92,6 +106,14 @@ private:
     QPushButton* m_cancelBtn{nullptr};
     QPushButton* m_apiRefBtn{nullptr};
     QPushButton* m_consoleToggleBtn{nullptr};
+
+    QWidget* m_findBar{nullptr};
+    QWidget* m_replaceRowWidget{nullptr};
+    QLineEdit* m_findEdit{nullptr};
+    QLineEdit* m_replaceEdit{nullptr};
+    QPushButton* m_findCaseBtn{nullptr};
+    QPushButton* m_toggleReplaceBtn{nullptr};
+    QLabel* m_findMatchLabel{nullptr};
 
     QTabWidget* m_modeTabs{nullptr};
     LuaCodeEditor* m_codeEditor{nullptr};

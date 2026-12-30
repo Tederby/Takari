@@ -76,7 +76,7 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
     auto makeDeliverBtn = [&](const QString& title, const QString& tip) {
         auto* b = new QPushButton(title, content);
         b->setToolTip(tip);
-        b->setStyleSheet(QStringLiteral("QPushButton { text-align: left; padding: 6px 10px; }"));
+        b->setProperty("deliverAction", true);
         root->addWidget(b);
         return b;
     };
@@ -121,32 +121,13 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
         QStringLiteral("Burn styled ASS/karaoke into MP4/MKV or mux lossless softsub MKV via FFmpeg")
     );
 
-    auto* div2 = new QFrame(content);
-    div2->setObjectName(QStringLiteral("sectionDivider"));
-    div2->setFrameShape(QFrame::HLine);
-    root->addWidget(div2);
-
-    auto* hdr3 = new QLabel(QStringLiteral("QUICK IMPORT"), content);
-    hdr3->setProperty("sectionHeader", true);
-    root->addWidget(hdr3);
-
-    auto* impRow = new QHBoxLayout();
-    impRow->setSpacing(4);
-    auto* impSrtBtn = new QPushButton(QStringLiteral("Import .srt..."), content);
-    impSrtBtn->setProperty("compact", true);
-    auto* impTxtBtn = new QPushButton(QStringLiteral("Import .txt..."), content);
-    impTxtBtn->setProperty("compact", true);
-    impRow->addWidget(impSrtBtn, 1);
-    impRow->addWidget(impTxtBtn, 1);
-    root->addLayout(impRow);
-
-    auto* impMkvBtn = new QPushButton(QStringLiteral("Extract Subtitle Track from MKV / MP4..."), content);
-    impMkvBtn->setProperty("compact", true);
-    impMkvBtn->setToolTip(QStringLiteral("Probe and extract embedded ASS/SSA/SRT/WebVTT tracks directly from MKV or MP4 files"));
-    root->addWidget(impMkvBtn);
-
     root->addStretch();
     scroll->setWidget(content);
+
+    m_debounceTimer = new QTimer(this);
+    m_debounceTimer->setSingleShot(true);
+    m_debounceTimer->setInterval(250);
+    connect(m_debounceTimer, &QTimer::timeout, this, &ExportHubPanel::refreshSummary);
 
     connect(propsBtn, &QPushButton::clicked, this, &ExportHubPanel::scriptPropertiesRequested);
     connect(styleBtn, &QPushButton::clicked, this, &ExportHubPanel::styleManagerRequested);
@@ -159,23 +140,32 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
     connect(exportSbvBtn, &QPushButton::clicked, this, &ExportHubPanel::exportSbvRequested);
     connect(exportTxtBtn, &QPushButton::clicked, this, &ExportHubPanel::exportTxtRequested);
     connect(exportVideoBtn, &QPushButton::clicked, this, &ExportHubPanel::videoExportRequested);
-    connect(impSrtBtn, &QPushButton::clicked, this, &ExportHubPanel::importSrtRequested);
-    connect(impTxtBtn, &QPushButton::clicked, this, &ExportHubPanel::importTxtRequested);
-    connect(impMkvBtn, &QPushButton::clicked, this, &ExportHubPanel::extractMkvSubRequested);
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::documentReset, this, &ExportHubPanel::refreshSummary);
-        connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() {
-            if (isVisible()) refreshSummary();
-        });
-        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
-            if (isVisible()) refreshSummary();
-        });
-        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) {
-            if (isVisible()) refreshSummary();
-        });
+        connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() { scheduleSummaryRefresh(); });
+        connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() { scheduleSummaryRefresh(); });
+        connect(m_model, &SubtitleTableModel::eventModified, this, [this](int) { scheduleSummaryRefresh(); });
     }
     refreshSummary();
+}
+
+void ExportHubPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (m_dirtyWhileHidden) {
+        m_dirtyWhileHidden = false;
+        refreshSummary();
+    }
+}
+
+void ExportHubPanel::scheduleSummaryRefresh() {
+    if (!isVisible()) {
+        m_dirtyWhileHidden = true;
+        return;
+    }
+    if (m_debounceTimer) {
+        m_debounceTimer->start();
+    }
 }
 
 void ExportHubPanel::setQcProfile(core::QcProfile profile) {
@@ -187,6 +177,10 @@ void ExportHubPanel::setQcProfile(core::QcProfile profile) {
 }
 
 void ExportHubPanel::refreshSummary() {
+    if (m_debounceTimer && m_debounceTimer->isActive()) {
+        m_debounceTimer->stop();
+    }
+    m_dirtyWhileHidden = false;
     if (!m_model) {
         return;
     }

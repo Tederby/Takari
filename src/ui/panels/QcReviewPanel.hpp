@@ -7,6 +7,8 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QShowEvent>
+#include <QTimer>
 #include <QWidget>
 
 #include <cstdint>
@@ -26,6 +28,7 @@ public:
     [[nodiscard]] core::QcProfile activeProfile() const noexcept;
     [[nodiscard]] const core::QcReport& lastReport() const noexcept { return m_report; }
     [[nodiscard]] QListWidget* issueList() const noexcept { return m_issueList; }
+    [[nodiscard]] QSize minimumSizeHint() const override { return QSize(260, 180); }
 
 signals:
     void issueSelected(int row, int64_t timestampMs);
@@ -34,7 +37,11 @@ signals:
     void timingPostProcessRequested();
     void shiftTimesRequested();
 
+protected:
+    void showEvent(QShowEvent* event) override;
+
 private:
+    void scheduleAuditRefresh();
     void rebuildListView();
 
     SubtitleTableModel* m_model{nullptr};
@@ -43,6 +50,8 @@ private:
     QComboBox* m_profileCombo{nullptr};
     QComboBox* m_severityFilter{nullptr};
     QListWidget* m_issueList{nullptr};
+    QTimer* m_debounceTimer{nullptr};
+    bool m_dirtyWhileHidden{false};
 };
 
 } // namespace aegicut::ui

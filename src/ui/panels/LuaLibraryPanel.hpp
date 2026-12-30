@@ -52,6 +52,7 @@ signals:
     void insertParamsSnippetRequested();
 
 private:
+    void activateTreeItem(QTreeWidgetItem* item);
     void applyFilter(const QString& query);
     void toggleFavorite(const QString& key);
     void loadFavorites();
@@ -64,6 +65,8 @@ private:
     QLabel* m_descLabel{nullptr};
     LuaParamsWidget* m_paramsWidget{nullptr};
     QSet<QString> m_favorites;
+    QTreeWidgetItem* m_lastActivatedItem{nullptr};
+    bool m_rebuildingTree{false};
 };
 
 } // namespace aegicut::ui

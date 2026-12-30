@@ -14,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStringList>
+#include <QToolButton>
 
 #include <algorithm>
 
@@ -259,26 +260,37 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     treeLayout->setSpacing(4);
 
     auto* treeBtnRow = new QHBoxLayout();
-    treeBtnRow->setSpacing(4);
-    auto* pipeLbl = new QLabel(QStringLiteral("EXECUTION PIPELINE (NESTABLE)"), treePanel);
+    treeBtnRow->setSpacing(3);
+    auto* pipeLbl = new QLabel(QStringLiteral("PIPELINE"), treePanel);
     pipeLbl->setProperty("sectionHeader", true);
-    auto* addSibBtn = new QPushButton(QStringLiteral("+ Block"), treePanel);
-    addSibBtn->setProperty("compact", true);
-    auto* addChildBtn = new QPushButton(QStringLiteral("+ Child"), treePanel);
-    addChildBtn->setProperty("compact", true);
-    auto* upBtn = new QPushButton(QStringLiteral("Up"), treePanel);
-    upBtn->setProperty("compact", true);
-    auto* dnBtn = new QPushButton(QStringLiteral("Down"), treePanel);
-    dnBtn->setProperty("compact", true);
-    auto* dupBtn = new QPushButton(QStringLiteral("Dup"), treePanel);
-    dupBtn->setProperty("compact", true);
-    auto* delBtn = new QPushButton(QStringLiteral("Del"), treePanel);
-    delBtn->setProperty("compact", true);
+    pipeLbl->setToolTip(QStringLiteral("Nestable execution pipeline blocks"));
+
+    auto* addBlockBtn = new QToolButton(treePanel);
+    addBlockBtn->setText(QStringLiteral("+ Block"));
+    addBlockBtn->setProperty("compact", true);
+    addBlockBtn->setProperty("splitMenu", true);
+    addBlockBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    addBlockBtn->setToolTip(QStringLiteral("Add a sibling pipeline block (or open menu to add a nested child block)"));
+    auto* addBlockMenu = new QMenu(addBlockBtn);
+    addBlockMenu->addAction(QStringLiteral("Add Sibling Block..."), this, [this]() { addBlockDialog(false); });
+    addBlockMenu->addAction(QStringLiteral("Add Child Block (Nested)..."), this, [this]() { addBlockDialog(true); });
+    addBlockBtn->setMenu(addBlockMenu);
+
+    auto makeCompactIconBtn = [&](const QString& sym, const QString& tip) {
+        auto* b = new QPushButton(sym, treePanel);
+        b->setProperty("compact", true);
+        b->setFixedWidth(24);
+        b->setToolTip(tip);
+        return b;
+    };
+    auto* upBtn = makeCompactIconBtn(QStringLiteral("↑"), QStringLiteral("Move selected block up"));
+    auto* dnBtn = makeCompactIconBtn(QStringLiteral("↓"), QStringLiteral("Move selected block down"));
+    auto* dupBtn = makeCompactIconBtn(QStringLiteral("⧉"), QStringLiteral("Duplicate selected block"));
+    auto* delBtn = makeCompactIconBtn(QStringLiteral("✕"), QStringLiteral("Delete selected block"));
 
     treeBtnRow->addWidget(pipeLbl);
     treeBtnRow->addStretch();
-    treeBtnRow->addWidget(addSibBtn);
-    treeBtnRow->addWidget(addChildBtn);
+    treeBtnRow->addWidget(addBlockBtn);
     treeBtnRow->addWidget(upBtn);
     treeBtnRow->addWidget(dnBtn);
     treeBtnRow->addWidget(dupBtn);
@@ -384,8 +396,7 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
         notifyRecipeChanged();
     });
 
-    connect(addSibBtn, &QPushButton::clicked, this, [this]() { addBlockDialog(false); });
-    connect(addChildBtn, &QPushButton::clicked, this, [this]() { addBlockDialog(true); });
+    connect(addBlockBtn, &QToolButton::clicked, this, [this]() { addBlockDialog(false); });
     connect(upBtn, &QPushButton::clicked, this, [this]() { moveSelectedBlock(-1); });
     connect(dnBtn, &QPushButton::clicked, this, [this]() { moveSelectedBlock(1); });
     connect(dupBtn, &QPushButton::clicked, this, &VisualLuaBuilderWidget::duplicateSelectedBlock);
@@ -412,6 +423,8 @@ void VisualLuaBuilderWidget::setRecipe(const automation::VisualLuaRecipe& recipe
     m_customLuaPendingNotify = false;
 
     m_recipe = recipe;
+    m_paramTokens.clear();
+    syncParamTokens();
     m_selectedPath = m_recipe.blocks.empty() ? BlockPath{} : BlockPath{0};
     rebuildAll();
     const QString lua = compiledLua();
@@ -465,7 +478,27 @@ void VisualLuaBuilderWidget::rebuildAll() {
     rebuildBlockInspector();
 }
 
+void VisualLuaBuilderWidget::syncParamTokens() {
+    if (m_paramTokens.size() > m_recipe.params.size()) {
+        m_paramTokens.resize(m_recipe.params.size());
+    }
+    while (m_paramTokens.size() < m_recipe.params.size()) {
+        m_paramTokens.push_back(m_nextParamToken++);
+    }
+}
+
+std::optional<size_t> VisualLuaBuilderWidget::findParamIndexByToken(uint64_t token) const noexcept {
+    const size_t n = std::min(m_paramTokens.size(), m_recipe.params.size());
+    for (size_t idx = 0; idx < n; ++idx) {
+        if (m_paramTokens[idx] == token) {
+            return idx;
+        }
+    }
+    return std::nullopt;
+}
+
 void VisualLuaBuilderWidget::rebuildParamsSection() {
+    syncParamTokens();
     while (QLayoutItem* item = m_paramsLayout->takeAt(0)) {
         if (QWidget* w = item->widget()) {
             w->blockSignals(true);
@@ -485,6 +518,7 @@ void VisualLuaBuilderWidget::rebuildParamsSection() {
         row->setSpacing(4);
 
         const auto& p = m_recipe.params[i];
+        const uint64_t token = m_paramTokens[i];
         auto* idEdit = new QLineEdit(QString::fromStdString(p.id), rowWidget);
         idEdit->setMaximumWidth(86);
         idEdit->setToolTip(QStringLiteral("Lua variable name: P.<id>"));
@@ -512,35 +546,45 @@ void VisualLuaBuilderWidget::rebuildParamsSection() {
         rmBtn->setProperty("compact", true);
         rmBtn->setFixedWidth(22);
 
-        connect(idEdit, &QLineEdit::editingFinished, this, [this, i, idEdit]() {
-            if (i >= m_recipe.params.size()) return;
-            m_recipe.params[i].id = idEdit->text().trimmed().toStdString();
+        connect(idEdit, &QLineEdit::editingFinished, this, [this, token, idEdit]() {
+            const auto idxOpt = findParamIndexByToken(token);
+            if (!idxOpt) return;
+            m_recipe.params[*idxOpt].id = idEdit->text().trimmed().toStdString();
             notifyRecipeChanged();
         });
-        connect(lblEdit, &QLineEdit::editingFinished, this, [this, i, lblEdit]() {
-            if (i >= m_recipe.params.size()) return;
-            m_recipe.params[i].label = lblEdit->text().toStdString();
+        connect(lblEdit, &QLineEdit::editingFinished, this, [this, token, lblEdit]() {
+            const auto idxOpt = findParamIndexByToken(token);
+            if (!idxOpt) return;
+            m_recipe.params[*idxOpt].label = lblEdit->text().toStdString();
             notifyRecipeChanged();
         });
-        connect(typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, i](int idx) {
-            if (i >= m_recipe.params.size()) return;
-            m_recipe.params[i].type = static_cast<automation::LuaParamType>(std::clamp(idx, 0, 8));
-            m_recipe.params[i].defaultValue.type = m_recipe.params[i].type;
+        connect(typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, token](int idx) {
+            const auto idxOpt = findParamIndexByToken(token);
+            if (!idxOpt) return;
+            m_recipe.params[*idxOpt].type = static_cast<automation::LuaParamType>(std::clamp(idx, 0, 8));
+            m_recipe.params[*idxOpt].defaultValue.type = m_recipe.params[*idxOpt].type;
             notifyRecipeChanged();
         });
-        connect(defEdit, &QLineEdit::editingFinished, this, [this, i, defEdit]() {
-            if (i >= m_recipe.params.size()) return;
-            auto& dv = m_recipe.params[i].defaultValue;
+        connect(defEdit, &QLineEdit::editingFinished, this, [this, token, defEdit]() {
+            const auto idxOpt = findParamIndexByToken(token);
+            if (!idxOpt) return;
+            auto& param = m_recipe.params[*idxOpt];
+            auto& dv = param.defaultValue;
             const QString txt = defEdit->text().trimmed();
-            if (m_recipe.params[i].type == automation::LuaParamType::Float) dv.floatVal = txt.toDouble();
-            else if (m_recipe.params[i].type == automation::LuaParamType::Int) dv.intVal = txt.toLongLong();
-            else if (m_recipe.params[i].type == automation::LuaParamType::Bool) dv.boolVal = (txt.toLower() == QLatin1String("true") || txt == QLatin1String("1"));
+            if (param.type == automation::LuaParamType::Float) dv.floatVal = txt.toDouble();
+            else if (param.type == automation::LuaParamType::Int) dv.intVal = txt.toLongLong();
+            else if (param.type == automation::LuaParamType::Bool) dv.boolVal = (txt.toLower() == QLatin1String("true") || txt == QLatin1String("1"));
             else dv.stringVal = txt.toStdString();
             notifyRecipeChanged();
         });
-        connect(rmBtn, &QPushButton::clicked, this, [this, i]() {
-            if (i >= m_recipe.params.size()) return;
-            m_recipe.params.erase(m_recipe.params.begin() + static_cast<std::ptrdiff_t>(i));
+        connect(rmBtn, &QPushButton::clicked, this, [this, token]() {
+            const auto idxOpt = findParamIndexByToken(token);
+            if (!idxOpt) return;
+            const auto offset = static_cast<std::ptrdiff_t>(*idxOpt);
+            m_recipe.params.erase(m_recipe.params.begin() + offset);
+            if (*idxOpt < m_paramTokens.size()) {
+                m_paramTokens.erase(m_paramTokens.begin() + offset);
+            }
             rebuildParamsSection();
             notifyRecipeChanged();
         });
@@ -570,6 +614,7 @@ void VisualLuaBuilderWidget::addParamRow() {
     p.defaultValue.type = automation::LuaParamType::Float;
     p.defaultValue.floatVal = 10.0;
     m_recipe.params.push_back(std::move(p));
+    m_paramTokens.push_back(m_nextParamToken++);
     rebuildParamsSection();
     notifyRecipeChanged();
 }

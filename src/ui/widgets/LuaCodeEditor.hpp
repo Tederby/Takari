@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCompleter>
+#include <QEvent>
 #include <QPaintEvent>
 #include <QPlainTextEdit>
 #include <QResizeEvent>
@@ -42,8 +43,11 @@ public:
 signals:
     void previewShortcutRequested();
     void applyShortcutRequested();
+    void findShortcutRequested();
+    void replaceShortcutRequested();
 
 protected:
+    bool event(QEvent* e) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
