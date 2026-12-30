@@ -4,6 +4,7 @@
 #include "core/TimelineOps.hpp"
 #include "media/AudioWaveformExtractor.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
+#include "ui/widgets/SpectrogramCache.hpp"
 
 #include <QPoint>
 #include <QRect>
@@ -333,6 +334,7 @@ private:
     core::ClipCollisionMode m_collisionMode{core::ClipCollisionMode::MoveToOtherTrack};
 
     std::shared_ptr<media::AudioAnalysisData> m_audioData;
+    SpectrogramCache m_spectrogramCache;
     std::vector<TimelineMarker> m_markers;
     int m_selectedMarkerIdx{-1};
     int m_dragMarkerIdx{-1};
@@ -363,6 +365,8 @@ private:
     int64_t m_previewEndMs{0};
     int64_t m_rippleDeltaMs{0};
     int64_t m_slideDeltaMs{0};
+    int m_slidePrevRow{-1};
+    int m_slideNextRow{-1};
     int64_t m_activeSnapGuideMs{-1};
     QPoint m_lastDragCursorPos;
     QString m_dragHudText;

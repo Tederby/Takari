@@ -1,8 +1,6 @@
 #include "ui/panels/TimelinePanel.hpp"
 
-#include <QButtonGroup>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
@@ -26,28 +24,6 @@ QFrame* makeHeaderDivider(QWidget* parent) {
     sep->setFixedWidth(1);
     sep->setFixedHeight(18);
     return sep;
-}
-
-QPushButton* makeToolPaletteButton(
-    const QString& iconPath,
-    const QString& fallbackGlyph,
-    const QString& tooltipHtml,
-    QWidget* parent
-) {
-    auto* btn = new QPushButton(parent);
-    btn->setProperty("toolPalette", true);
-    btn->setCheckable(true);
-    btn->setFixedSize(24, 24);
-    btn->setToolTip(tooltipHtml);
-    btn->setFocusPolicy(Qt::NoFocus);
-    const QIcon icon(iconPath);
-    if (!icon.isNull()) {
-        btn->setIcon(icon);
-        btn->setIconSize(QSize(15, 15));
-    } else {
-        btn->setText(fallbackGlyph);
-    }
-    return btn;
 }
 
 } // namespace
@@ -165,128 +141,13 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(zoomInBtn);
     headerBar->addWidget(zoomFitBtn);
 
-    // Body: Left Premiere Vertical Tools Palette + Right (Canvas + Zoom Scroll Bar)
-    auto* bodyRow = new QHBoxLayout();
-    bodyRow->setContentsMargins(0, 0, 0, 0);
-    bodyRow->setSpacing(4);
-
-    auto* toolsFrame = new QFrame(this);
-    toolsFrame->setObjectName(QStringLiteral("toolsPalette"));
-    toolsFrame->setFixedWidth(58);
-    auto* toolsOuter = new QVBoxLayout(toolsFrame);
-    toolsOuter->setContentsMargins(3, 4, 3, 4);
-    toolsOuter->setSpacing(0);
-    auto* toolsLayout = new QGridLayout();
-    toolsLayout->setContentsMargins(0, 0, 0, 0);
-    toolsLayout->setHorizontalSpacing(3);
-    toolsLayout->setVerticalSpacing(3);
-
-    auto* toolGroup = new QButtonGroup(this);
-    toolGroup->setExclusive(true);
-
-    m_selectBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-select.svg"), QStringLiteral("V"),
-        QStringLiteral("<b>Selection Tool</b> (V)<br>Select, move, trim edges, Alt+Drag to duplicate, or marquee-select clips."),
-        toolsFrame
-    );
-    m_selectBtn->setChecked(true);
-
-    m_trackSelectBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-track-select.svg"), QStringLiteral("»"),
-        QStringLiteral("<b>Track Select Forward</b> (A)<br>Select clicked clip and all downstream clips (Shift = single layer, Alt = backward)."),
-        toolsFrame
-    );
-
-    m_trackSelectBackBtn = makeToolPaletteButton(
-        QString(), QStringLiteral("«"),
-        QStringLiteral("<b>Track Select Backward</b> (Shift+A)<br>Select clicked clip and all upstream clips to the left (Shift = single layer, Alt = forward)."),
-        toolsFrame
-    );
-
-    m_rippleBtn = makeToolPaletteButton(
-        QString(), QStringLiteral("B"),
-        QStringLiteral("<b>Ripple Edit Tool</b> (B)<br>Trim clip edge and ripple downstream clips automatically without gaps or overlaps."),
-        toolsFrame
-    );
-
-    m_rollingBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-rolling.svg"), QStringLiteral("N"),
-        QStringLiteral("<b>Rolling Edit Tool</b> (N)<br>Drag a shared boundary between two adjacent subtitles simultaneously without creating gaps."),
-        toolsFrame
-    );
-
-    m_razorBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-razor.svg"), QStringLiteral("C"),
-        QStringLiteral("<b>Razor Tool</b> (C)<br>Click any clip to split it (Shift+Click slices all unlocked tracks)."),
-        toolsFrame
-    );
-
-    m_slideBtn = makeToolPaletteButton(
-        QString(), QStringLiteral("U"),
-        QStringLiteral("<b>Slide Tool</b> (U)<br>Move a clip left/right while automatically trimming neighboring clip edges to compensate."),
-        toolsFrame
-    );
-
-    m_handBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-hand.svg"), QStringLiteral("H"),
-        QStringLiteral("<b>Hand Tool</b> (H)<br>Drag to pan timeline horizontally and vertically (or hold Middle Mouse)."),
-        toolsFrame
-    );
-
-    m_zoomToolBtn = makeToolPaletteButton(
-        QStringLiteral(":/icons/tool-zoom.svg"), QStringLiteral("Z"),
-        QStringLiteral("<b>Zoom Tool</b> (Z)<br>Click to zoom in, Alt+Click to zoom out, or drag a region to zoom to fit."),
-        toolsFrame
-    );
-
-    toolGroup->addButton(m_selectBtn);
-    toolGroup->addButton(m_trackSelectBtn);
-    toolGroup->addButton(m_trackSelectBackBtn);
-    toolGroup->addButton(m_rippleBtn);
-    toolGroup->addButton(m_rollingBtn);
-    toolGroup->addButton(m_razorBtn);
-    toolGroup->addButton(m_slideBtn);
-    toolGroup->addButton(m_handBtn);
-    toolGroup->addButton(m_zoomToolBtn);
-
-    // Compact 2-column Premiere-style grid (5 rows x 2 cols = ~136px min height instead of 292px)
-    toolsLayout->addWidget(m_selectBtn,          0, 0);
-    toolsLayout->addWidget(m_trackSelectBtn,     0, 1);
-    toolsLayout->addWidget(m_trackSelectBackBtn, 1, 0);
-    toolsLayout->addWidget(m_rippleBtn,          1, 1);
-    toolsLayout->addWidget(m_rollingBtn,         2, 0);
-    toolsLayout->addWidget(m_razorBtn,           2, 1);
-    toolsLayout->addWidget(m_slideBtn,           3, 0);
-    toolsLayout->addWidget(m_handBtn,            3, 1);
-    toolsLayout->addWidget(m_zoomToolBtn,        4, 0);
-    toolsOuter->addLayout(toolsLayout);
-    toolsOuter->addStretch();
-
-    auto* canvasCol = new QVBoxLayout();
-    canvasCol->setContentsMargins(0, 0, 0, 0);
-    canvasCol->setSpacing(3);
-
+    // Full-width Timeline Canvas + Horizontal Zoom Scroll Bar (Tools moved to standalone dockable ToolsPanel)
     m_canvas = new TimelineCanvasWidget(model, undoStack, this);
     m_zoomScrollBar = new TimelineZoomScrollBar(this);
 
-    canvasCol->addWidget(m_canvas, 1);
-    canvasCol->addWidget(m_zoomScrollBar);
-
-    bodyRow->addWidget(toolsFrame);
-    bodyRow->addLayout(canvasCol, 1);
-
     rootLayout->addLayout(headerBar);
-    rootLayout->addLayout(bodyRow, 1);
-
-    connect(m_selectBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Select); });
-    connect(m_trackSelectBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::TrackSelectForward); });
-    connect(m_trackSelectBackBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::TrackSelectBackward); });
-    connect(m_rippleBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::RippleEdit); });
-    connect(m_rollingBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::RollingEdit); });
-    connect(m_razorBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Razor); });
-    connect(m_slideBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Slide); });
-    connect(m_handBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Hand); });
-    connect(m_zoomToolBtn, &QPushButton::clicked, this, [this]() { setTool(TimelineTool::Zoom); });
+    rootLayout->addWidget(m_canvas, 1);
+    rootLayout->addWidget(m_zoomScrollBar);
 
     connect(m_snapBtn, &QPushButton::toggled, this, [this](bool checked) { m_canvas->setSnappingEnabled(checked); });
     connect(m_followPlayheadBtn, &QPushButton::toggled, this, &TimelinePanel::selectionFollowsPlayheadToggled);
@@ -372,27 +233,6 @@ void TimelinePanel::ensureTimeVisible(int64_t ms) {
 }
 
 void TimelinePanel::setTool(TimelineTool tool) {
-    if (m_selectBtn && m_trackSelectBtn && m_trackSelectBackBtn && m_rippleBtn &&
-        m_rollingBtn && m_razorBtn && m_slideBtn && m_handBtn && m_zoomToolBtn) {
-        const QSignalBlocker b1(m_selectBtn);
-        const QSignalBlocker b2(m_trackSelectBtn);
-        const QSignalBlocker b2b(m_trackSelectBackBtn);
-        const QSignalBlocker bRip(m_rippleBtn);
-        const QSignalBlocker b3(m_rollingBtn);
-        const QSignalBlocker b4(m_razorBtn);
-        const QSignalBlocker bSlide(m_slideBtn);
-        const QSignalBlocker b5(m_handBtn);
-        const QSignalBlocker b6(m_zoomToolBtn);
-        m_selectBtn->setChecked(tool == TimelineTool::Select);
-        m_trackSelectBtn->setChecked(tool == TimelineTool::TrackSelectForward);
-        m_trackSelectBackBtn->setChecked(tool == TimelineTool::TrackSelectBackward);
-        m_rippleBtn->setChecked(tool == TimelineTool::RippleEdit);
-        m_rollingBtn->setChecked(tool == TimelineTool::RollingEdit);
-        m_razorBtn->setChecked(tool == TimelineTool::Razor);
-        m_slideBtn->setChecked(tool == TimelineTool::Slide);
-        m_handBtn->setChecked(tool == TimelineTool::Hand);
-        m_zoomToolBtn->setChecked(tool == TimelineTool::Zoom);
-    }
     if (m_canvas) {
         m_canvas->setTool(tool);
     }
@@ -648,41 +488,11 @@ void TimelinePanel::updateFollowButtonForKaraokeMode() {
     }
 }
 
-void TimelinePanel::setAudioSyncWorkbench(AudioSyncWorkbenchPanel* workbench) {
-    m_audioSyncWorkbench = workbench;
-    if (!m_audioSyncWorkbench) {
-        return;
-    }
-    m_audioSyncWorkbench->setTapModeActive(m_karaokeTapMode);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tapModeToggled, this, [this](bool enabled) {
-        if (m_karaokeTapMode != enabled) {
-            setKaraokeTapMode(enabled);
-            emit karaokeTapModeToggled(enabled);
-        }
-    });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tagTypeChanged, this, &TimelinePanel::karaokeTagTypeChanged);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::anchorStartToggled, this, &TimelinePanel::karaokeAnchorStartToggled);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::autoSyllabifyRequested, this, [this](bool) {
-        emit karaokeAutoSyllabifyRequested();
-    });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::customSplitApplied, this, &TimelinePanel::karaokeCustomSplitApplied);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::syllableChipClicked, this, &TimelinePanel::karaokeSyllableChipClicked);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tapNowRequested, this, &TimelinePanel::karaokeTapRequested);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::undoTapRequested, this, &TimelinePanel::karaokeUndoTapRequested);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::clearTapsRequested, this, &TimelinePanel::karaokeClearTapsRequested);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::stripTagsRequested, this, &TimelinePanel::karaokeStripTagsRequested);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::shiftTimingRequested, this, &TimelinePanel::karaokeShiftTimingRequested);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::finalizeRequested, this, &TimelinePanel::karaokeFinalizeRequested);
-}
-
 void TimelinePanel::setKaraokeTapMode(bool enabled) {
     if (m_karaokeTapMode == enabled) {
         return;
     }
     m_karaokeTapMode = enabled;
-    if (m_audioSyncWorkbench) {
-        m_audioSyncWorkbench->setTapModeActive(enabled);
-    }
     updateFollowButtonForKaraokeMode();
     if (!enabled && m_canvas) {
         m_canvas->setKaraokeTapMarkers({}, {});
@@ -690,9 +500,6 @@ void TimelinePanel::setKaraokeTapMode(bool enabled) {
 }
 
 void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
-    if (m_audioSyncWorkbench) {
-        m_audioSyncWorkbench->updateFromSession(session);
-    }
     if (!m_canvas) {
         return;
     }
@@ -706,36 +513,6 @@ void TimelinePanel::updateKaraokeHud(const core::KaraokeTapSession& session) {
         tapsMs.push_back(t.milliseconds());
     }
     m_canvas->setKaraokeTapMarkers(tapsMs, session.syllables());
-}
-
-core::KaraokeTagType TimelinePanel::selectedKaraokeTagType() const {
-    return m_audioSyncWorkbench ? m_audioSyncWorkbench->selectedTagType() : core::KaraokeTagType::Kf;
-}
-
-void TimelinePanel::setSelectedKaraokeTagType(core::KaraokeTagType type) {
-    if (m_audioSyncWorkbench) {
-        m_audioSyncWorkbench->setSelectedTagType(type);
-    }
-}
-
-bool TimelinePanel::isKaraokeAnchorStartEnabled() const noexcept {
-    return !m_audioSyncWorkbench || m_audioSyncWorkbench->isAnchorStartEnabled();
-}
-
-void TimelinePanel::setKaraokeAnchorStartEnabled(bool enabled) {
-    if (m_audioSyncWorkbench) {
-        m_audioSyncWorkbench->setAnchorStartEnabled(enabled);
-    }
-}
-
-int TimelinePanel::karaokeLatencyOffsetMs() const noexcept {
-    return m_audioSyncWorkbench ? m_audioSyncWorkbench->latencyOffsetMs() : -80;
-}
-
-void TimelinePanel::setKaraokeLatencyOffsetMs(int offsetMs) {
-    if (m_audioSyncWorkbench) {
-        m_audioSyncWorkbench->setLatencyOffsetMs(offsetMs);
-    }
 }
 
 void TimelinePanel::zoomIn() {

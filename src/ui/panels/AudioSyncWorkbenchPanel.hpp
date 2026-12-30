@@ -1,15 +1,12 @@
 #pragma once
 
-#include "automation/AutomationHost.hpp"
-#include "automation/LuaScriptRegistry.hpp"
-#include "automation/VisualLuaRecipe.hpp"
 #include "core/AudioSyncAnalyzer.hpp"
 #include "core/KaraokeEngine.hpp"
 #include "media/AudioWaveformExtractor.hpp"
-#include "ui/widgets/LuaParamsWidget.hpp"
 #include "ui/widgets/NleWidgets.hpp"
+#include "ui/widgets/SpectrogramCache.hpp"
 
-#include <QCheckBox>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -28,9 +25,8 @@ namespace aegicut::ui {
 
 enum class AudioSyncMode {
     Dialogue = 0,
-    WordSync,
-    SyllableKaraoke,
-    QuickFxLua
+    WordSync = 1,
+    SyllableKaraoke = 2
 };
 
 enum class AudioZoomDisplayMode {
@@ -166,6 +162,7 @@ private:
     static constexpr int kSylHeaderH = 24;
 
     std::shared_ptr<media::AudioAnalysisData> m_audio;
+    SpectrogramCache m_spectrogramCache;
     std::vector<int64_t> m_keyframesMs;
     std::vector<core::SpeechRegion> m_speechRegions;
     std::vector<int64_t> m_onsetsMs;
@@ -205,13 +202,12 @@ private:
     int64_t m_panOriginEndMs{4000};
 };
 
-// Unified Precision Audio & Sync Workbench replacing the old Karaoke-only panel:
+// Unified Precision Audio & Sync Workbench:
 //   Top:    Shared PrecisionAudioZoomWidget (Waveform / Spectrogram / Hybrid) + Bounded Audition Bar
-//   Bottom: 4 Modes inside QScrollArea:
+//   Bottom: 2 Modes inside QScrollArea:
 //             1) Dialogue Sync (Aegisub Audio Box++ + VAD Snap + 2-Point Drift + Live Lead-In/Out)
-//             2) Word Sync (YouTube / Reels / Podcast word-by-word timing + Word FX shortcut)
-//             3) Syllable / Karaoke (MV / OP-ED Tap / Hold-to-Sing / Punch-In + Onset Pre-Split + Chorus Clone + Kanji Timer)
-//             4) Quick FX (Lua) (Unified Lua Automation & Visual Recipe FX Rack with LuaParamsWidget + Live Preview)
+//             2) Timed Unit Sync ([Words | Syllables] segmented toggle + Tap / Hold-to-Sing / Punch-In
+//                + Latency Offset + Onset Pre-Split + Chorus Clone + Kanji Timer + Lua & FX Workspace jump)
 class AudioSyncWorkbenchPanel : public QWidget {
     Q_OBJECT
 
@@ -250,23 +246,11 @@ public:
     [[nodiscard]] bool isVocalFocusEnabled() const noexcept;
     void setVocalFocusEnabled(bool enabled);
 
-    // Quick FX (Lua) Rack population & state
-    void refreshLuaFxCatalog(const automation::LuaScriptRegistry& registry);
-    void selectLuaFxCategoryFilter(const QString& categoryKey);
-    void setQuickFxLivePreviewChecked(bool checked);
-    [[nodiscard]] bool isQuickFxLivePreviewEnabled() const noexcept;
-    [[nodiscard]] QString selectedQuickFxId() const;
-    [[nodiscard]] QString selectedQuickFxSourceCode() const;
-    [[nodiscard]] QString selectedQuickFxFilePath() const;
-    [[nodiscard]] bool selectedQuickFxIsVisualRecipe() const noexcept;
-    [[nodiscard]] int selectedQuickFxVisualRecipeIndex() const noexcept;
-    [[nodiscard]] automation::LuaParamMap currentQuickFxParams() const;
-
     [[nodiscard]] QLineEdit* splitEdit() const noexcept { return m_splitEdit; }
-    [[nodiscard]] AudioUnitStripWidget* syllableStrip() const noexcept { return m_sylStrip; }
-    [[nodiscard]] AudioUnitStripWidget* wordStrip() const noexcept { return m_wordStrip; }
+    [[nodiscard]] AudioUnitStripWidget* unitStrip() const noexcept { return m_unitStrip; }
+    [[nodiscard]] AudioUnitStripWidget* syllableStrip() const noexcept { return m_unitStrip; }
+    [[nodiscard]] AudioUnitStripWidget* wordStrip() const noexcept { return m_unitStrip; }
     [[nodiscard]] PrecisionAudioZoomWidget* zoomedAudio() const noexcept { return m_zoomedAudio; }
-    [[nodiscard]] LuaParamsWidget* quickFxParamsWidget() const noexcept { return m_quickFxParams; }
 
 signals:
     void modeChanged(aegicut::ui::AudioSyncMode mode);
@@ -301,7 +285,7 @@ signals:
     void linearDriftSyncRequested();
     void commitAndNextLineRequested();
 
-    // Word Sync & Syllable Karaoke actions
+    // Timed Unit Sync (Word & Syllable Karaoke) actions
     void autoWordSplitRequested(bool batchSelected);
     void autoSyllabifyRequested(bool batchSelected);
     void smartOnsetPreSplitRequested(bool batchSelected);
@@ -309,7 +293,7 @@ signals:
     void syllableChipClicked(int unitIndex);
     void unitSplitRequested(int unitIndex);
     void unitMergeWithNextRequested(int unitIndex);
-    void tapNowRequested();
+    void tapRequested();
     void undoTapRequested();
     void clearTapsRequested();
     void stripTagsRequested();
@@ -317,34 +301,14 @@ signals:
     void finalizeRequested();
     void chorusRhythmCloneRequested();
     void kanjiTimerRequested();
-
-    // Unified Quick FX (Lua) Rack signals
-    void quickFxSelectionChanged();
-    void quickFxParamsChanged(const aegicut::automation::LuaParamMap& values);
-    void quickFxLivePreviewToggled(bool enabled);
-    void quickFxBeforeAfterToggled(bool bypassed);
-    void quickFxApplyRequested(int scopeMode); // 0=Selected, 1=MatchingStyle, 2=AllTimed
-    void quickFxRevertRequested(const QString& scriptId);
     void runKaraTemplaterRequested();
-    void customizeInLuaWorkspaceRequested();
+    void openLuaFxWorkspaceRequested();
 
 private:
-    struct FxCatalogItem {
-        QString id;
-        QString name;
-        QString category; // "karaoke", "word-fx", "general", "user"
-        QString filePath;
-        QString sourceCode;
-        bool isVisualRecipe{false};
-        int visualRecipeIndex{-1};
-        std::vector<automation::LuaParamDef> params;
-    };
-
-    void rebuildQuickFxCombo();
-    void onQuickFxComboChanged(int idx);
     void cycleAudioDisplayMode();
 
     bool m_active{false};
+    bool m_wordUnitMode{false};
     QTabWidget* m_tabs{nullptr};
 
     // Top Precision Audio Stage & Transport
@@ -358,29 +322,18 @@ private:
     // Tab 1: Dialogue Sync
     QLabel* m_diagBoundsLabel{nullptr};
 
-    // Tab 2: Word Sync
-    QPushButton* m_wordTapBtn{nullptr};
-    QComboBox* m_wordInputCombo{nullptr};
-    AudioUnitStripWidget* m_wordStrip{nullptr};
-
-    // Tab 3: Syllable / Karaoke
-    QPushButton* m_modeToggleBtn{nullptr};
+    // Tab 2: Unified Timed Unit Sync (Words | Syllables)
+    QButtonGroup* m_unitModeGroup{nullptr};
+    QPushButton* m_wordsModeBtn{nullptr};
+    QPushButton* m_syllablesModeBtn{nullptr};
+    QPushButton* m_tapModeBtn{nullptr};
     QComboBox* m_inputModeCombo{nullptr};
     QComboBox* m_tagCombo{nullptr};
     QPushButton* m_anchorBtn{nullptr};
     ScrubSpinBox* m_offsetSpin{nullptr};
     QLabel* m_statusLabel{nullptr};
-    AudioUnitStripWidget* m_sylStrip{nullptr};
+    AudioUnitStripWidget* m_unitStrip{nullptr};
     QLineEdit* m_splitEdit{nullptr};
-
-    // Tab 4: Quick FX (Lua)
-    QComboBox* m_fxCategoryCombo{nullptr};
-    QComboBox* m_fxPresetCombo{nullptr};
-    QPushButton* m_fxLivePreviewBtn{nullptr};
-    QPushButton* m_fxBypassBtn{nullptr};
-    LuaParamsWidget* m_quickFxParams{nullptr};
-    std::vector<FxCatalogItem> m_allFxItems;
-    std::vector<int> m_filteredFxIndices;
 };
 
 } // namespace aegicut::ui

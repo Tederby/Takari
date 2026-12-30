@@ -38,6 +38,8 @@ void TimelineCanvasWidget::cancelActiveDrag() {
     m_dragTargetAssLayer = -1;
     m_rippleDeltaMs = 0;
     m_slideDeltaMs = 0;
+    m_slidePrevRow = -1;
+    m_slideNextRow = -1;
     m_activeSnapGuideMs = -1;
     m_dragHudText.clear();
     setTool(m_tool);
@@ -135,30 +137,57 @@ TimelineCanvasWidget::RollingHit TimelineCanvasWidget::hitTestRollingBoundary(co
         return hit;
     }
 
-    // Find a left clip whose end is near pos.x() AND a right clip on the same layer whose start matches it
+    // Single-pass candidate collection near cursor X so RollingEdit hover stays O(n) instead of O(n^2).
     const int n = m_model->rowCount();
-    int bestDist = kEdgeGrabPx + 3;
+    const int maxDistPx = kEdgeGrabPx + 3;
+    const int64_t cursorMs = xToTime(pos.x());
+    const int64_t rightWindowMs =
+        static_cast<int64_t>(std::ceil(static_cast<double>(maxDistPx + 2) * 1000.0 / m_pxPerSec)) + 50;
+
+    struct LeftCand {
+        int row{-1};
+        int64_t endMs{0};
+        int distPx{0};
+    };
+    struct RightCand {
+        int row{-1};
+        int64_t startMs{0};
+    };
+    std::vector<LeftCand> leftCands;
+    std::vector<RightCand> rightCands;
+    leftCands.reserve(4);
+    rightCands.reserve(4);
+
     for (int i = 0; i < n; ++i) {
-        const auto* leftEv = m_model->eventAt(i);
-        if (!leftEv || leftEv->layer != targetLayer) {
+        const auto* ev = m_model->eventAt(i);
+        if (!ev || ev->layer != targetLayer) {
             continue;
         }
-        const int endX = timeToX(leftEv->end.milliseconds());
-        const int dist = std::abs(pos.x() - endX);
-        if (dist > bestDist) {
+        const int64_t endMs = ev->end.milliseconds();
+        const int dist = std::abs(pos.x() - timeToX(endMs));
+        if (dist <= maxDistPx) {
+            leftCands.push_back(LeftCand{i, endMs, dist});
+        }
+        const int64_t startMs = ev->start.milliseconds();
+        if (std::abs(startMs - cursorMs) <= rightWindowMs) {
+            rightCands.push_back(RightCand{i, startMs});
+        }
+    }
+
+    int bestDist = maxDistPx;
+    for (const auto& lc : leftCands) {
+        if (lc.distPx > bestDist) {
             continue;
         }
-        for (int j = 0; j < n; ++j) {
-            if (i == j) continue;
-            const auto* rightEv = m_model->eventAt(j);
-            if (!rightEv || rightEv->layer != targetLayer) {
+        for (const auto& rc : rightCands) {
+            if (rc.row == lc.row) {
                 continue;
             }
-            if (std::abs(rightEv->start.milliseconds() - leftEv->end.milliseconds()) <= 40) {
-                bestDist = dist;
-                hit.leftRow = i;
-                hit.rightRow = j;
-                hit.boundaryMs = leftEv->end.milliseconds();
+            if (std::abs(rc.startMs - lc.endMs) <= 40) {
+                bestDist = lc.distPx;
+                hit.leftRow = lc.row;
+                hit.rightRow = rc.row;
+                hit.boundaryMs = lc.endMs;
             }
         }
     }
@@ -632,6 +661,28 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             m_dragOriginalEvent = *hitEv;
             m_dragAnchorMs = xToTime(pos.x());
             m_slideDeltaMs = 0;
+            m_slidePrevRow = -1;
+            m_slideNextRow = -1;
+            const int64_t origStart = hitEv->start.milliseconds();
+            const int64_t origEnd = hitEv->end.milliseconds();
+            int64_t prevDist = 41;
+            int64_t nextDist = 41;
+            const int nRows = m_model->rowCount();
+            for (int r = 0; r < nRows; ++r) {
+                if (r == hit.row) continue;
+                const auto* ev = m_model->eventAt(r);
+                if (!ev || ev->layer != hitEv->layer) continue;
+                const int64_t dPrev = std::abs(ev->end.milliseconds() - origStart);
+                if (dPrev < prevDist && ev->start.milliseconds() < origStart) {
+                    prevDist = dPrev;
+                    m_slidePrevRow = r;
+                }
+                const int64_t dNext = std::abs(ev->start.milliseconds() - origEnd);
+                if (dNext < nextDist && ev->end.milliseconds() > origEnd) {
+                    nextDist = dNext;
+                    m_slideNextRow = r;
+                }
+            }
             m_activeSnapGuideMs = -1;
             setCursor(Qt::SizeHorCursor);
             update();
@@ -708,7 +759,6 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
 
 void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     const QPoint pos = event->position().toPoint();
-    m_hoverX = pos.x();
 
     if (m_dragMode == DragMode::ScrollVertical) {
         const int maxScroll = maxVerticalScrollPx();
@@ -894,7 +944,20 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             chosenGuide = guideRight;
         }
 
-        m_slideDeltaMs = std::max(finalDelta, -origStart);
+        int64_t minDelta = -origStart;
+        if (m_slidePrevRow >= 0 && m_model) {
+            if (const auto* pev = m_model->eventAt(m_slidePrevRow)) {
+                minDelta = std::max(minDelta, (pev->start.milliseconds() + 10) - origStart);
+            }
+        }
+        int64_t clampedDelta = std::max(finalDelta, minDelta);
+        if (m_slideNextRow >= 0 && m_model) {
+            if (const auto* nev = m_model->eventAt(m_slideNextRow)) {
+                const int64_t maxDelta = (nev->end.milliseconds() - 10) - origEnd;
+                clampedDelta = std::clamp(clampedDelta, minDelta, std::max(minDelta, maxDelta));
+            }
+        }
+        m_slideDeltaMs = clampedDelta;
         m_activeSnapGuideMs = chosenGuide;
         m_lastDragCursorPos = pos;
         m_dragHudText = QStringLiteral("Slide Δ %1%2s")
@@ -1067,14 +1130,19 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     // Hover feedback (locked tracks -> ForbiddenCursor, karaoke dividers, clips, rolling edges)
     const int kHover = hitTestKaraokeDivider(pos);
     const ClipHit clipHover = hitTestClip(pos);
-    const bool hoverChanged = (kHover != m_hoverKaraokeIdx || clipHover.row != m_hoverRow);
+    const int videoLaneY = kRulerHeight + subtitleViewportHeight();
+    const bool inRazorBody = (m_tool == TimelineTool::Razor &&
+                              pos.x() > kHeaderWidth && pos.x() < width() &&
+                              pos.y() > kRulerHeight && pos.y() < videoLaneY);
+    const int nextHoverX = inRazorBody ? pos.x() : -1;
+    const bool hoverChanged = (kHover != m_hoverKaraokeIdx || clipHover.row != m_hoverRow || nextHoverX != m_hoverX);
     m_hoverKaraokeIdx = kHover;
     m_hoverRow = clipHover.row;
+    m_hoverX = nextHoverX;
     if (hoverChanged) {
         update();
     }
 
-    const int videoLaneY = kRulerHeight + subtitleViewportHeight();
     const bool hoveredLocked = (clipHover.row >= 0 && m_model && m_model->eventAt(clipHover.row) &&
                                 isLayerLocked(m_model->eventAt(clipHover.row)->layer));
     if (std::abs(pos.y() - videoLaneY) <= 4) {
@@ -1085,7 +1153,6 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         setCursor(Qt::ForbiddenCursor);
     } else if (m_tool == TimelineTool::Razor) {
         setCursor(Qt::SplitHCursor);
-        update();
     } else if (m_tool == TimelineTool::Hand) {
         setCursor(Qt::OpenHandCursor);
     } else if (m_tool == TimelineTool::Zoom) {
@@ -1395,6 +1462,8 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_dragTargetAssLayer = -1;
         m_rippleDeltaMs = 0;
         m_slideDeltaMs = 0;
+        m_slidePrevRow = -1;
+        m_slideNextRow = -1;
         m_activeSnapGuideMs = -1;
         m_dragHudText.clear();
         update();
@@ -1654,9 +1723,10 @@ void TimelineCanvasWidget::focusOutEvent(QFocusEvent* event) {
 }
 
 void TimelineCanvasWidget::leaveEvent(QEvent* event) {
-    if (m_hoverRow >= 0 || m_hoverKaraokeIdx >= 0) {
+    if (m_hoverRow >= 0 || m_hoverKaraokeIdx >= 0 || m_hoverX >= 0) {
         m_hoverRow = -1;
         m_hoverKaraokeIdx = -1;
+        m_hoverX = -1;
         update();
     }
     QWidget::leaveEvent(event);

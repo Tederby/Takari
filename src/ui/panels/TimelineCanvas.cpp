@@ -39,20 +39,6 @@ std::pair<QColor, QColor> styleClipColors(const std::string& styleName) noexcept
     return {QColor::fromRgb(entry.first), QColor::fromRgb(entry.second)};
 }
 
-QColor spectrogramHeatColor(uint8_t intensity) noexcept {
-    // Deep obsidian -> steel cyan -> Takari amber -> warm cream
-    const int v = static_cast<int>(intensity);
-    if (v < 64) {
-        return QColor(14, 20 + v, 44 + v * 2);
-    }
-    if (v < 144) {
-        const int t = v - 64;
-        return QColor(14 + t * 2, 84 + t, 172 - t);
-    }
-    const int t = v - 144;
-    return QColor(std::min(255, 176 + t), std::min(255, 160 + t), std::max(28, 92 - t / 2));
-}
-
 } // namespace
 
 // ---------------- TimelineZoomScrollBar ----------------
@@ -474,6 +460,7 @@ void TimelineCanvasWidget::setAudioDisplayMode(AudioDisplayMode mode) {
 
 void TimelineCanvasWidget::setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data) {
     m_audioData = std::move(data);
+    m_spectrogramCache.rebuild(m_audioData.get(), false);
     clampViewStart();
     emit viewRangeChanged();
     update();
@@ -688,27 +675,14 @@ void TimelineCanvasWidget::drawAudioTrack(QPainter& p, const QRect& rect) const 
         return;
     }
 
-    if (m_audioMode == AudioDisplayMode::Spectrogram && !m_audioData->spectrogramData.empty()) {
-        const int bins = m_audioData->spectrogramBins;
-        const int colsPerSec = m_audioData->spectrogramColumnsPerSecond;
-        const size_t totalCols = m_audioData->spectrogramData.size() / static_cast<size_t>(bins);
-
-        for (int x = rect.left(); x < rect.right(); x += 2) {
-            const int64_t tMs = xToTime(x);
-            const size_t col = static_cast<size_t>((static_cast<double>(tMs) / 1000.0) * static_cast<double>(colsPerSec));
-            if (col >= totalCols) {
-                continue;
-            }
-            for (int b = 0; b < bins; ++b) {
-                const uint8_t val = m_audioData->spectrogramData[col * static_cast<size_t>(bins) + static_cast<size_t>(b)];
-                if (val < 18) {
-                    continue;
-                }
-                const int y = rect.bottom() - ((b + 1) * rect.height()) / bins;
-                const int bh = std::max(1, rect.height() / bins + 1);
-                p.fillRect(x, y, 2, bh, spectrogramHeatColor(val));
-            }
-        }
+    if (m_audioMode == AudioDisplayMode::Spectrogram && m_spectrogramCache.isValid()) {
+        m_spectrogramCache.draw(
+            p,
+            QRectF(rect),
+            m_viewStartSec,
+            m_viewStartSec + visibleTimelineSeconds(),
+            1.0
+        );
         p.restore();
         return;
     }
@@ -923,6 +897,10 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                    ev->end.milliseconds() <= m_dragOriginalEvent.start.milliseconds())));
             const bool isSlidingThis =
                 (m_dragMode == DragMode::SlideClip && m_dragThresholdCrossed && m_dragRow == i);
+            const bool isSlidePrev =
+                (m_dragMode == DragMode::SlideClip && m_dragThresholdCrossed && m_slidePrevRow == i);
+            const bool isSlideNext =
+                (m_dragMode == DragMode::SlideClip && m_dragThresholdCrossed && m_slideNextRow == i);
             const bool isRollingLeft = (m_dragMode == DragMode::RollingEdit && m_rollLeftRow == i);
             const bool isRollingRight = (m_dragMode == DragMode::RollingEdit && m_rollRightRow == i);
 
@@ -969,6 +947,13 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
                 const int64_t dur = std::max<int64_t>(10, m_dragOriginalEvent.durationMs());
                 sMs = std::max<int64_t>(0, m_dragOriginalEvent.start.milliseconds() + m_slideDeltaMs);
                 eMs = sMs + dur;
+            } else if (isSlidePrev) {
+                const int64_t newSlideStart = std::max<int64_t>(0, m_dragOriginalEvent.start.milliseconds() + m_slideDeltaMs);
+                eMs = std::max<int64_t>(sMs + 10, newSlideStart);
+            } else if (isSlideNext) {
+                const int64_t dur = std::max<int64_t>(10, m_dragOriginalEvent.durationMs());
+                const int64_t newSlideEnd = std::max<int64_t>(0, m_dragOriginalEvent.start.milliseconds() + m_slideDeltaMs) + dur;
+                sMs = std::min<int64_t>(std::max<int64_t>(0, eMs - 10), newSlideEnd);
             } else if (isRollingLeft) {
                 eMs = m_rollPreviewMs;
             } else if (isRollingRight) {
@@ -999,7 +984,8 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             if (isRipplingThis || isRippleAffected) {
                 fillColor = QColor(84, 72, 34);
                 accentColor = QColor(255, 206, 68);
-            } else if (isMovingGroup || isTrimmingGroup || isSlidingThis || isRollingLeft || isRollingRight) {
+            } else if (isMovingGroup || isTrimmingGroup || isSlidingThis || isSlidePrev || isSlideNext ||
+                       isRollingLeft || isRollingRight) {
                 fillColor = QColor(49, 108, 178);
                 accentColor = QColor(255, 178, 36);
             } else if (selected) {
@@ -1078,10 +1064,12 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawText(QRect(10, videoLaneY + 1, kHeaderWidth - 14, kVideoLaneHeight - 1), Qt::AlignVCenter | Qt::AlignLeft,
                QStringLiteral("V1  Video / KF"));
 
-    if (m_audioData) {
+    if (m_audioData && !m_audioData->keyframeTimesMs.empty()) {
         p.setPen(QColor(225, 130, 195, 170));
-        for (const int64_t kfMs : m_audioData->keyframeTimesMs) {
-            const int x = timeToX(kfMs);
+        const auto& kfs = m_audioData->keyframeTimesMs;
+        auto it = std::lower_bound(kfs.begin(), kfs.end(), viewStartMs);
+        for (; it != kfs.end() && *it <= viewEndMs; ++it) {
+            const int x = timeToX(*it);
             if (x <= kHeaderWidth || x >= w) {
                 continue;
             }

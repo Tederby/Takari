@@ -66,6 +66,31 @@ size_t utf8CodepointMidpointByteOffset(std::string_view utf8) {
     return offsets[offsets.size() / 2];
 }
 
+void syncKaraokeHudWidgets(
+    TimelinePanel* timeline,
+    AudioSyncWorkbenchPanel* workbench,
+    const core::KaraokeTapSession& session
+) {
+    if (timeline) {
+        timeline->updateKaraokeHud(session);
+    }
+    if (workbench) {
+        workbench->updateFromSession(session);
+    }
+}
+
+core::KaraokeTagType currentKaraokeTagType(const AudioSyncWorkbenchPanel* workbench) {
+    return workbench ? workbench->selectedTagType() : core::KaraokeTagType::Kf;
+}
+
+bool currentKaraokeAnchorStart(const AudioSyncWorkbenchPanel* workbench) noexcept {
+    return !workbench || workbench->isAnchorStartEnabled();
+}
+
+int currentKaraokeLatencyOffsetMs(const AudioSyncWorkbenchPanel* workbench) noexcept {
+    return workbench ? workbench->latencyOffsetMs() : -80;
+}
+
 } // namespace
 
 void MainWindow::addTimelineMarker() {
@@ -87,14 +112,14 @@ void MainWindow::tapKaraokeSyllable() {
     if (!m_karaokeSession.isActive()) {
         return;
     }
-    m_karaokeSession.setTagType(m_timeline->selectedKaraokeTagType());
+    m_karaokeSession.setTagType(currentKaraokeTagType(m_audioSyncWorkbench));
 
     // High-precision playhead timestamp + human latency compensation during live playback
     const int64_t rawMs = (m_programMonitor && m_programMonitor->isMediaLoaded())
                               ? m_programMonitor->precisePositionMs()
                               : m_playheadMs;
     const int64_t latencyOffset = (m_programMonitor && !m_programMonitor->isPaused())
-                                      ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
+                                      ? static_cast<int64_t>(currentKaraokeLatencyOffsetMs(m_audioSyncWorkbench))
                                       : 0;
     const int64_t tapMs = std::max<int64_t>(0, rawMs + latencyOffset);
 
@@ -104,24 +129,16 @@ void MainWindow::tapKaraokeSyllable() {
         static_cast<size_t>(m_punchInTargetIndex) < m_karaokeSession.syllableCount()) {
         if (m_karaokeSession.punchInTap(static_cast<size_t>(m_punchInTargetIndex), core::AssTime(tapMs))) {
             ++m_punchInTargetIndex;
-            m_timeline->updateKaraokeHud(m_karaokeSession);
+            syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
             syncKaraokeSessionToModel(QStringLiteral("Punch-In Karaoke Tap"), m_karaokeSession.isComplete());
-            if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
-                m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
-                scheduleLuaLivePreview();
-            }
             return;
         }
     }
 
     if (m_karaokeSession.tap(core::AssTime(tapMs))) {
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         const bool completed = m_karaokeSession.isComplete();
         syncKaraokeSessionToModel(QStringLiteral("Karaoke Beat Tap"), completed);
-        if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
-            m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
-            scheduleLuaLivePreview();
-        }
         if (completed) {
             advanceKaraokeToNextLine();
         }
@@ -144,7 +161,7 @@ void MainWindow::handleKaraokeHoldRelease() {
                               ? m_programMonitor->precisePositionMs()
                               : m_playheadMs;
     const int64_t latencyOffset = (m_programMonitor && !m_programMonitor->isPaused())
-                                      ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
+                                      ? static_cast<int64_t>(currentKaraokeLatencyOffsetMs(m_audioSyncWorkbench))
                                       : 0;
     const int64_t relMs = std::max<int64_t>(0, rawMs + latencyOffset);
 
@@ -162,12 +179,8 @@ void MainWindow::handleKaraokeHoldRelease() {
             if (m_audioSyncWorkbench && m_audioSyncWorkbench->zoomedAudio()) {
                 m_audioSyncWorkbench->zoomedAudio()->clearPendingHoldRelease();
             }
-            m_timeline->updateKaraokeHud(m_karaokeSession);
+            syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
             syncKaraokeSessionToModel(QStringLiteral("Karaoke Hold Release (Finalize)"), true);
-            if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
-                m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
-                scheduleLuaLivePreview();
-            }
             advanceKaraokeToNextLine();
         }
         return;
@@ -178,7 +191,7 @@ void MainWindow::handleKaraokeHoldRelease() {
         return;
     }
 
-    m_timeline->updateKaraokeHud(m_karaokeSession);
+    syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     if (m_audioSyncWorkbench && m_audioSyncWorkbench->zoomedAudio()) {
         m_audioSyncWorkbench->zoomedAudio()->setPendingHoldReleaseMs(relMs);
     }
@@ -220,7 +233,12 @@ void MainWindow::splitSelectedAtMarkers() {
 }
 
 void MainWindow::setKaraokeTapMode(bool enabled) {
-    m_timeline->setKaraokeTapMode(enabled);
+    if (m_timeline) {
+        m_timeline->setKaraokeTapMode(enabled);
+    }
+    if (m_audioSyncWorkbench) {
+        m_audioSyncWorkbench->setTapModeActive(enabled);
+    }
     if (enabled) {
         if (m_karaokeDock && !m_karaokeDock->isVisible()) {
             m_karaokeDock->show();
@@ -230,7 +248,7 @@ void MainWindow::setKaraokeTapMode(bool enabled) {
     } else {
         m_karaokeSession.reset();
         m_karaokeTargetRow = -1;
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     }
 }
 
@@ -239,7 +257,7 @@ void MainWindow::loadKaraokeRow(int row, bool forceAutoSplit) {
     if (!ev) {
         m_karaokeSession.reset();
         m_karaokeTargetRow = -1;
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         return;
     }
 
@@ -259,7 +277,7 @@ void MainWindow::loadKaraokeRow(int row, bool forceAutoSplit) {
         }
         if (hasRealTimings) {
             m_karaokeSession.loadTimedSyllables(ev->text, existing, ev->start, ev->end);
-            m_timeline->updateKaraokeHud(m_karaokeSession);
+            syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
             return;
         }
     }
@@ -269,16 +287,16 @@ void MainWindow::loadKaraokeRow(int row, bool forceAutoSplit) {
     const auto syllables = useWordMode ? core::autoWordSplit(plain) : core::autoSyllabify(plain);
     if (syllables.empty()) {
         m_karaokeSession.reset();
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         statusBar()->showMessage(QStringLiteral("Active line has no visible text to split."), 3000);
         return;
     }
 
     m_punchInTargetIndex = -1;
     const bool anchorStart =
-        m_timeline->isKaraokeAnchorStartEnabled() && (ev->end.milliseconds() > ev->start.milliseconds());
-    m_karaokeSession.start(ev->text, syllables, ev->start, ev->end, m_timeline->selectedKaraokeTagType(), anchorStart);
-    m_timeline->updateKaraokeHud(m_karaokeSession);
+        currentKaraokeAnchorStart(m_audioSyncWorkbench) && (ev->end.milliseconds() > ev->start.milliseconds());
+    m_karaokeSession.start(ev->text, syllables, ev->start, ev->end, currentKaraokeTagType(m_audioSyncWorkbench), anchorStart);
+    syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     refreshAudioSyncActiveLine();
     statusBar()->showMessage(
         QStringLiteral("Audio & Sync Ready (Row %1): %2 %3. Press Space to play & tap [T] (Shift+T Finish).")
@@ -338,9 +356,9 @@ void MainWindow::applyKaraokeCustomSplit(const QString& delimitedText) {
         return;
     }
     const bool anchorStart =
-        m_timeline->isKaraokeAnchorStartEnabled() && (ev->end.milliseconds() > ev->start.milliseconds());
-    m_karaokeSession.start(ev->text, customSyls, ev->start, ev->end, m_timeline->selectedKaraokeTagType(), anchorStart);
-    m_timeline->updateKaraokeHud(m_karaokeSession);
+        currentKaraokeAnchorStart(m_audioSyncWorkbench) && (ev->end.milliseconds() > ev->start.milliseconds());
+    m_karaokeSession.start(ev->text, customSyls, ev->start, ev->end, currentKaraokeTagType(m_audioSyncWorkbench), anchorStart);
+    syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     if (m_timeline && m_timeline->canvas()) {
         m_timeline->canvas()->setFocus(Qt::OtherFocusReason);
     }
@@ -348,17 +366,12 @@ void MainWindow::applyKaraokeCustomSplit(const QString& delimitedText) {
 }
 
 void MainWindow::changeKaraokeTagType(core::KaraokeTagType tagType) {
-    if (m_timeline && m_timeline->selectedKaraokeTagType() != tagType) {
-        m_timeline->setSelectedKaraokeTagType(tagType);
-    }
     if (m_audioSyncWorkbench && m_audioSyncWorkbench->selectedTagType() != tagType) {
         m_audioSyncWorkbench->setSelectedTagType(tagType);
     }
     if (m_karaokeSession.isActive() && m_karaokeTargetRow >= 0) {
         m_karaokeSession.setTagType(tagType);
-        if (m_timeline) {
-            m_timeline->updateKaraokeHud(m_karaokeSession);
-        }
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         // Immediately rewrite active lyric's \k / \kf / \ko tags live!
         const auto* cur = m_model->eventAt(m_karaokeTargetRow);
         if (cur && (!core::parseKaraokeSyllables(cur->text).empty() || m_karaokeSession.tapCount() > 1)) {
@@ -378,7 +391,7 @@ void MainWindow::clearKaraokeTaps() {
     }
     const auto* cur = m_model->eventAt(m_karaokeTargetRow);
     m_karaokeSession.clearTaps();
-    m_timeline->updateKaraokeHud(m_karaokeSession);
+    syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     if (cur) {
         core::AssEvent updated = *cur;
         updated.text = core::stripKaraokeTags(cur->text);
@@ -452,7 +465,7 @@ void MainWindow::handleKaraokeChipClicked(int syllableIndex) {
         return;
     }
     if (m_karaokeSession.rewindToSyllable(idx)) {
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         syncKaraokeSessionToModel(QStringLiteral("Rewind Karaoke Syllable"), false);
     }
     setPlayheadMs(jumpMs);
@@ -502,7 +515,7 @@ void MainWindow::shiftKaraokeTiming(int deltaMs) {
         return;
     }
     if (m_karaokeSession.shiftBoundariesMs(deltaMs)) {
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         syncKaraokeSessionToModel(QStringLiteral("Shift Karaoke Timing"), false);
         statusBar()->showMessage(QStringLiteral("Shifted karaoke boundaries by %1%2 ms")
                                      .arg(deltaMs > 0 ? QStringLiteral("+") : QString())
@@ -523,17 +536,13 @@ void MainWindow::handleKaraokeBoundaryDraggedExt(int tapIndex, int64_t newMs, bo
         ? m_karaokeSession.rippleShiftBoundary(static_cast<size_t>(tapIndex), core::AssTime(newMs))
         : m_karaokeSession.setBoundaryTime(static_cast<size_t>(tapIndex), core::AssTime(newMs));
     if (moved) {
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         if (finalCommit) {
             syncKaraokeSessionToModel(
                 rippleShift ? QStringLiteral("Ripple-Shift Karaoke Dividers")
                             : QStringLiteral("Adjust Karaoke Syllable Boundary"),
                 m_karaokeSession.isComplete()
             );
-            if (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench &&
-                m_audioSyncWorkbench->isQuickFxLivePreviewEnabled()) {
-                scheduleLuaLivePreview();
-            }
         }
     }
 }
@@ -607,7 +616,7 @@ void MainWindow::handleUnitSplitAtIndex(int unitIndex) {
         return;
     }
     if (m_karaokeSession.splitSyllableAt(idx, mid)) {
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         syncKaraokeSessionToModel(QStringLiteral("Split Karaoke Unit"), m_karaokeSession.isComplete());
         statusBar()->showMessage(QStringLiteral("Split unit #%1 cleanly").arg(unitIndex + 1), 1800);
     }
@@ -618,7 +627,7 @@ void MainWindow::handleUnitMergeWithNext(int unitIndex) {
         return;
     }
     if (m_karaokeSession.mergeSyllableWithNext(static_cast<size_t>(unitIndex))) {
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         syncKaraokeSessionToModel(QStringLiteral("Merge Karaoke Units"), m_karaokeSession.isComplete());
         statusBar()->showMessage(QStringLiteral("Merged unit #%1 with next").arg(unitIndex + 1), 1800);
     }
@@ -703,9 +712,9 @@ void MainWindow::startWordSyncSplit(bool batchSelected) {
         if (words.empty()) return;
         m_karaokeTargetRow = row;
         m_punchInTargetIndex = -1;
-        const bool anchorStart = m_timeline->isKaraokeAnchorStartEnabled() && (ev->end > ev->start);
-        m_karaokeSession.start(ev->text, words, ev->start, ev->end, m_timeline->selectedKaraokeTagType(), anchorStart);
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        const bool anchorStart = currentKaraokeAnchorStart(m_audioSyncWorkbench) && (ev->end > ev->start);
+        m_karaokeSession.start(ev->text, words, ev->start, ev->end, currentKaraokeTagType(m_audioSyncWorkbench), anchorStart);
+        syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
         statusBar()->showMessage(QStringLiteral("Word Sync ready: %1 words").arg(words.size()), 2500);
         return;
     }
@@ -716,7 +725,7 @@ void MainWindow::startWordSyncSplit(bool batchSelected) {
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
     size_t updatedCount = 0;
-    const auto tagType = m_timeline->selectedKaraokeTagType();
+    const auto tagType = currentKaraokeTagType(m_audioSyncWorkbench);
 
     for (const int r : rows) {
         if (r < 0 || static_cast<size_t>(r) >= after.eventCount()) continue;
@@ -769,7 +778,7 @@ void MainWindow::applySmartOnsetPreSplit(bool batchSelected) {
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
     size_t count = 0;
-    const auto tagType = m_timeline->selectedKaraokeTagType();
+    const auto tagType = currentKaraokeTagType(m_audioSyncWorkbench);
     const bool wordMode = m_audioSyncWorkbench && m_audioSyncWorkbench->activeMode() == AudioSyncMode::WordSync;
 
     for (const int r : rows) {
@@ -1170,7 +1179,7 @@ void MainWindow::undoKaraokeTap() {
     if (!m_karaokeSession.undoTap()) {
         return;
     }
-    m_timeline->updateKaraokeHud(m_karaokeSession);
+    syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     syncKaraokeSessionToModel(QStringLiteral("Undo Karaoke Tap"), false);
 
     // Rewind playhead slightly before the undone boundary when media is loaded so user can re-tap smoothly
@@ -1185,18 +1194,18 @@ void MainWindow::finalizeKaraokeTap() {
     if (!m_karaokeSession.isActive() || m_karaokeTargetRow < 0) {
         return;
     }
-    m_karaokeSession.setTagType(m_timeline->selectedKaraokeTagType());
+    m_karaokeSession.setTagType(currentKaraokeTagType(m_audioSyncWorkbench));
     const int64_t rawMs = (m_programMonitor && m_programMonitor->isMediaLoaded())
                               ? m_programMonitor->precisePositionMs()
                               : m_playheadMs;
     const int64_t latencyOffset = (m_programMonitor && !m_programMonitor->isPaused())
-                                      ? static_cast<int64_t>(m_timeline->karaokeLatencyOffsetMs())
+                                      ? static_cast<int64_t>(currentKaraokeLatencyOffsetMs(m_audioSyncWorkbench))
                                       : 0;
     const int64_t endMs = std::max<int64_t>(0, rawMs + latencyOffset);
     if (!m_karaokeSession.finalize(core::AssTime(endMs))) {
         return;
     }
-    m_timeline->updateKaraokeHud(m_karaokeSession);
+    syncKaraokeHudWidgets(m_timeline, m_audioSyncWorkbench, m_karaokeSession);
     syncKaraokeSessionToModel(QStringLiteral("Finalize Karaoke Timing"), true);
     advanceKaraokeToNextLine();
 }

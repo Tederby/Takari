@@ -1,9 +1,7 @@
 #pragma once
 
-#include "ui/panels/AudioSyncWorkbenchPanel.hpp"
 #include "ui/panels/TimelineCanvas.hpp"
 
-#include <QLineEdit>
 #include <QPushButton>
 #include <QUndoStack>
 #include <QVector>
@@ -21,9 +19,6 @@ class TimelinePanel : public QWidget {
 
 public:
     TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
-
-    void setAudioSyncWorkbench(AudioSyncWorkbenchPanel* workbench);
-    [[nodiscard]] AudioSyncWorkbenchPanel* audioSyncWorkbench() const noexcept { return m_audioSyncWorkbench; }
 
     void setSelectedRow(int row);
     void setSelectedRows(const std::set<int>& rows, int primaryRow);
@@ -60,22 +55,10 @@ public:
     [[nodiscard]] std::vector<int64_t> markersMs() const;
     [[nodiscard]] const std::vector<TimelineMarker>& markers() const noexcept { return m_markers; }
 
-    // Live Karaoke Tap-to-Syllable controls
+    // Live Karaoke Tap-to-Syllable canvas divider display
     void setKaraokeTapMode(bool enabled);
     [[nodiscard]] bool isKaraokeTapMode() const noexcept { return m_karaokeTapMode; }
     void updateKaraokeHud(const core::KaraokeTapSession& session);
-    [[nodiscard]] core::KaraokeTagType selectedKaraokeTagType() const;
-    void setSelectedKaraokeTagType(core::KaraokeTagType type);
-    [[nodiscard]] bool isKaraokeAnchorStartEnabled() const noexcept;
-    void setKaraokeAnchorStartEnabled(bool enabled);
-    [[nodiscard]] int karaokeLatencyOffsetMs() const noexcept;
-    void setKaraokeLatencyOffsetMs(int offsetMs);
-    [[nodiscard]] QLineEdit* karaokeSplitEdit() const noexcept {
-        return m_audioSyncWorkbench ? m_audioSyncWorkbench->splitEdit() : nullptr;
-    }
-    [[nodiscard]] AudioUnitStripWidget* karaokeStrip() const noexcept {
-        return m_audioSyncWorkbench ? m_audioSyncWorkbench->syllableStrip() : nullptr;
-    }
     [[nodiscard]] QPushButton* followPlayheadButton() const noexcept { return m_followPlayheadBtn; }
 
     void zoomIn();
@@ -103,21 +86,9 @@ signals:
     void liveTrimStartRequested();
     void liveTrimEndRequested();
     void addMarkerOrTapRequested();
-    void karaokeTapRequested();
     void splitAtMarkersRequested();
     void selectionFollowsPlayheadToggled(bool enabled);
     void audioScrubbingToggled(bool enabled);
-    void karaokeTapModeToggled(bool enabled);
-    void karaokeTagTypeChanged(aegicut::core::KaraokeTagType tagType);
-    void karaokeAutoSyllabifyRequested();
-    void karaokeUndoTapRequested();
-    void karaokeClearTapsRequested();
-    void karaokeStripTagsRequested();
-    void karaokeFinalizeRequested();
-    void karaokeAnchorStartToggled(bool enabled);
-    void karaokeShiftTimingRequested(int deltaMs);
-    void karaokeCustomSplitApplied(const QString& delimitedText);
-    void karaokeSyllableChipClicked(int syllableIndex);
     void karaokeBoundaryDragged(int tapIndex, int64_t newMs, bool finalCommit);
     void layerVisibilityChanged();
     void deleteTrackRequested(int assLayer);
@@ -136,25 +107,11 @@ private:
     TimelineCanvasWidget* m_canvas{nullptr};
     TimelineZoomScrollBar* m_zoomScrollBar{nullptr};
 
-    // Vertical Premiere Tools Palette
-    QPushButton* m_selectBtn{nullptr};
-    QPushButton* m_trackSelectBtn{nullptr};
-    QPushButton* m_trackSelectBackBtn{nullptr};
-    QPushButton* m_rippleBtn{nullptr};
-    QPushButton* m_rollingBtn{nullptr};
-    QPushButton* m_razorBtn{nullptr};
-    QPushButton* m_slideBtn{nullptr};
-    QPushButton* m_handBtn{nullptr};
-    QPushButton* m_zoomToolBtn{nullptr};
-
     // Top Header Controls
     QPushButton* m_snapBtn{nullptr};
     QPushButton* m_followPlayheadBtn{nullptr};
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_audioScrubBtn{nullptr};
-
-    // External Dockable Audio & Sync Workbench (decoupled from Timeline layout)
-    AudioSyncWorkbenchPanel* m_audioSyncWorkbench{nullptr};
 
     std::vector<TimelineMarker> m_markers;
     bool m_karaokeTapMode{false};

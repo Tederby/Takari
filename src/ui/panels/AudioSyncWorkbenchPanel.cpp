@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace aegicut::ui {
 
@@ -26,35 +27,6 @@ QWidget* wrapInScrollArea(QWidget* inner, QWidget* parent) {
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setWidget(inner);
     return scroll;
-}
-
-QColor spectrogramHeatmapColor(uint8_t v, bool vocalBand) noexcept {
-    const double t = static_cast<double>(v) / 255.0;
-    if (t < 0.08) {
-        return QColor(12, 14, 20);
-    }
-    if (vocalBand) {
-        // High-contrast vocal palette: deep indigo -> cyan -> warm amber -> bright gold
-        if (t < 0.45) {
-            const double u = (t - 0.08) / 0.37;
-            return QColor(
-                static_cast<int>(std::lround(14 + u * 24)),
-                static_cast<int>(std::lround(26 + u * 108)),
-                static_cast<int>(std::lround(56 + u * 114))
-            );
-        }
-        const double u = (t - 0.45) / 0.55;
-        return QColor(
-            static_cast<int>(std::lround(38 + u * 217)),
-            static_cast<int>(std::lround(134 + u * 78)),
-            static_cast<int>(std::lround(170 - u * 112))
-        );
-    }
-    // Non-vocal bands slightly dimmer so vocals pop visually
-    const int r = static_cast<int>(std::lround(16 + t * 92));
-    const int g = static_cast<int>(std::lround(20 + t * 88));
-    const int b = static_cast<int>(std::lround(38 + t * 118));
-    return QColor(r, g, b);
 }
 
 } // namespace
@@ -325,22 +297,35 @@ PrecisionAudioZoomWidget::PrecisionAudioZoomWidget(QWidget* parent)
 
 void PrecisionAudioZoomWidget::setAudioAnalysis(std::shared_ptr<media::AudioAnalysisData> data) {
     m_audio = std::move(data);
+    m_spectrogramCache.rebuild(m_audio.get(), true);
     clampViewWindow(m_viewStartMs, m_viewEndMs - m_viewStartMs);
     update();
 }
 
 void PrecisionAudioZoomWidget::setKeyframesMs(const std::vector<int64_t>& keyframesMs) {
     m_keyframesMs = keyframesMs;
+    if (!std::is_sorted(m_keyframesMs.begin(), m_keyframesMs.end())) {
+        std::sort(m_keyframesMs.begin(), m_keyframesMs.end());
+    }
     update();
 }
 
 void PrecisionAudioZoomWidget::setSpeechRegions(const std::vector<core::SpeechRegion>& regions) {
     m_speechRegions = regions;
+    const auto cmpStart = [](const core::SpeechRegion& a, const core::SpeechRegion& b) noexcept {
+        return a.startMs < b.startMs;
+    };
+    if (!std::is_sorted(m_speechRegions.begin(), m_speechRegions.end(), cmpStart)) {
+        std::sort(m_speechRegions.begin(), m_speechRegions.end(), cmpStart);
+    }
     update();
 }
 
 void PrecisionAudioZoomWidget::setOnsetTimesMs(const std::vector<int64_t>& onsetsMs) {
     m_onsetsMs = onsetsMs;
+    if (!std::is_sorted(m_onsetsMs.begin(), m_onsetsMs.end())) {
+        std::sort(m_onsetsMs.begin(), m_onsetsMs.end());
+    }
     update();
 }
 
@@ -558,14 +543,22 @@ int64_t PrecisionAudioZoomWidget::snapToNearestKeyframe(int64_t rawMs) const noe
         return rawMs;
     }
     const int rawX = msToX(rawMs);
+    const int64_t spanMs = std::max<int64_t>(100, m_viewEndMs - m_viewStartMs);
+    const double msPerPx = static_cast<double>(spanMs) / static_cast<double>(std::max(1, width() - 2));
+    const int64_t searchPadMs = std::max<int64_t>(20, static_cast<int64_t>(std::ceil(msPerPx * 9.0)));
+    const int64_t loMs = std::max(m_viewStartMs, rawMs - searchPadMs);
+    const int64_t hiMs = std::min(m_viewEndMs, rawMs + searchPadMs);
+    if (loMs > hiMs) {
+        return rawMs;
+    }
     int64_t bestMs = rawMs;
     int bestPx = 8;
-    for (const int64_t kf : m_keyframesMs) {
-        if (kf < m_viewStartMs || kf > m_viewEndMs) continue;
-        const int dPx = std::abs(msToX(kf) - rawX);
+    auto it = std::lower_bound(m_keyframesMs.begin(), m_keyframesMs.end(), loMs);
+    for (; it != m_keyframesMs.end() && *it <= hiMs; ++it) {
+        const int dPx = std::abs(msToX(*it) - rawX);
         if (dPx < bestPx) {
             bestPx = dPx;
-            bestMs = kf;
+            bestMs = *it;
         }
     }
     return bestMs;
@@ -585,43 +578,30 @@ void PrecisionAudioZoomWidget::paintEvent(QPaintEvent* /*event*/) {
 
     const QRect waveRect(1, kSylHeaderH + 1, std::max(1, w - 2), std::max(1, h - kSylHeaderH - 2));
 
-    // 1. Spectrogram background (for Spectrogram or HybridOverlay modes)
-    if (m_audio && !m_audio->spectrogramData.empty() && m_audio->spectrogramBins > 0 &&
+    // 1. Spectrogram background (for Spectrogram or HybridOverlay modes) — cached QImage blit
+    if (m_spectrogramCache.isValid() &&
         (m_displayMode == AudioZoomDisplayMode::Spectrogram || m_displayMode == AudioZoomDisplayMode::HybridOverlay)) {
-        const size_t bins = static_cast<size_t>(m_audio->spectrogramBins);
-        const size_t numCols = m_audio->spectrogramData.size() / bins;
-        const double colsPerSec = static_cast<double>(std::max(1, m_audio->spectrogramColumnsPerSecond));
-        const size_t vocalB0 = std::max<size_t>(1, (bins * 4u) / 100u);
-        const size_t vocalB1 = std::min(bins, std::max(vocalB0 + 1, (bins * 44u) / 100u));
-
-        const int alpha = (m_displayMode == AudioZoomDisplayMode::HybridOverlay) ? 165 : 245;
-        const int stepX = std::max(1, waveRect.width() / 360);
-        const int stepY = std::max(1, waveRect.height() / static_cast<int>(bins));
-        for (int x = waveRect.left(); x < waveRect.right(); x += stepX) {
-            const double sec = static_cast<double>(xToMs(x)) / 1000.0;
-            if (sec < 0.0) continue;
-            const size_t col = static_cast<size_t>(sec * colsPerSec);
-            if (col >= numCols) break;
-            const size_t base = col * bins;
-            for (int y = waveRect.top(); y < waveRect.bottom(); y += stepY) {
-                const double normFreq = 1.0 - static_cast<double>(y - waveRect.top()) /
-                                                  static_cast<double>(std::max(1, waveRect.height()));
-                const size_t b = std::min(bins - 1, static_cast<size_t>(std::clamp(normFreq, 0.0, 0.999) * static_cast<double>(bins)));
-                const uint8_t mag = m_audio->spectrogramData[base + b];
-                if (mag < 20) continue;
-                QColor c = spectrogramHeatmapColor(mag, b >= vocalB0 && b < vocalB1);
-                c.setAlpha(alpha);
-                p.fillRect(x, y, stepX, stepY, c);
-            }
-        }
+        const double viewStartSec = static_cast<double>(m_viewStartMs) / 1000.0;
+        const double viewEndSec = static_cast<double>(m_viewEndMs) / 1000.0;
+        const double opacity = (m_displayMode == AudioZoomDisplayMode::HybridOverlay) ? 0.65 : 1.0;
+        m_spectrogramCache.draw(p, QRectF(waveRect), viewStartSec, viewEndSec, opacity);
     }
 
-    // 2. VAD speech regions subtle shading
+    // 2. VAD speech regions subtle shading (binary search to visible window)
     if (!m_speechRegions.empty()) {
-        for (const auto& sr : m_speechRegions) {
-            if (sr.endMs < m_viewStartMs || sr.startMs > m_viewEndMs) continue;
-            const int x1 = std::clamp(msToX(sr.startMs), waveRect.left(), waveRect.right());
-            const int x2 = std::clamp(msToX(sr.endMs), x1, waveRect.right());
+        auto it = std::lower_bound(
+            m_speechRegions.begin(),
+            m_speechRegions.end(),
+            m_viewStartMs,
+            [](const core::SpeechRegion& sr, int64_t t) noexcept { return sr.startMs < t; }
+        );
+        while (it != m_speechRegions.begin() && std::prev(it)->endMs >= m_viewStartMs) {
+            --it;
+        }
+        for (; it != m_speechRegions.end() && it->startMs <= m_viewEndMs; ++it) {
+            if (it->endMs < m_viewStartMs) continue;
+            const int x1 = std::clamp(msToX(it->startMs), waveRect.left(), waveRect.right());
+            const int x2 = std::clamp(msToX(it->endMs), x1, waveRect.right());
             p.fillRect(x1, waveRect.bottom() - 7, std::max(1, x2 - x1), 6, QColor(72, 200, 148, 120));
         }
     }
@@ -681,24 +661,24 @@ void PrecisionAudioZoomWidget::paintEvent(QPaintEvent* /*event*/) {
         p.drawText(waveRect, Qt::AlignCenter, QStringLiteral("Load Video/Audio to view precision waveform & spectrogram"));
     }
 
-    // 6. Video Keyframe vertical magenta ticks
+    // 6. Video Keyframe vertical magenta ticks (binary search to visible window)
     if (!m_keyframesMs.empty()) {
         p.setPen(QPen(QColor(214, 92, 232, 180), 1, Qt::DashLine));
-        for (const int64_t kf : m_keyframesMs) {
-            if (kf < m_viewStartMs || kf > m_viewEndMs) continue;
-            const int kx = msToX(kf);
+        auto it = std::lower_bound(m_keyframesMs.begin(), m_keyframesMs.end(), m_viewStartMs);
+        for (; it != m_keyframesMs.end() && *it <= m_viewEndMs; ++it) {
+            const int kx = msToX(*it);
             if (kx > 1 && kx < w - 1) {
                 p.drawLine(kx, waveRect.top(), kx, waveRect.bottom());
             }
         }
     }
 
-    // 7. Vocal Onset / Beat guide ticks (subtle cyan ticks along bottom of waveform)
+    // 7. Vocal Onset / Beat guide ticks (binary search to visible window)
     if (!m_onsetsMs.empty()) {
         p.setPen(QColor(88, 198, 255, 135));
-        for (const int64_t ons : m_onsetsMs) {
-            if (ons < m_viewStartMs || ons > m_viewEndMs) continue;
-            const int ox = msToX(ons);
+        auto it = std::lower_bound(m_onsetsMs.begin(), m_onsetsMs.end(), m_viewStartMs);
+        for (; it != m_onsetsMs.end() && *it <= m_viewEndMs; ++it) {
+            const int ox = msToX(*it);
             if (ox > 1 && ox < w - 1) {
                 p.drawLine(ox, waveRect.bottom() - 14, ox, waveRect.bottom());
             }
@@ -1081,7 +1061,7 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     transportRow->addWidget(frameBtn);
     root->addLayout(transportRow);
 
-    // ===== BOTTOM HALF: 4-MODE WORKBENCH TABS (ALL SCROLLABLE & COMPACT) =====
+    // ===== BOTTOM HALF: 2-MODE WORKBENCH TABS (ALL SCROLLABLE & COMPACT) =====
     m_tabs = new QTabWidget(this);
 
     // --- TAB 1: DIALOGUE SYNC ---
@@ -1132,91 +1112,53 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     dLayout->addLayout(smartRow);
     dLayout->addStretch();
 
-    // --- TAB 2: WORD SYNC (YouTube / Reels / Podcast Captions) ---
-    auto* wordInner = new QWidget();
-    auto* wLayout = new QVBoxLayout(wordInner);
-    wLayout->setContentsMargins(6, 6, 6, 6);
-    wLayout->setSpacing(5);
+    // --- TAB 2: UNIFIED TIMED UNIT SYNC (Words | Syllables) ---
+    auto* unitInner = new QWidget();
+    auto* uLayout = new QVBoxLayout(unitInner);
+    uLayout->setContentsMargins(6, 6, 6, 6);
+    uLayout->setSpacing(5);
 
-    auto* wRow1 = new QHBoxLayout();
-    wRow1->setSpacing(4);
-    m_wordTapBtn = new QPushButton(QStringLiteral("Tap Mode"), wordInner);
-    m_wordTapBtn->setCheckable(true);
-    m_wordTapBtn->setProperty("compact", true);
-    m_wordInputCombo = new QComboBox(wordInner);
-    installWheelScrollGuard(m_wordInputCombo);
-    m_wordInputCombo->addItems({QStringLiteral("Tap"), QStringLiteral("Hold-to-Sing"), QStringLiteral("Punch-In")});
-    auto* autoWordBtn = new QPushButton(QStringLiteral("Auto-Word Split"), wordInner);
-    autoWordBtn->setProperty("compact", true);
-    auto* batchWordBtn = new QPushButton(QStringLiteral("Batch Split Selected"), wordInner);
-    batchWordBtn->setProperty("compact", true);
-    batchWordBtn->setToolTip(QStringLiteral("Prepare word-by-word splits across all selected lines (skips already-timed lines)"));
-    wRow1->addWidget(m_wordTapBtn);
-    wRow1->addWidget(m_wordInputCombo);
-    wRow1->addWidget(autoWordBtn);
-    wRow1->addWidget(batchWordBtn);
-    wRow1->addStretch();
-    wLayout->addLayout(wRow1);
+    auto* uRow1 = new QHBoxLayout();
+    uRow1->setSpacing(4);
 
-    m_wordStrip = new AudioUnitStripWidget(wordInner);
-    wLayout->addWidget(m_wordStrip);
+    m_unitModeGroup = new QButtonGroup(this);
+    m_unitModeGroup->setExclusive(true);
+    m_wordsModeBtn = new QPushButton(QStringLiteral("Words"), unitInner);
+    m_wordsModeBtn->setCheckable(true);
+    m_wordsModeBtn->setProperty("compact", true);
+    m_wordsModeBtn->setToolTip(QStringLiteral("Word-by-word sync mode (YouTube / Reels / Podcast captions)"));
+    m_syllablesModeBtn = new QPushButton(QStringLiteral("Syllables"), unitInner);
+    m_syllablesModeBtn->setCheckable(true);
+    m_syllablesModeBtn->setChecked(true);
+    m_syllablesModeBtn->setProperty("compact", true);
+    m_syllablesModeBtn->setToolTip(QStringLiteral("Syllable / Karaoke sync mode (MV / OP-ED / Furigana)"));
+    m_unitModeGroup->addButton(m_wordsModeBtn);
+    m_unitModeGroup->addButton(m_syllablesModeBtn);
 
-    auto* wActRow = new QHBoxLayout();
-    wActRow->setSpacing(4);
-    auto* wTapNowBtn = new QPushButton(QStringLiteral("Tap Word [T]"), wordInner);
-    wTapNowBtn->setProperty("compact", true);
-    auto* wUndoBtn = new QPushButton(QStringLiteral("Undo"), wordInner);
-    wUndoBtn->setProperty("compact", true);
-    auto* wEarlyBtn = new QPushButton(QStringLiteral("-20ms"), wordInner);
-    wEarlyBtn->setProperty("compact", true);
-    auto* wLateBtn = new QPushButton(QStringLiteral("+20ms"), wordInner);
-    wLateBtn->setProperty("compact", true);
-    auto* wFinishBtn = new QPushButton(QStringLiteral("Finish [Shift+T]"), wordInner);
-    wFinishBtn->setProperty("compact", true);
-    auto* wFxJumpBtn = new QPushButton(QStringLiteral("Word Highlight FX →"), wordInner);
-    wFxJumpBtn->setProperty("compact", true);
-    wActRow->addWidget(wTapNowBtn);
-    wActRow->addWidget(wUndoBtn);
-    wActRow->addWidget(wEarlyBtn);
-    wActRow->addWidget(wLateBtn);
-    wActRow->addStretch();
-    wActRow->addWidget(wFinishBtn);
-    wActRow->addWidget(wFxJumpBtn);
-    wLayout->addLayout(wActRow);
-    wLayout->addStretch();
+    m_tapModeBtn = new QPushButton(QStringLiteral("Tap Mode"), unitInner);
+    m_tapModeBtn->setObjectName(QStringLiteral("karaokeToggleBtn"));
+    m_tapModeBtn->setCheckable(true);
+    m_tapModeBtn->setProperty("compact", true);
 
-    // --- TAB 3: SYLLABLE / KARAOKE (MV / OP-ED / Furigana) ---
-    auto* sylInner = new QWidget();
-    auto* sLayout = new QVBoxLayout(sylInner);
-    sLayout->setContentsMargins(6, 6, 6, 6);
-    sLayout->setSpacing(5);
-
-    auto* sRow1 = new QHBoxLayout();
-    sRow1->setSpacing(4);
-    m_modeToggleBtn = new QPushButton(QStringLiteral("Tap Mode"), sylInner);
-    m_modeToggleBtn->setObjectName(QStringLiteral("karaokeToggleBtn"));
-    m_modeToggleBtn->setCheckable(true);
-    m_modeToggleBtn->setProperty("compact", true);
-
-    m_inputModeCombo = new QComboBox(sylInner);
+    m_inputModeCombo = new QComboBox(unitInner);
     installWheelScrollGuard(m_inputModeCombo);
     m_inputModeCombo->addItems({QStringLiteral("Tap"), QStringLiteral("Hold-to-Sing"), QStringLiteral("Punch-In")});
     m_inputModeCombo->setToolTip(QStringLiteral(
-        "Tap: press [T] per syllable\n"
+        "Tap: press [T] per word/syllable\n"
         "Hold-to-Sing: hold [T] during vocal, release inserts automatic silent {\\k} rest\n"
-        "Punch-In: re-tap a single syllable locally without erasing later taps"
+        "Punch-In: re-tap a single unit locally without erasing later taps"
     ));
 
-    m_tagCombo = new QComboBox(sylInner);
+    m_tagCombo = new QComboBox(unitInner);
     installWheelScrollGuard(m_tagCombo);
     m_tagCombo->addItems({QStringLiteral("\\kf Sweep"), QStringLiteral("\\k Instant"), QStringLiteral("\\ko Outline")});
 
-    m_anchorBtn = new QPushButton(QStringLiteral("Anchor"), sylInner);
+    m_anchorBtn = new QPushButton(QStringLiteral("Anchor"), unitInner);
     m_anchorBtn->setCheckable(true);
     m_anchorBtn->setChecked(true);
     m_anchorBtn->setProperty("compact", true);
 
-    m_offsetSpin = new ScrubSpinBox(sylInner);
+    m_offsetSpin = new ScrubSpinBox(unitInner);
     m_offsetSpin->setRange(-250, 100);
     m_offsetSpin->setSingleStep(10);
     m_offsetSpin->setValue(-80);
@@ -1224,150 +1166,124 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     m_offsetSpin->setFixedWidth(64);
     m_offsetSpin->setToolTip(QStringLiteral("Tap reaction latency compensation"));
 
-    m_statusLabel = new QLabel(QStringLiteral("Standby"), sylInner);
+    m_statusLabel = new QLabel(QStringLiteral("Standby"), unitInner);
     m_statusLabel->setObjectName(QStringLiteral("subtleLabel"));
     m_statusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-    sRow1->addWidget(m_modeToggleBtn);
-    sRow1->addWidget(m_inputModeCombo);
-    sRow1->addWidget(m_tagCombo);
-    sRow1->addWidget(m_anchorBtn);
-    sRow1->addWidget(m_offsetSpin);
-    sRow1->addStretch();
-    sRow1->addWidget(m_statusLabel);
-    sLayout->addLayout(sRow1);
+    uRow1->addWidget(m_wordsModeBtn);
+    uRow1->addWidget(m_syllablesModeBtn);
+    uRow1->addWidget(m_tapModeBtn);
+    uRow1->addWidget(m_inputModeCombo);
+    uRow1->addWidget(m_tagCombo);
+    uRow1->addWidget(m_anchorBtn);
+    uRow1->addWidget(m_offsetSpin);
+    uRow1->addStretch();
+    uRow1->addWidget(m_statusLabel);
+    uLayout->addLayout(uRow1);
 
-    m_sylStrip = new AudioUnitStripWidget(sylInner);
-    sLayout->addWidget(m_sylStrip);
+    m_unitStrip = new AudioUnitStripWidget(unitInner);
+    uLayout->addWidget(m_unitStrip);
 
     auto* splitRow = new QHBoxLayout();
     splitRow->setSpacing(4);
-    m_splitEdit = new QLineEdit(sylInner);
+    m_splitEdit = new QLineEdit(unitInner);
     m_splitEdit->setPlaceholderText(QStringLiteral("Breaks '|' or furigana '漢字|かんじ' (Enter to apply)"));
-    auto* applySplitBtn = new QPushButton(QStringLiteral("Apply"), sylInner);
+    auto* applySplitBtn = new QPushButton(QStringLiteral("Apply"), unitInner);
     applySplitBtn->setProperty("compact", true);
-    auto* autoSplitBtn = new QPushButton(QStringLiteral("Auto"), sylInner);
+    auto* autoSplitBtn = new QPushButton(QStringLiteral("Auto Split"), unitInner);
     autoSplitBtn->setProperty("compact", true);
-    auto* onsetBtn = new QPushButton(QStringLiteral("Onset Pre-Split"), sylInner);
+    autoSplitBtn->setToolTip(QStringLiteral("Split active line into words (Words mode) or syllables (Syllables mode)"));
+    auto* batchSplitBtn = new QPushButton(QStringLiteral("Batch Selected"), unitInner);
+    batchSplitBtn->setProperty("compact", true);
+    batchSplitBtn->setToolTip(QStringLiteral("Prepare word/syllable splits across selected lines (skips already-timed lines)"));
+    auto* onsetBtn = new QPushButton(QStringLiteral("Onset Pre-Split"), unitInner);
     onsetBtn->setProperty("compact", true);
-    onsetBtn->setToolTip(QStringLiteral("Place initial syllable dividers at detected vocal onsets (non-destructive, 1 undo)"));
+    onsetBtn->setToolTip(QStringLiteral("Place initial unit dividers at detected vocal onsets (non-destructive, 1 undo)"));
     splitRow->addWidget(m_splitEdit, 1);
     splitRow->addWidget(applySplitBtn);
     splitRow->addWidget(autoSplitBtn);
+    splitRow->addWidget(batchSplitBtn);
     splitRow->addWidget(onsetBtn);
-    sLayout->addLayout(splitRow);
+    uLayout->addLayout(splitRow);
 
-    auto* sActRow = new QHBoxLayout();
-    sActRow->setSpacing(4);
-    auto* tapBtn = new QPushButton(QStringLiteral("Tap [T]"), sylInner);
+    auto* actRow = new QHBoxLayout();
+    actRow->setSpacing(4);
+    auto* tapBtn = new QPushButton(QStringLiteral("Tap [T]"), unitInner);
     tapBtn->setProperty("compact", true);
-    auto* undoBtn = new QPushButton(QStringLiteral("Undo"), sylInner);
+    auto* undoBtn = new QPushButton(QStringLiteral("Undo"), unitInner);
     undoBtn->setProperty("compact", true);
-    auto* earlyBtn = new QPushButton(QStringLiteral("-20ms"), sylInner);
+    auto* earlyBtn = new QPushButton(QStringLiteral("-20ms"), unitInner);
     earlyBtn->setProperty("compact", true);
-    auto* lateBtn = new QPushButton(QStringLiteral("+20ms"), sylInner);
+    auto* lateBtn = new QPushButton(QStringLiteral("+20ms"), unitInner);
     lateBtn->setProperty("compact", true);
-    auto* chorusBtn = new QPushButton(QStringLiteral("Clone Chorus..."), sylInner);
+    auto* chorusBtn = new QPushButton(QStringLiteral("Clone Chorus..."), unitInner);
     chorusBtn->setProperty("compact", true);
     chorusBtn->setToolTip(QStringLiteral("Find repeating chorus/verse lines and clone this line's \\k rhythm with preview checklist"));
-    auto* kanjiBtn = new QPushButton(QStringLiteral("Kanji Timer..."), sylInner);
+    auto* kanjiBtn = new QPushButton(QStringLiteral("Kanji Timer..."), unitInner);
     kanjiBtn->setProperty("compact", true);
-    auto* clearBtn = new QPushButton(QStringLiteral("Clear"), sylInner);
+    auto* clearBtn = new QPushButton(QStringLiteral("Clear"), unitInner);
     clearBtn->setProperty("compact", true);
-    auto* stripBtn = new QPushButton(QStringLiteral("Strip \\k"), sylInner);
+    auto* stripBtn = new QPushButton(QStringLiteral("Strip \\k"), unitInner);
     stripBtn->setProperty("compact", true);
-    auto* finalizeBtn = new QPushButton(QStringLiteral("Finish [Shift+T]"), sylInner);
+    auto* finalizeBtn = new QPushButton(QStringLiteral("Finish [Shift+T]"), unitInner);
     finalizeBtn->setProperty("compact", true);
 
-    sActRow->addWidget(tapBtn);
-    sActRow->addWidget(undoBtn);
-    sActRow->addWidget(earlyBtn);
-    sActRow->addWidget(lateBtn);
-    sActRow->addWidget(chorusBtn);
-    sActRow->addWidget(kanjiBtn);
-    sActRow->addStretch();
-    sActRow->addWidget(clearBtn);
-    sActRow->addWidget(stripBtn);
-    sActRow->addWidget(finalizeBtn);
-    sLayout->addLayout(sActRow);
-    sLayout->addStretch();
+    actRow->addWidget(tapBtn);
+    actRow->addWidget(undoBtn);
+    actRow->addWidget(earlyBtn);
+    actRow->addWidget(lateBtn);
+    actRow->addWidget(chorusBtn);
+    actRow->addWidget(kanjiBtn);
+    actRow->addStretch();
+    actRow->addWidget(clearBtn);
+    actRow->addWidget(stripBtn);
+    actRow->addWidget(finalizeBtn);
+    uLayout->addLayout(actRow);
 
-    // --- TAB 4: QUICK FX (UNIFIED LUA AUTOMATION RACK) ---
-    auto* fxInner = new QWidget();
-    auto* fxLayout = new QVBoxLayout(fxInner);
-    fxLayout->setContentsMargins(6, 6, 6, 6);
-    fxLayout->setSpacing(5);
-
-    auto* fxTopRow = new QHBoxLayout();
-    fxTopRow->setSpacing(4);
-    m_fxCategoryCombo = new QComboBox(fxInner);
-    installWheelScrollGuard(m_fxCategoryCombo);
-    m_fxCategoryCombo->addItem(QStringLiteral("All FX"), QStringLiteral("all"));
-    m_fxCategoryCombo->addItem(QStringLiteral("Karaoke FX"), QStringLiteral("karaoke"));
-    m_fxCategoryCombo->addItem(QStringLiteral("Word Captions"), QStringLiteral("word-fx"));
-    m_fxCategoryCombo->addItem(QStringLiteral("General / Title"), QStringLiteral("general"));
-    m_fxCategoryCombo->addItem(QStringLiteral("User .lua"), QStringLiteral("user"));
-    m_fxCategoryCombo->setFixedWidth(112);
-
-    m_fxPresetCombo = new QComboBox(fxInner);
-    installWheelScrollGuard(m_fxPresetCombo);
-
-    m_fxLivePreviewBtn = new QPushButton(QStringLiteral("Live Preview"), fxInner);
-    m_fxLivePreviewBtn->setCheckable(true);
-    m_fxLivePreviewBtn->setProperty("compact", true);
-    m_fxLivePreviewBtn->setToolTip(QStringLiteral("Non-destructive live ASS preview on Program Monitor while adjusting \\k timing or sliders"));
-
-    m_fxBypassBtn = new QPushButton(QStringLiteral("Before/After"), fxInner);
-    m_fxBypassBtn->setCheckable(true);
-    m_fxBypassBtn->setProperty("compact", true);
-
-    fxTopRow->addWidget(m_fxCategoryCombo);
-    fxTopRow->addWidget(m_fxPresetCombo, 1);
-    fxTopRow->addWidget(m_fxLivePreviewBtn);
-    fxTopRow->addWidget(m_fxBypassBtn);
-    fxLayout->addLayout(fxTopRow);
-
-    m_quickFxParams = new LuaParamsWidget(fxInner);
-    m_quickFxParams->setMinimumHeight(80);
-    fxLayout->addWidget(m_quickFxParams, 1);
-
-    auto* fxBtnRow = new QHBoxLayout();
-    fxBtnRow->setSpacing(4);
-    auto* applySelBtn = new QPushButton(QStringLiteral("Apply Selected"), fxInner);
-    applySelBtn->setProperty("compact", true);
-    auto* applyStyleBtn = new QPushButton(QStringLiteral("Apply Style"), fxInner);
-    applyStyleBtn->setProperty("compact", true);
-    auto* applyAllBtn = new QPushButton(QStringLiteral("Apply All"), fxInner);
-    applyAllBtn->setProperty("compact", true);
-    auto* revertFxBtn = new QPushButton(QStringLiteral("Revert FX"), fxInner);
-    revertFxBtn->setProperty("compact", true);
-    auto* karaTplBtn = new QPushButton(QStringLiteral("Kara-Templater"), fxInner);
+    auto* fxJumpRow = new QHBoxLayout();
+    fxJumpRow->setSpacing(4);
+    auto* karaTplBtn = new QPushButton(QStringLiteral("Kara-Templater"), unitInner);
     karaTplBtn->setProperty("compact", true);
-    auto* customizeBtn = new QPushButton(QStringLiteral("Customize in Lua & FX →"), fxInner);
-    customizeBtn->setProperty("compact", true);
-
-    fxBtnRow->addWidget(applySelBtn);
-    fxBtnRow->addWidget(applyStyleBtn);
-    fxBtnRow->addWidget(applyAllBtn);
-    fxBtnRow->addWidget(revertFxBtn);
-    fxBtnRow->addStretch();
-    fxBtnRow->addWidget(karaTplBtn);
-    fxBtnRow->addWidget(customizeBtn);
-    fxLayout->addLayout(fxBtnRow);
+    karaTplBtn->setToolTip(QStringLiteral("Run built-in Kara-Templater on timed karaoke lines"));
+    auto* openLuaFxBtn = new QPushButton(QStringLiteral("Open Lua & FX Workspace →"), unitInner);
+    openLuaFxBtn->setProperty("compact", true);
+    openLuaFxBtn->setToolTip(QStringLiteral("Switch to the dedicated Lua & FX workspace to apply visual recipes and Lua effects"));
+    fxJumpRow->addWidget(karaTplBtn);
+    fxJumpRow->addStretch();
+    fxJumpRow->addWidget(openLuaFxBtn);
+    uLayout->addLayout(fxJumpRow);
+    uLayout->addStretch();
 
     m_tabs->addTab(wrapInScrollArea(diagInner, m_tabs), QStringLiteral("Dialogue Sync"));
-    m_tabs->addTab(wrapInScrollArea(wordInner, m_tabs), QStringLiteral("Word Sync"));
-    m_tabs->addTab(wrapInScrollArea(sylInner, m_tabs), QStringLiteral("Syllable / Karaoke"));
-    m_tabs->addTab(wrapInScrollArea(fxInner, m_tabs), QStringLiteral("Quick FX (Lua)"));
+    m_tabs->addTab(wrapInScrollArea(unitInner, m_tabs), QStringLiteral("Timed Unit Sync"));
     root->addWidget(m_tabs, 1);
 
     // ===== SIGNAL WIRING =====
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int idx) {
-        const auto mode = static_cast<AudioSyncMode>(std::clamp(idx, 0, 3));
+        const AudioSyncMode mode = (idx == 0)
+                                       ? AudioSyncMode::Dialogue
+                                       : (m_wordUnitMode ? AudioSyncMode::WordSync : AudioSyncMode::SyllableKaraoke);
         if (m_zoomedAudio) {
-            m_zoomedAudio->setShowSubLineDividers(mode == AudioSyncMode::WordSync || mode == AudioSyncMode::SyllableKaraoke);
+            m_zoomedAudio->setShowSubLineDividers(mode != AudioSyncMode::Dialogue);
         }
         emit modeChanged(mode);
+    });
+
+    connect(m_wordsModeBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_wordUnitMode) {
+            m_wordUnitMode = true;
+            if (m_tabs && m_tabs->currentIndex() == 1) {
+                emit modeChanged(AudioSyncMode::WordSync);
+            }
+        }
+    });
+    connect(m_syllablesModeBtn, &QPushButton::clicked, this, [this]() {
+        if (m_wordUnitMode) {
+            m_wordUnitMode = false;
+            if (m_tabs && m_tabs->currentIndex() == 1) {
+                emit modeChanged(AudioSyncMode::SyllableKaraoke);
+            }
+        }
     });
 
     connect(m_zoomedAudio, &PrecisionAudioZoomWidget::seekRequested, this, &AudioSyncWorkbenchPanel::seekRequested);
@@ -1404,68 +1320,40 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     connect(driftBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::linearDriftSyncRequested);
     connect(commitNextBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::commitAndNextLineRequested);
 
-    // Shared Tap Mode toggle sync across Word & Syllable tabs
-    auto syncTapToggle = [this](bool checked) {
+    // Unified Timed Unit Sync wiring
+    connect(m_tapModeBtn, &QPushButton::toggled, this, [this](bool checked) {
         m_active = checked;
-        if (m_modeToggleBtn) {
-            const QSignalBlocker b(m_modeToggleBtn);
-            m_modeToggleBtn->setChecked(checked);
-        }
-        if (m_wordTapBtn) {
-            const QSignalBlocker b(m_wordTapBtn);
-            m_wordTapBtn->setChecked(checked);
-        }
         emit tapModeToggled(checked);
-    };
-    connect(m_modeToggleBtn, &QPushButton::toggled, this, syncTapToggle);
-    connect(m_wordTapBtn, &QPushButton::toggled, this, syncTapToggle);
-
-    auto syncInputMode = [this](int idx) {
-        const auto m = static_cast<KaraokeInputMode>(std::clamp(idx, 0, 2));
-        if (m_inputModeCombo) {
-            const QSignalBlocker b(m_inputModeCombo);
-            m_inputModeCombo->setCurrentIndex(static_cast<int>(m));
-        }
-        if (m_wordInputCombo) {
-            const QSignalBlocker b(m_wordInputCombo);
-            m_wordInputCombo->setCurrentIndex(static_cast<int>(m));
-        }
-        emit inputModeChanged(m);
-    };
-    connect(m_inputModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, syncInputMode);
-    connect(m_wordInputCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, syncInputMode);
-
-    // Word Sync wiring
-    connect(autoWordBtn, &QPushButton::clicked, this, [this]() { emit autoWordSplitRequested(false); });
-    connect(batchWordBtn, &QPushButton::clicked, this, [this]() { emit autoWordSplitRequested(true); });
-    connect(m_wordStrip, &AudioUnitStripWidget::unitClicked, this, &AudioSyncWorkbenchPanel::syllableChipClicked);
-    connect(m_wordStrip, &AudioUnitStripWidget::unitAuditionRequested, this, &AudioSyncWorkbenchPanel::unitAuditionRequested);
-    connect(m_wordStrip, &AudioUnitStripWidget::unitSplitRequested, this, &AudioSyncWorkbenchPanel::unitSplitRequested);
-    connect(m_wordStrip, &AudioUnitStripWidget::unitMergeWithNextRequested, this, &AudioSyncWorkbenchPanel::unitMergeWithNextRequested);
-    connect(wTapNowBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::tapNowRequested);
-    connect(wUndoBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::undoTapRequested);
-    connect(wEarlyBtn, &QPushButton::clicked, this, [this]() { emit shiftTimingRequested(-20); });
-    connect(wLateBtn, &QPushButton::clicked, this, [this]() { emit shiftTimingRequested(20); });
-    connect(wFinishBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::finalizeRequested);
-    connect(wFxJumpBtn, &QPushButton::clicked, this, [this]() {
-        selectLuaFxCategoryFilter(QStringLiteral("word-fx"));
-        setActiveMode(AudioSyncMode::QuickFxLua);
     });
-
-    // Syllable / Karaoke wiring
+    connect(m_inputModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        emit inputModeChanged(static_cast<KaraokeInputMode>(std::clamp(idx, 0, 2)));
+    });
     connect(m_tagCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
         emit tagTypeChanged(selectedTagType());
     });
     connect(m_anchorBtn, &QPushButton::toggled, this, &AudioSyncWorkbenchPanel::anchorStartToggled);
-    connect(m_sylStrip, &AudioUnitStripWidget::unitClicked, this, &AudioSyncWorkbenchPanel::syllableChipClicked);
-    connect(m_sylStrip, &AudioUnitStripWidget::unitAuditionRequested, this, &AudioSyncWorkbenchPanel::unitAuditionRequested);
-    connect(m_sylStrip, &AudioUnitStripWidget::unitSplitRequested, this, &AudioSyncWorkbenchPanel::unitSplitRequested);
-    connect(m_sylStrip, &AudioUnitStripWidget::unitMergeWithNextRequested, this, &AudioSyncWorkbenchPanel::unitMergeWithNextRequested);
+    connect(m_unitStrip, &AudioUnitStripWidget::unitClicked, this, &AudioSyncWorkbenchPanel::syllableChipClicked);
+    connect(m_unitStrip, &AudioUnitStripWidget::unitAuditionRequested, this, &AudioSyncWorkbenchPanel::unitAuditionRequested);
+    connect(m_unitStrip, &AudioUnitStripWidget::unitSplitRequested, this, &AudioSyncWorkbenchPanel::unitSplitRequested);
+    connect(m_unitStrip, &AudioUnitStripWidget::unitMergeWithNextRequested, this, &AudioSyncWorkbenchPanel::unitMergeWithNextRequested);
     connect(applySplitBtn, &QPushButton::clicked, this, [this]() { emit customSplitApplied(m_splitEdit->text()); });
     connect(m_splitEdit, &QLineEdit::returnPressed, this, [this]() { emit customSplitApplied(m_splitEdit->text()); });
-    connect(autoSplitBtn, &QPushButton::clicked, this, [this]() { emit autoSyllabifyRequested(false); });
+    connect(autoSplitBtn, &QPushButton::clicked, this, [this]() {
+        if (m_wordUnitMode) {
+            emit autoWordSplitRequested(false);
+        } else {
+            emit autoSyllabifyRequested(false);
+        }
+    });
+    connect(batchSplitBtn, &QPushButton::clicked, this, [this]() {
+        if (m_wordUnitMode) {
+            emit autoWordSplitRequested(true);
+        } else {
+            emit autoSyllabifyRequested(true);
+        }
+    });
     connect(onsetBtn, &QPushButton::clicked, this, [this]() { emit smartOnsetPreSplitRequested(false); });
-    connect(tapBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::tapNowRequested);
+    connect(tapBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::tapRequested);
     connect(undoBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::undoTapRequested);
     connect(earlyBtn, &QPushButton::clicked, this, [this]() { emit shiftTimingRequested(-20); });
     connect(lateBtn, &QPushButton::clicked, this, [this]() { emit shiftTimingRequested(20); });
@@ -1474,24 +1362,11 @@ AudioSyncWorkbenchPanel::AudioSyncWorkbenchPanel(QWidget* parent)
     connect(clearBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::clearTapsRequested);
     connect(stripBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::stripTagsRequested);
     connect(finalizeBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::finalizeRequested);
-
-    // Quick FX (Lua) wiring
-    connect(m_fxCategoryCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
-        rebuildQuickFxCombo();
-    });
-    connect(m_fxPresetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &AudioSyncWorkbenchPanel::onQuickFxComboChanged);
-    connect(m_quickFxParams, &LuaParamsWidget::paramsChanged, this, &AudioSyncWorkbenchPanel::quickFxParamsChanged);
-    connect(m_fxLivePreviewBtn, &QPushButton::toggled, this, &AudioSyncWorkbenchPanel::quickFxLivePreviewToggled);
-    connect(m_fxBypassBtn, &QPushButton::toggled, this, &AudioSyncWorkbenchPanel::quickFxBeforeAfterToggled);
-    connect(applySelBtn, &QPushButton::clicked, this, [this]() { emit quickFxApplyRequested(0); });
-    connect(applyStyleBtn, &QPushButton::clicked, this, [this]() { emit quickFxApplyRequested(1); });
-    connect(applyAllBtn, &QPushButton::clicked, this, [this]() { emit quickFxApplyRequested(2); });
-    connect(revertFxBtn, &QPushButton::clicked, this, [this]() { emit quickFxRevertRequested(selectedQuickFxId()); });
     connect(karaTplBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::runKaraTemplaterRequested);
-    connect(customizeBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::customizeInLuaWorkspaceRequested);
+    connect(openLuaFxBtn, &QPushButton::clicked, this, &AudioSyncWorkbenchPanel::openLuaFxWorkspaceRequested);
 
-    // Default to Syllable / Karaoke or Dialogue Sync cleanly
-    m_tabs->setCurrentIndex(static_cast<int>(AudioSyncMode::SyllableKaraoke));
+    // Default to Timed Unit Sync (Syllables)
+    m_tabs->setCurrentIndex(1);
 }
 
 void AudioSyncWorkbenchPanel::cycleAudioDisplayMode() {
@@ -1512,25 +1387,44 @@ void AudioSyncWorkbenchPanel::cycleAudioDisplayMode() {
 }
 
 void AudioSyncWorkbenchPanel::setActiveMode(AudioSyncMode mode) {
-    if (m_tabs) {
-        m_tabs->setCurrentIndex(static_cast<int>(mode));
+    const AudioSyncMode prev = activeMode();
+    if (mode == AudioSyncMode::Dialogue) {
+        if (m_tabs) {
+            const QSignalBlocker bt(m_tabs);
+            m_tabs->setCurrentIndex(0);
+        }
+    } else {
+        m_wordUnitMode = (mode == AudioSyncMode::WordSync);
+        if (m_unitModeGroup) {
+            const QSignalBlocker bg(m_unitModeGroup);
+            if (m_wordsModeBtn) m_wordsModeBtn->setChecked(m_wordUnitMode);
+            if (m_syllablesModeBtn) m_syllablesModeBtn->setChecked(!m_wordUnitMode);
+        }
+        if (m_tabs) {
+            const QSignalBlocker bt(m_tabs);
+            m_tabs->setCurrentIndex(1);
+        }
+    }
+    if (m_zoomedAudio) {
+        m_zoomedAudio->setShowSubLineDividers(mode != AudioSyncMode::Dialogue);
+    }
+    if (prev != mode) {
+        emit modeChanged(mode);
     }
 }
 
 AudioSyncMode AudioSyncWorkbenchPanel::activeMode() const noexcept {
-    if (!m_tabs) return AudioSyncMode::Dialogue;
-    return static_cast<AudioSyncMode>(std::clamp(m_tabs->currentIndex(), 0, 3));
+    if (!m_tabs || m_tabs->currentIndex() == 0) {
+        return AudioSyncMode::Dialogue;
+    }
+    return m_wordUnitMode ? AudioSyncMode::WordSync : AudioSyncMode::SyllableKaraoke;
 }
 
 void AudioSyncWorkbenchPanel::setTapModeActive(bool active) {
     m_active = active;
-    if (m_modeToggleBtn) {
-        const QSignalBlocker b(m_modeToggleBtn);
-        m_modeToggleBtn->setChecked(active);
-    }
-    if (m_wordTapBtn) {
-        const QSignalBlocker b(m_wordTapBtn);
-        m_wordTapBtn->setChecked(active);
+    if (m_tapModeBtn) {
+        const QSignalBlocker b(m_tapModeBtn);
+        m_tapModeBtn->setChecked(active);
     }
     if (!active && m_statusLabel) {
         m_statusLabel->setText(QStringLiteral("Standby"));
@@ -1610,16 +1504,14 @@ void AudioSyncWorkbenchPanel::updateFromSession(
     int64_t lineEndMs
 ) {
     if (!session.isActive()) {
-        if (m_sylStrip) m_sylStrip->clearSession();
-        if (m_wordStrip) m_wordStrip->clearSession();
+        if (m_unitStrip) m_unitStrip->clearSession();
         if (m_zoomedAudio) m_zoomedAudio->clearSession();
         if (m_splitEdit && !m_splitEdit->hasFocus()) m_splitEdit->clear();
         if (m_statusLabel) m_statusLabel->setText(m_active ? QStringLiteral("Select line") : QStringLiteral("Standby"));
         return;
     }
 
-    if (m_sylStrip) m_sylStrip->updateFromSession(session);
-    if (m_wordStrip) m_wordStrip->updateFromSession(session);
+    if (m_unitStrip) m_unitStrip->updateFromSession(session);
     if (m_zoomedAudio) m_zoomedAudio->updateFromSession(session, lineStartMs, lineEndMs);
 
     if (m_splitEdit && !m_splitEdit->hasFocus()) {
@@ -1664,10 +1556,6 @@ void AudioSyncWorkbenchPanel::setInputMode(KaraokeInputMode mode) {
         const QSignalBlocker b(m_inputModeCombo);
         m_inputModeCombo->setCurrentIndex(static_cast<int>(mode));
     }
-    if (m_wordInputCombo) {
-        const QSignalBlocker b(m_wordInputCombo);
-        m_wordInputCombo->setCurrentIndex(static_cast<int>(mode));
-    }
 }
 
 bool AudioSyncWorkbenchPanel::isAnchorStartEnabled() const noexcept {
@@ -1705,155 +1593,6 @@ void AudioSyncWorkbenchPanel::setVocalFocusEnabled(bool enabled) {
         const QSignalBlocker b(m_vocalEqBtn);
         m_vocalEqBtn->setChecked(enabled);
     }
-}
-
-void AudioSyncWorkbenchPanel::refreshLuaFxCatalog(const automation::LuaScriptRegistry& registry) {
-    const QString prevId = selectedQuickFxId();
-    m_allFxItems.clear();
-
-    // 1. Built-in Visual Lua Recipes (single source of truth for Karaoke, Word-FX, General FX)
-    const auto recipes = automation::builtinVisualRecipes();
-    for (size_t i = 0; i < recipes.size(); ++i) {
-        const auto& r = recipes[i];
-        FxCatalogItem item;
-        item.id = QString::fromStdString(r.id);
-        item.name = QStringLiteral("[Recipe] %1").arg(QString::fromStdString(r.name));
-        item.category = QString::fromStdString(r.category.empty() ? "general" : r.category).toLower();
-        item.sourceCode = QString::fromStdString(automation::compileVisualRecipeToLua(r, true));
-        item.isVisualRecipe = true;
-        item.visualRecipeIndex = static_cast<int>(i);
-        item.params = r.params;
-        m_allFxItems.push_back(std::move(item));
-    }
-
-    // 2. Registered Lua scripts (built-in templates + user/autoload .lua files)
-    for (const auto& s : registry.scripts()) {
-        if (!s.enabled || !s.metadata.ok) continue;
-        FxCatalogItem item;
-        item.id = QString::fromStdString(s.id);
-        item.name = QString::fromStdString(s.metadata.scriptName.empty() ? s.id : s.metadata.scriptName);
-        const QString rawCat = QString::fromStdString(
-            !s.metadata.scriptCategory.empty() ? s.metadata.scriptCategory : s.category
-        ).toLower();
-        if (s.origin == automation::ScriptOrigin::UserScript || s.origin == automation::ScriptOrigin::Autoload) {
-            item.category = (rawCat == QLatin1String("karaoke") || rawCat == QLatin1String("word-fx")) ? rawCat : QStringLiteral("user");
-        } else if (rawCat.contains(QStringLiteral("karaoke"))) {
-            item.category = QStringLiteral("karaoke");
-        } else if (rawCat.contains(QStringLiteral("word"))) {
-            item.category = QStringLiteral("word-fx");
-        } else {
-            item.category = QStringLiteral("general");
-        }
-        item.filePath = QString::fromStdString(s.filePath);
-        item.sourceCode = QString::fromStdString(s.sourceCode);
-        item.params = s.metadata.params;
-        m_allFxItems.push_back(std::move(item));
-    }
-
-    rebuildQuickFxCombo();
-    if (!prevId.isEmpty() && m_fxPresetCombo) {
-        for (int i = 0; i < m_fxPresetCombo->count(); ++i) {
-            const int allIdx = m_filteredFxIndices[static_cast<size_t>(i)];
-            if (m_allFxItems[static_cast<size_t>(allIdx)].id == prevId) {
-                m_fxPresetCombo->setCurrentIndex(i);
-                break;
-            }
-        }
-    }
-}
-
-void AudioSyncWorkbenchPanel::selectLuaFxCategoryFilter(const QString& categoryKey) {
-    if (!m_fxCategoryCombo) return;
-    const int idx = m_fxCategoryCombo->findData(categoryKey);
-    if (idx >= 0) {
-        m_fxCategoryCombo->setCurrentIndex(idx);
-    }
-}
-
-void AudioSyncWorkbenchPanel::rebuildQuickFxCombo() {
-    if (!m_fxPresetCombo || !m_fxCategoryCombo) return;
-    const QString filter = m_fxCategoryCombo->currentData().toString();
-    const QSignalBlocker b(m_fxPresetCombo);
-    m_fxPresetCombo->clear();
-    m_filteredFxIndices.clear();
-
-    for (size_t i = 0; i < m_allFxItems.size(); ++i) {
-        const auto& item = m_allFxItems[i];
-        const bool match = (filter == QLatin1String("all")) ||
-                           (item.category == filter) ||
-                           (filter == QLatin1String("user") && !item.filePath.isEmpty());
-        if (match) {
-            m_filteredFxIndices.push_back(static_cast<int>(i));
-            m_fxPresetCombo->addItem(item.name, item.id);
-        }
-    }
-    if (m_fxPresetCombo->count() > 0) {
-        m_fxPresetCombo->setCurrentIndex(0);
-        onQuickFxComboChanged(0);
-    } else if (m_quickFxParams) {
-        m_quickFxParams->setParameterDefs({});
-    }
-}
-
-void AudioSyncWorkbenchPanel::onQuickFxComboChanged(int idx) {
-    if (!m_quickFxParams) return;
-    if (idx < 0 || static_cast<size_t>(idx) >= m_filteredFxIndices.size()) {
-        m_quickFxParams->setParameterDefs({});
-        return;
-    }
-    const auto& item = m_allFxItems[static_cast<size_t>(m_filteredFxIndices[static_cast<size_t>(idx)])];
-    m_quickFxParams->setParameterDefs(item.params);
-    emit quickFxSelectionChanged();
-}
-
-void AudioSyncWorkbenchPanel::setQuickFxLivePreviewChecked(bool checked) {
-    if (m_fxLivePreviewBtn) {
-        const QSignalBlocker b(m_fxLivePreviewBtn);
-        m_fxLivePreviewBtn->setChecked(checked);
-    }
-}
-
-bool AudioSyncWorkbenchPanel::isQuickFxLivePreviewEnabled() const noexcept {
-    return m_fxLivePreviewBtn && m_fxLivePreviewBtn->isChecked();
-}
-
-QString AudioSyncWorkbenchPanel::selectedQuickFxId() const {
-    if (!m_fxPresetCombo) return {};
-    const int idx = m_fxPresetCombo->currentIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= m_filteredFxIndices.size()) return {};
-    return m_allFxItems[static_cast<size_t>(m_filteredFxIndices[static_cast<size_t>(idx)])].id;
-}
-
-QString AudioSyncWorkbenchPanel::selectedQuickFxSourceCode() const {
-    if (!m_fxPresetCombo) return {};
-    const int idx = m_fxPresetCombo->currentIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= m_filteredFxIndices.size()) return {};
-    return m_allFxItems[static_cast<size_t>(m_filteredFxIndices[static_cast<size_t>(idx)])].sourceCode;
-}
-
-QString AudioSyncWorkbenchPanel::selectedQuickFxFilePath() const {
-    if (!m_fxPresetCombo) return {};
-    const int idx = m_fxPresetCombo->currentIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= m_filteredFxIndices.size()) return {};
-    return m_allFxItems[static_cast<size_t>(m_filteredFxIndices[static_cast<size_t>(idx)])].filePath;
-}
-
-bool AudioSyncWorkbenchPanel::selectedQuickFxIsVisualRecipe() const noexcept {
-    if (!m_fxPresetCombo) return false;
-    const int idx = m_fxPresetCombo->currentIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= m_filteredFxIndices.size()) return false;
-    return m_allFxItems[static_cast<size_t>(m_filteredFxIndices[static_cast<size_t>(idx)])].isVisualRecipe;
-}
-
-int AudioSyncWorkbenchPanel::selectedQuickFxVisualRecipeIndex() const noexcept {
-    if (!m_fxPresetCombo) return -1;
-    const int idx = m_fxPresetCombo->currentIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= m_filteredFxIndices.size()) return -1;
-    return m_allFxItems[static_cast<size_t>(m_filteredFxIndices[static_cast<size_t>(idx)])].visualRecipeIndex;
-}
-
-automation::LuaParamMap AudioSyncWorkbenchPanel::currentQuickFxParams() const {
-    return m_quickFxParams ? m_quickFxParams->currentValues() : automation::LuaParamMap{};
 }
 
 } // namespace aegicut::ui
