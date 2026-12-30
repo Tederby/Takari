@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/QcAnalyzer.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 
 #include <QLabel>
@@ -17,6 +18,8 @@ public:
     explicit ExportHubPanel(SubtitleTableModel* model, QWidget* parent = nullptr);
 
     void refreshSummary();
+    void setQcProfile(core::QcProfile profile);
+    [[nodiscard]] core::QcProfile qcProfile() const noexcept { return m_qcProfile; }
     [[nodiscard]] QSize minimumSizeHint() const override { return QSize(220, 160); }
 
 signals:
@@ -37,6 +40,7 @@ signals:
 
 private:
     SubtitleTableModel* m_model{nullptr};
+    core::QcProfile m_qcProfile{core::QcProfile::Fansub};
     QLabel* m_statsLabel{nullptr};
     QLabel* m_readinessLabel{nullptr};
 };

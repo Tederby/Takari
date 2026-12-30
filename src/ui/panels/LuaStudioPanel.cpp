@@ -1,9 +1,12 @@
 #include "ui/panels/LuaStudioPanel.hpp"
 
 #include <QFont>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QMessageBox>
 #include <QSplitter>
+#include <QTextCursor>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -76,13 +79,16 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
     saveBtn->setPopupMode(QToolButton::MenuButtonPopup);
     auto* saveMenu = new QMenu(saveBtn);
     saveMenu->addAction(QStringLiteral("Save"), this, [this]() {
+        if (m_visualBuilder && activeModeTab() == 1) m_visualBuilder->flushPendingEdits();
         emit saveScriptRequested(m_filePath, currentSourceCode(), false);
     });
     saveMenu->addAction(QStringLiteral("Save As..."), this, [this]() {
+        if (m_visualBuilder && activeModeTab() == 1) m_visualBuilder->flushPendingEdits();
         emit saveScriptRequested(m_filePath, currentSourceCode(), true);
     });
     saveBtn->setMenu(saveMenu);
     connect(saveBtn, &QToolButton::clicked, this, [this]() {
+        if (m_visualBuilder && activeModeTab() == 1) m_visualBuilder->flushPendingEdits();
         emit saveScriptRequested(m_filePath, currentSourceCode(), false);
     });
 
@@ -206,34 +212,73 @@ LuaStudioPanel::LuaStudioPanel(QWidget* parent)
 
     connect(m_codeEditor, &QPlainTextEdit::textChanged, this, [this]() {
         if (m_syncingCode) return;
+        m_isDirty = true;
+        m_manualCodeOwned = true;
         m_codeEditor->clearErrorLine();
         m_editDebounceTimer->start();
     });
     connect(m_codeEditor, &LuaCodeEditor::previewShortcutRequested, this, &LuaStudioPanel::previewRequested);
     connect(m_codeEditor, &LuaCodeEditor::applyShortcutRequested, this, [this]() { emit applyRequested(false); });
 
+    connect(m_modeTabs, &QTabWidget::currentChanged, this, [this](int idx) {
+        if (idx == 0 && m_visualBuilder) {
+            m_visualBuilder->flushPendingEdits();
+        }
+    });
+
     connect(m_visualBuilder, &VisualLuaBuilderWidget::recipeCompiled, this, [this](const QString& lua, const QString& id) {
-        m_scriptId = id.isEmpty() ? QStringLiteral("visual_fx") : id;
-        m_syncingCode = true;
-        m_codeEditor->setPlainText(lua);
-        m_syncingCode = false;
-        m_titleLabel->setText(QStringLiteral("%1 (Visual -> .lua)").arg(QString::fromStdString(m_visualBuilder->recipe().name)));
+        m_isDirty = true;
+        if (m_manualCodeOwned && !confirmOverwriteManualCode(lua)) {
+            return;
+        }
+        m_scriptId = id.isEmpty() ? QStringLiteral("custom_script") : id;
+        replaceEditorTextUndoable(lua);
+        m_titleLabel->setText(QStringLiteral("%1 (Visual)").arg(QString::fromStdString(m_visualBuilder->recipe().name)));
         m_editDebounceTimer->start();
     });
 
     connect(m_visualBuilder, &VisualLuaBuilderWidget::ejectToCodeModeRequested, this, [this](const QString& lua) {
-        m_syncingCode = true;
-        m_codeEditor->setPlainText(lua);
-        m_syncingCode = false;
+        if (m_manualCodeOwned && m_codeEditor->toPlainText() != lua) {
+            if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+                const auto reply = QMessageBox::question(
+                    this,
+                    QStringLiteral("Overwrite Manual Lua Edits?"),
+                    QStringLiteral("Code Mode contains manual Lua edits.\n\n"
+                                   "Yes: Overwrite Code Mode with Visual Builder output (undoable with Ctrl+Z).\n"
+                                   "No: Switch to Code Mode and keep your manual edits."),
+                    QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
+                    QMessageBox::No
+                );
+                if (reply == QMessageBox::Cancel) {
+                    return;
+                }
+                if (reply == QMessageBox::Yes) {
+                    m_manualCodeOwned = false;
+                    replaceEditorTextUndoable(lua);
+                    m_editDebounceTimer->start();
+                }
+            }
+        } else {
+            replaceEditorTextUndoable(lua);
+        }
         m_modeTabs->setCurrentIndex(0);
         m_codeEditor->setFocus();
     });
 
     connect(m_livePreviewCheck, &QCheckBox::toggled, this, &LuaStudioPanel::livePreviewToggled);
     connect(m_bypassBtn, &QPushButton::toggled, this, &LuaStudioPanel::bypassPreviewToggled);
-    connect(runPrevBtn, &QPushButton::clicked, this, &LuaStudioPanel::previewRequested);
-    connect(applySelBtn, &QPushButton::clicked, this, [this]() { emit applyRequested(false); });
-    connect(applyAllBtn, &QPushButton::clicked, this, [this]() { emit applyRequested(true); });
+    connect(runPrevBtn, &QPushButton::clicked, this, [this]() {
+        if (m_visualBuilder && activeModeTab() == 1) m_visualBuilder->flushPendingEdits();
+        emit previewRequested();
+    });
+    connect(applySelBtn, &QPushButton::clicked, this, [this]() {
+        if (m_visualBuilder && activeModeTab() == 1) m_visualBuilder->flushPendingEdits();
+        emit applyRequested(false);
+    });
+    connect(applyAllBtn, &QPushButton::clicked, this, [this]() {
+        if (m_visualBuilder && activeModeTab() == 1) m_visualBuilder->flushPendingEdits();
+        emit applyRequested(true);
+    });
     connect(revertBtn, &QPushButton::clicked, this, [this]() { emit revertScriptFxRequested(m_scriptId); });
     connect(m_cancelBtn, &QPushButton::clicked, this, &LuaStudioPanel::cancelRunRequested);
     connect(m_consoleToggleBtn, &QPushButton::clicked, this, [this]() { setConsoleExpanded(!m_consoleExpanded); });
@@ -253,16 +298,66 @@ void LuaStudioPanel::setTargetSummary(const QString& summaryText, bool hasWarnin
     m_targetLabel->setStyleSheet(hasWarning ? QStringLiteral("color: #ffb224;") : QString());
 }
 
+void LuaStudioPanel::replaceEditorTextUndoable(const QString& text) {
+    m_syncingCode = true;
+    if (m_codeEditor->toPlainText().isEmpty()) {
+        m_codeEditor->setPlainText(text);
+    } else {
+        QTextCursor tc(m_codeEditor->document());
+        tc.beginEditBlock();
+        tc.select(QTextCursor::Document);
+        tc.insertText(text);
+        tc.endEditBlock();
+    }
+    m_syncingCode = false;
+}
+
+bool LuaStudioPanel::confirmOverwriteManualCode(const QString& incomingLua) {
+    if (m_codeEditor->toPlainText() == incomingLua) {
+        m_manualCodeOwned = false;
+        return true;
+    }
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        const auto reply = QMessageBox::question(
+            this,
+            QStringLiteral("Overwrite Manual Lua Edits?"),
+            QStringLiteral("Code Mode contains manual Lua edits that will be overwritten by Visual Builder.\n\n"
+                           "Discard manual edits and sync from Visual Builder? (Undoable with Ctrl+Z)"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No
+        );
+        if (reply == QMessageBox::Yes) {
+            m_manualCodeOwned = false;
+            return true;
+        }
+    }
+    m_statusBadge->setBadge(QStringLiteral("Code-Owned"), BadgeLevel::Warn);
+    setConsoleExpanded(true);
+    m_consoleEdit->setPlainText(QStringLiteral(
+        "[GUARD] Code Mode contains manual Lua edits — Visual Builder output was not written over your code."
+    ));
+    return false;
+}
+
+void LuaStudioPanel::markSaved() {
+    m_isDirty = false;
+}
+
 void LuaStudioPanel::openScriptSource(
     const QString& scriptId,
     const QString& title,
     const QString& filePath,
     const QString& sourceCode,
-    bool preferVisualIfEmbedded
+    bool preferVisualIfEmbedded,
+    bool emitSourceEdited
 ) {
+    if (m_editDebounceTimer) {
+        m_editDebounceTimer->stop();
+    }
     m_scriptId = scriptId.isEmpty() ? QStringLiteral("custom_script") : scriptId;
     m_filePath = filePath;
     m_lastErrorLine = -1;
+    m_isDirty = false;
     m_codeEditor->clearErrorLine();
     m_statusBadge->setBadge(QStringLiteral("Loaded"), BadgeLevel::Info);
 
@@ -272,10 +367,12 @@ void LuaStudioPanel::openScriptSource(
 
     const auto extracted = automation::extractVisualRecipeFromLua(sourceCode.toStdString());
     if (preferVisualIfEmbedded && extracted.recipe.has_value() && !extracted.codeModifiedManually) {
+        m_manualCodeOwned = false;
         m_visualBuilder->setRecipe(*extracted.recipe, false);
         m_modeTabs->setCurrentIndex(1);
         m_titleLabel->setText(QStringLiteral("%1 (Visual)").arg(title));
     } else {
+        m_manualCodeOwned = true;
         m_modeTabs->setCurrentIndex(0);
         m_titleLabel->setText(title);
         if (extracted.embeddedMetadataFound && extracted.codeModifiedManually) {
@@ -286,15 +383,35 @@ void LuaStudioPanel::openScriptSource(
         }
     }
 
-    emit sourceEdited(sourceCode, m_scriptId);
+    if (emitSourceEdited) {
+        emit sourceEdited(sourceCode, m_scriptId);
+    }
 }
 
-void LuaStudioPanel::openVisualRecipe(const automation::VisualLuaRecipe& recipe) {
+void LuaStudioPanel::openVisualRecipe(const automation::VisualLuaRecipe& recipe, bool emitSourceEdited) {
+    if (m_editDebounceTimer) {
+        m_editDebounceTimer->stop();
+    }
     m_filePath.clear();
-    m_scriptId = QString::fromStdString(recipe.id);
+    m_scriptId = recipe.id.empty() ? QStringLiteral("custom_script") : QString::fromStdString(recipe.id);
+    m_lastErrorLine = -1;
+    m_isDirty = false;
+    m_manualCodeOwned = false;
+    m_codeEditor->clearErrorLine();
     m_modeTabs->setCurrentIndex(1);
     m_statusBadge->setBadge(QStringLiteral("Visual"), BadgeLevel::Info);
-    m_visualBuilder->setRecipe(recipe, true);
+
+    // Load recipe without firing recipeCompiled/debounce timer (prevents double-inspect/rebuild on selection)
+    m_visualBuilder->setRecipe(recipe, false);
+    const QString lua = m_visualBuilder->compiledLua();
+    m_syncingCode = true;
+    m_codeEditor->setPlainText(lua);
+    m_syncingCode = false;
+    m_titleLabel->setText(QStringLiteral("%1 (Visual)").arg(QString::fromStdString(recipe.name)));
+
+    if (emitSourceEdited) {
+        emit sourceEdited(lua, m_scriptId);
+    }
 }
 
 void LuaStudioPanel::createNewScript() {

@@ -29,6 +29,7 @@ public:
 
 signals:
     void issueSelected(int row, int64_t timestampMs);
+    void qcProfileChanged(aegicut::core::QcProfile profile);
     void safeCleanupRequested();
     void timingPostProcessRequested();
     void shiftTimesRequested();

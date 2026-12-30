@@ -10,6 +10,20 @@
 
 namespace aegicut::ui {
 
+namespace {
+
+QString qcProfileDisplayName(core::QcProfile profile) {
+    switch (profile) {
+        case core::QcProfile::Fansub:    return QStringLiteral("Fansub");
+        case core::QcProfile::Netflix:   return QStringLiteral("Netflix");
+        case core::QcProfile::Broadcast: return QStringLiteral("Broadcast");
+        case core::QcProfile::Karaoke:   return QStringLiteral("Karaoke");
+    }
+    return QStringLiteral("Fansub");
+}
+
+} // namespace
+
 ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
     : QWidget(parent), m_model(model) {
     auto* outer = new QVBoxLayout(this);
@@ -164,24 +178,42 @@ ExportHubPanel::ExportHubPanel(SubtitleTableModel* model, QWidget* parent)
     refreshSummary();
 }
 
+void ExportHubPanel::setQcProfile(core::QcProfile profile) {
+    if (m_qcProfile == profile) {
+        return;
+    }
+    m_qcProfile = profile;
+    refreshSummary();
+}
+
 void ExportHubPanel::refreshSummary() {
     if (!m_model) {
         return;
     }
     const auto& doc = m_model->document();
-    const auto report = core::analyzeDocumentQc(doc);
-    const QString rx = QString::fromStdString(doc.scriptInfo("PlayResX").value_or("1920"));
-    const QString ry = QString::fromStdString(doc.scriptInfo("PlayResY").value_or("1080"));
+    const auto report = core::analyzeDocumentQc(doc, core::qcThresholdsForProfile(m_qcProfile));
+    const QString profileName = qcProfileDisplayName(m_qcProfile);
+    const auto rxOpt = doc.scriptInfo("PlayResX");
+    const auto ryOpt = doc.scriptInfo("PlayResY");
+    const QString resText = (rxOpt && ryOpt && !rxOpt->empty() && !ryOpt->empty())
+        ? QStringLiteral("%1 x %2").arg(QString::fromStdString(*rxOpt), QString::fromStdString(*ryOpt))
+        : QStringLiteral("Missing (libass default 384 x 288)");
 
     QString nextBadge = QStringLiteral("ok");
     if (report.errorCount > 0) {
-        m_readinessLabel->setText(QStringLiteral("%1 Error(s) — Fix Before Export").arg(report.errorCount));
+        m_readinessLabel->setText(
+            QStringLiteral("[%1] %2 Error(s) — Fix Before Export").arg(profileName).arg(report.errorCount)
+        );
         nextBadge = QStringLiteral("error");
     } else if (report.warningCount > 0) {
-        m_readinessLabel->setText(QStringLiteral("Passable (%1 Warning(s))").arg(report.warningCount));
+        m_readinessLabel->setText(
+            QStringLiteral("[%1] Passable (%2 Warning(s))").arg(profileName).arg(report.warningCount)
+        );
         nextBadge = QStringLiteral("warn");
     } else {
-        m_readinessLabel->setText(QStringLiteral("QC Clean — Ready to Deliver"));
+        m_readinessLabel->setText(
+            QStringLiteral("[%1] QC Clean — Ready to Deliver").arg(profileName)
+        );
         nextBadge = QStringLiteral("ok");
     }
     if (m_readinessLabel->property("badge").toString() != nextBadge) {
@@ -193,8 +225,8 @@ void ExportHubPanel::refreshSummary() {
     }
 
     m_statsLabel->setText(
-        QStringLiteral("Resolution: %1 x %2\nDialogue: %3  •  Comments: %4  •  Styles: %5\nAvg CPS: %6  •  Peak CPS: %7")
-            .arg(rx, ry)
+        QStringLiteral("QC Profile: %1  •  Resolution: %2\nDialogue: %3  •  Comments: %4  •  Styles: %5\nAvg CPS: %6  •  Peak CPS: %7")
+            .arg(profileName, resText)
             .arg(report.dialogueLines)
             .arg(report.commentLines)
             .arg(doc.styles().size())

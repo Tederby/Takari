@@ -478,11 +478,11 @@ void LuaCodeEditor::insertCompletion(const QString& completion) {
     if (!m_completer) return;
     QTextCursor tc = textCursor();
     const QString prefix = m_completer->completionPrefix();
-    const qsizetype extra = completion.size() - prefix.size();
-    if (extra > 0) {
-        tc.insertText(completion.right(extra));
-        setTextCursor(tc);
+    if (!prefix.isEmpty()) {
+        tc.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, static_cast<int>(prefix.size()));
     }
+    tc.insertText(completion);
+    setTextCursor(tc);
 }
 
 void LuaCodeEditor::keyPressEvent(QKeyEvent* event) {

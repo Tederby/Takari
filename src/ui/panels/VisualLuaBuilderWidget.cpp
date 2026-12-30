@@ -335,6 +335,11 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
     new LuaCodeHighlighter(m_luaPreview->document());
     root->addWidget(m_luaPreview);
 
+    m_customLuaDebounceTimer = new QTimer(this);
+    m_customLuaDebounceTimer->setSingleShot(true);
+    m_customLuaDebounceTimer->setInterval(250);
+    connect(m_customLuaDebounceTimer, &QTimer::timeout, this, &VisualLuaBuilderWidget::flushPendingEdits);
+
     // Signals — picking a starter loads it immediately (zero extra click)
     connect(m_presetCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
         const auto all = automation::builtinVisualRecipes();
@@ -349,6 +354,7 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
         }
     });
     connect(ejectBtn, &QPushButton::clicked, this, [this]() {
+        flushPendingEdits();
         emit ejectToCodeModeRequested(compiledLua());
     });
     connect(m_nameEdit, &QLineEdit::editingFinished, this, [this]() {
@@ -398,6 +404,13 @@ VisualLuaBuilderWidget::VisualLuaBuilderWidget(QWidget* parent)
 }
 
 void VisualLuaBuilderWidget::setRecipe(const automation::VisualLuaRecipe& recipe, bool emitCompiled) {
+    if (m_customLuaDebounceTimer) {
+        m_customLuaDebounceTimer->stop();
+    }
+    m_activeCustomLuaEdit = nullptr;
+    m_activeCustomLuaPath.clear();
+    m_customLuaPendingNotify = false;
+
     m_recipe = recipe;
     m_selectedPath = m_recipe.blocks.empty() ? BlockPath{} : BlockPath{0};
     rebuildAll();
@@ -405,6 +418,25 @@ void VisualLuaBuilderWidget::setRecipe(const automation::VisualLuaRecipe& recipe
     m_luaPreview->setPlainText(lua);
     if (emitCompiled) {
         emit recipeCompiled(lua, QString::fromStdString(m_recipe.id));
+    }
+}
+
+void VisualLuaBuilderWidget::flushPendingEdits() {
+    if (m_customLuaDebounceTimer && m_customLuaDebounceTimer->isActive()) {
+        m_customLuaDebounceTimer->stop();
+    }
+    if (m_activeCustomLuaEdit) {
+        if (auto* b = resolveBlock(m_activeCustomLuaPath)) {
+            const std::string curText = m_activeCustomLuaEdit->toPlainText().toStdString();
+            if (b->customLuaCode != curText) {
+                b->customLuaCode = curText;
+                m_customLuaPendingNotify = true;
+            }
+        }
+    }
+    if (m_customLuaPendingNotify) {
+        m_customLuaPendingNotify = false;
+        notifyRecipeChanged();
     }
 }
 
@@ -435,7 +467,14 @@ void VisualLuaBuilderWidget::rebuildAll() {
 
 void VisualLuaBuilderWidget::rebuildParamsSection() {
     while (QLayoutItem* item = m_paramsLayout->takeAt(0)) {
-        if (QWidget* w = item->widget()) w->deleteLater();
+        if (QWidget* w = item->widget()) {
+            w->blockSignals(true);
+            for (QWidget* child : w->findChildren<QWidget*>()) {
+                child->blockSignals(true);
+            }
+            w->hide();
+            w->deleteLater();
+        }
         delete item;
     }
 
@@ -629,6 +668,7 @@ std::vector<automation::PipelineBlock>* VisualLuaBuilderWidget::resolveParentLis
 }
 
 void VisualLuaBuilderWidget::addBlockDialog(bool asChild) {
+    flushPendingEdits();
     QMenu menu(this);
     const std::vector<std::pair<QString, automation::PipelineBlockKind>> entries = {
         {QStringLiteral("Iterator: For Each Syllable (Karaskel)"), automation::PipelineBlockKind::ForEachSyllable},
@@ -673,6 +713,7 @@ void VisualLuaBuilderWidget::addBlockDialog(bool asChild) {
 }
 
 void VisualLuaBuilderWidget::removeSelectedBlock() {
+    flushPendingEdits();
     size_t idx = 0;
     auto* list = resolveParentList(m_selectedPath, idx);
     if (!list) return;
@@ -688,6 +729,7 @@ void VisualLuaBuilderWidget::removeSelectedBlock() {
 }
 
 void VisualLuaBuilderWidget::duplicateSelectedBlock() {
+    flushPendingEdits();
     size_t idx = 0;
     auto* list = resolveParentList(m_selectedPath, idx);
     if (!list) return;
@@ -701,6 +743,7 @@ void VisualLuaBuilderWidget::duplicateSelectedBlock() {
 }
 
 void VisualLuaBuilderWidget::moveSelectedBlock(int delta) {
+    flushPendingEdits();
     size_t idx = 0;
     auto* list = resolveParentList(m_selectedPath, idx);
     if (!list || list->size() < 2) return;
@@ -714,8 +757,19 @@ void VisualLuaBuilderWidget::moveSelectedBlock(int delta) {
 }
 
 void VisualLuaBuilderWidget::rebuildBlockInspector() {
+    flushPendingEdits();
+    m_activeCustomLuaEdit = nullptr;
+    m_activeCustomLuaPath.clear();
+
     while (QLayoutItem* item = m_inspectorLayout->takeAt(0)) {
-        if (QWidget* w = item->widget()) w->deleteLater();
+        if (QWidget* w = item->widget()) {
+            w->blockSignals(true);
+            for (QWidget* child : w->findChildren<QWidget*>()) {
+                child->blockSignals(true);
+            }
+            w->hide();
+            w->deleteLater();
+        }
         delete item;
     }
 
@@ -858,11 +912,33 @@ void VisualLuaBuilderWidget::rebuildBlockInspector() {
             mono.setPointSize(9);
             codeEdit->setFont(mono);
             codeEdit->setMinimumHeight(110);
+            new LuaCodeHighlighter(codeEdit->document());
+            m_activeCustomLuaEdit = codeEdit;
+            m_activeCustomLuaPath = path;
+
+            connect(codeEdit, &QPlainTextEdit::textChanged, this, [this, path, codeEdit]() {
+                if (m_syncing) return;
+                if (auto* b = resolveBlock(path)) {
+                    const std::string nextCode = codeEdit->toPlainText().toStdString();
+                    if (b->customLuaCode != nextCode) {
+                        b->customLuaCode = nextCode;
+                        m_customLuaPendingNotify = true;
+                        if (m_customLuaDebounceTimer) {
+                            m_customLuaDebounceTimer->start();
+                        }
+                    }
+                }
+            });
+
             auto* applyCodeBtn = new QPushButton(QStringLiteral("Apply Custom Lua Block"), m_inspectorContent);
             applyCodeBtn->setProperty("compact", true);
             connect(applyCodeBtn, &QPushButton::clicked, this, [this, path, codeEdit]() {
+                if (m_customLuaDebounceTimer && m_customLuaDebounceTimer->isActive()) {
+                    m_customLuaDebounceTimer->stop();
+                }
                 if (auto* b = resolveBlock(path)) {
                     b->customLuaCode = codeEdit->toPlainText().toStdString();
+                    m_customLuaPendingNotify = false;
                     notifyRecipeChanged();
                 }
             });

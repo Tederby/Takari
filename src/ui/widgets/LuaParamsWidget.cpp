@@ -39,6 +39,60 @@ std::string toHexColor(const QColor& c) {
         .toStdString();
 }
 
+bool sameParamValue(const automation::LuaParamValue& a, const automation::LuaParamValue& b) {
+    if (a.type != b.type) return false;
+    switch (a.type) {
+        case automation::LuaParamType::Float:
+            return std::abs(a.floatVal - b.floatVal) <= 1e-9;
+        case automation::LuaParamType::Int:
+            return a.intVal == b.intVal;
+        case automation::LuaParamType::Bool:
+            return a.boolVal == b.boolVal;
+        case automation::LuaParamType::Pos:
+            return std::abs(a.posX - b.posX) <= 1e-9 && std::abs(a.posY - b.posY) <= 1e-9;
+        case automation::LuaParamType::String:
+        case automation::LuaParamType::Color:
+        case automation::LuaParamType::Font:
+        case automation::LuaParamType::Enum:
+        case automation::LuaParamType::Easing:
+            return a.stringVal == b.stringVal;
+    }
+    return false;
+}
+
+bool sameParamDef(const automation::LuaParamDef& a, const automation::LuaParamDef& b) {
+    return a.id == b.id &&
+           a.label == b.label &&
+           a.hint == b.hint &&
+           a.group == b.group &&
+           a.type == b.type &&
+           sameParamValue(a.defaultValue, b.defaultValue) &&
+           std::abs(a.minVal - b.minVal) <= 1e-9 &&
+           std::abs(a.maxVal - b.maxVal) <= 1e-9 &&
+           std::abs(a.step - b.step) <= 1e-9 &&
+           a.items == b.items;
+}
+
+bool sameParamDefs(
+    const std::vector<automation::LuaParamDef>& a,
+    const std::vector<automation::LuaParamDef>& b
+) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (!sameParamDef(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+bool sameParamMap(const automation::LuaParamMap& a, const automation::LuaParamMap& b) {
+    if (a.size() != b.size()) return false;
+    for (const auto& [k, v] : a) {
+        const auto it = b.find(k);
+        if (it == b.end() || !sameParamValue(v, it->second)) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 LuaParamsWidget::LuaParamsWidget(QWidget* parent)
@@ -80,18 +134,68 @@ void LuaParamsWidget::setParameterDefs(
     const std::vector<automation::LuaParamDef>& defs,
     const automation::LuaParamMap& preservedValues
 ) {
-    m_defs = defs;
+    // Strictly resolve from explicit preservedValues or parameter defaults —
+    // never fall back to the previous script's m_values (prevents cross-script bleed).
     automation::LuaParamMap nextVals;
-    for (const auto& d : m_defs) {
-        if (const auto it = preservedValues.find(d.id); it != preservedValues.end() && it->second.type == d.type) {
+    for (const auto& d : defs) {
+        if (const auto it = preservedValues.find(d.id);
+            it != preservedValues.end() && it->second.type == d.type) {
             nextVals[d.id] = it->second;
-        } else if (const auto cur = m_values.find(d.id); cur != m_values.end() && cur->second.type == d.type) {
-            nextVals[d.id] = cur->second;
         } else {
             nextVals[d.id] = d.defaultValue;
         }
     }
+    if (m_uiBuilt && sameParamDefs(m_defs, defs) && sameParamMap(m_values, nextVals)) {
+        return;
+    }
+    m_defs = defs;
     m_values = std::move(nextVals);
+    rebuildUi();
+}
+
+void LuaParamsWidget::setParameterDefs(
+    const QString& scriptId,
+    const std::vector<automation::LuaParamDef>& defs,
+    const automation::LuaParamMap& preservedValues,
+    bool allowPreservedOnScriptSwitch
+) {
+    const bool scriptChanged = (scriptId != m_activeScriptId);
+    if (scriptChanged) {
+        m_activeScriptId = scriptId;
+        m_values.clear();
+    }
+
+    automation::LuaParamMap nextVals;
+    for (const auto& d : defs) {
+        if (!scriptChanged || allowPreservedOnScriptSwitch) {
+            if (const auto it = preservedValues.find(d.id);
+                it != preservedValues.end() && it->second.type == d.type) {
+                nextVals[d.id] = it->second;
+                continue;
+            }
+        }
+        if (!scriptChanged) {
+            if (const auto cur = m_values.find(d.id);
+                cur != m_values.end() && cur->second.type == d.type) {
+                nextVals[d.id] = cur->second;
+                continue;
+            }
+        }
+        nextVals[d.id] = d.defaultValue;
+    }
+
+    if (!scriptChanged && m_uiBuilt && sameParamDefs(m_defs, defs) && sameParamMap(m_values, nextVals)) {
+        return;
+    }
+    m_defs = defs;
+    m_values = std::move(nextVals);
+    rebuildUi();
+}
+
+void LuaParamsWidget::clearParameters() {
+    m_activeScriptId.clear();
+    m_defs.clear();
+    m_values.clear();
     rebuildUi();
 }
 
@@ -106,11 +210,17 @@ void LuaParamsWidget::resetToDefaults() {
 void LuaParamsWidget::rebuildUi() {
     while (QLayoutItem* item = m_contentLayout->takeAt(0)) {
         if (QWidget* w = item->widget()) {
+            w->blockSignals(true);
+            for (QWidget* child : w->findChildren<QWidget*>()) {
+                child->blockSignals(true);
+            }
+            w->hide();
             w->deleteLater();
         }
         delete item;
     }
     m_emptyLabel = nullptr;
+    m_uiBuilt = true;
 
     if (m_defs.empty()) {
         m_emptyLabel = new QLabel(

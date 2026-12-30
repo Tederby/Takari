@@ -28,6 +28,12 @@ public:
         const std::vector<automation::LuaParamDef>& defs,
         const automation::LuaParamMap& preservedValues = {}
     );
+    void setActiveScriptParams(
+        const QString& scriptId,
+        const std::vector<automation::LuaParamDef>& defs,
+        const automation::LuaParamMap& preservedValues = {},
+        bool allowPreservedOnScriptSwitch = false
+    );
     void showParametersTab();
 
     [[nodiscard]] LuaParamsWidget* paramsWidget() const noexcept { return m_paramsWidget; }

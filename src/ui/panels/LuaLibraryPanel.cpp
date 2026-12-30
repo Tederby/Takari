@@ -219,6 +219,15 @@ void LuaLibraryPanel::setActiveScriptParams(
     m_paramsWidget->setParameterDefs(defs, preservedValues);
 }
 
+void LuaLibraryPanel::setActiveScriptParams(
+    const QString& scriptId,
+    const std::vector<automation::LuaParamDef>& defs,
+    const automation::LuaParamMap& preservedValues,
+    bool allowPreservedOnScriptSwitch
+) {
+    m_paramsWidget->setParameterDefs(scriptId, defs, preservedValues, allowPreservedOnScriptSwitch);
+}
+
 void LuaLibraryPanel::showParametersTab() {
     if (m_paramsWidget) {
         m_paramsWidget->setFocus();

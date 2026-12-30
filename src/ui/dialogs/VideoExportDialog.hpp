@@ -1,23 +1,27 @@
 #pragma once
 
 #include "core/AssDocument.hpp"
+#include "media/AudioWaveformExtractor.hpp"
 #include "ui/widgets/NleWidgets.hpp"
 
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSet>
 #include <QStackedWidget>
 #include <QString>
 #include <QStringList>
 
 #include <cstdint>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -39,32 +43,75 @@ public:
     );
     ~VideoExportDialog() override;
 
-    // Pure helper exposed for unit tests & verification
+    // Pure helpers exposed for unit tests & verification
     [[nodiscard]] static QString escapePathForFfmpegFilter(const QString& path);
-    [[nodiscard]] QStringList buildFfmpegArguments(const QString& tempAssPath) const;
+    [[nodiscard]] static QString mapPresetForCodec(const QString& vcodec, const QString& uiPreset);
+    [[nodiscard]] static bool isHardwareCodec(const QString& vcodec);
+    [[nodiscard]] QStringList buildFfmpegArguments(
+        const QString& tempAssPath,
+        const QString& fontsDirPath = {}
+    ) const;
     [[nodiscard]] QComboBox* videoCodecCombo() const noexcept { return m_videoCodecCombo; }
     void setRenderRange(bool enabled, const QString& startTime, const QString& endTime);
+    void setEmbeddedFonts(const std::vector<media::EmbeddedFontInfo>& fonts);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    struct FfmpegProbeResult {
+        bool ffmpegFound{false};
+        bool hasAssFilter{true};
+        QSet<QString> availableEncoders;
+        QHash<QString, QString> unavailableReasons;
+        QString vaapiDevice;
+    };
+
+    enum class ProbeStage {
+        Idle = 0,
+        Encoders,
+        Filters,
+        HwSmokeTest
+    };
+
     void updateSuggestedOutputPath();
+    void updateCodecUiOptions();
     void setRunningState(bool running);
+    static QHash<QString, FfmpegProbeResult>& probeCache();
+    void startFfmpegProbe(bool forceRefresh = false);
+    void advanceFfmpegProbe();
+    void handleProbeFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void applyProbeResult(const FfmpegProbeResult& result);
     void startExport();
     void cancelExport();
     void handleProcessStdout();
     void handleProcessStderr();
     void handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void cleanupTempAssFile();
+    [[nodiscard]] bool stageEmbeddedFonts(const QString& jobId);
+    void cleanupTempFiles();
 
     QByteArray m_assUtf8;
     int64_t m_mediaDurationMs{0};
+    std::vector<media::EmbeddedFontInfo> m_embeddedFonts;
     QString m_tempAssPath;
+    QString m_tempFontsDir;
+    QString m_activeFfmpegPath;
     QString m_stdoutBuffer;
     QString m_lastSpeedText;
+    int64_t m_activeRangeStartMs{0};
     int64_t m_activeDurationMs{0};
     bool m_userCancelled{false};
+    bool m_fallbackAttempted{false};
+
+    // Async FFmpeg binary & hardware encoder capability probe
+    QProcess* m_probeProcess{nullptr};
+    ProbeStage m_probeStage{ProbeStage::Idle};
+    QString m_probeBinaryPath;
+    FfmpegProbeResult m_pendingProbe;
+    QStringList m_pendingHwSmokeQueue;
+    QString m_currentSmokeCodec;
+    QString m_probedVaapiDevice;
+    bool m_probeHasAssFilter{true};
 
     QProcess* m_process{nullptr};
     QComboBox* m_modeCombo{nullptr};
@@ -78,6 +125,7 @@ private:
     ScrubSpinBox* m_crfSpin{nullptr};
     QComboBox* m_presetCombo{nullptr};
     QComboBox* m_audioModeCombo{nullptr};
+    QCheckBox* m_cpuFallbackCheck{nullptr};
     QCheckBox* m_rangeRenderCheck{nullptr};
     QLineEdit* m_rangeStartEdit{nullptr};
     QLineEdit* m_rangeEndEdit{nullptr};

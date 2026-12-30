@@ -77,7 +77,10 @@ QcAuditorPanel::QcAuditorPanel(SubtitleTableModel* model, QWidget* parent)
     root->addLayout(btnRow);
 
     connect(rescanBtn, &QPushButton::clicked, this, &QcAuditorPanel::refreshAudit);
-    connect(m_profileCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { refreshAudit(); });
+    connect(m_profileCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        refreshAudit();
+        emit qcProfileChanged(activeProfile());
+    });
     connect(m_severityFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { rebuildListView(); });
     connect(m_issueList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (!item) return;
@@ -111,7 +114,7 @@ void QcAuditorPanel::setQcProfile(core::QcProfile profile) {
         return;
     }
     const int idx = m_profileCombo->findData(static_cast<int>(profile));
-    if (idx >= 0) {
+    if (idx >= 0 && idx != m_profileCombo->currentIndex()) {
         m_profileCombo->setCurrentIndex(idx);
     }
 }

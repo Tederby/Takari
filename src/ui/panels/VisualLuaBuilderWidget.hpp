@@ -6,8 +6,10 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -27,6 +29,7 @@ public:
     explicit VisualLuaBuilderWidget(QWidget* parent = nullptr);
 
     void setRecipe(const automation::VisualLuaRecipe& recipe, bool emitCompiled = true);
+    void flushPendingEdits();
     [[nodiscard]] const automation::VisualLuaRecipe& recipe() const noexcept { return m_recipe; }
     [[nodiscard]] QString compiledLua() const;
 
@@ -62,6 +65,11 @@ private:
     automation::VisualLuaRecipe m_recipe;
     BlockPath m_selectedPath;
     bool m_syncing{false};
+
+    QPointer<QPlainTextEdit> m_activeCustomLuaEdit;
+    BlockPath m_activeCustomLuaPath;
+    bool m_customLuaPendingNotify{false};
+    QTimer* m_customLuaDebounceTimer{nullptr};
 
     QComboBox* m_presetCombo{nullptr};
     QLineEdit* m_nameEdit{nullptr};

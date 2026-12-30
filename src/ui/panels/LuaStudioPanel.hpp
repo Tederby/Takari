@@ -31,11 +31,13 @@ public:
         const QString& title,
         const QString& filePath,
         const QString& sourceCode,
-        bool preferVisualIfEmbedded = true
+        bool preferVisualIfEmbedded = true,
+        bool emitSourceEdited = true
     );
-    void openVisualRecipe(const automation::VisualLuaRecipe& recipe);
+    void openVisualRecipe(const automation::VisualLuaRecipe& recipe, bool emitSourceEdited = false);
     void createNewScript();
     void insertParamsBoilerplate();
+    void markSaved();
 
     void setTargetSummary(const QString& summaryText, bool hasWarning = false);
     void displayExecutionResult(const automation::LuaExecutionResult& res, bool wasPreview);
@@ -46,6 +48,8 @@ public:
     [[nodiscard]] const QString& activeFilePath() const noexcept { return m_filePath; }
     [[nodiscard]] bool isLivePreviewEnabled() const noexcept;
     [[nodiscard]] bool isPreviewBypassed() const noexcept;
+    [[nodiscard]] bool isDirty() const noexcept { return m_isDirty; }
+    [[nodiscard]] bool isManualCodeOwned() const noexcept { return m_manualCodeOwned; }
     [[nodiscard]] int activeModeTab() const noexcept { return m_modeTabs ? m_modeTabs->currentIndex() : 0; }
 
     [[nodiscard]] LuaCodeEditor* codeEditor() const noexcept { return m_codeEditor; }
@@ -68,10 +72,14 @@ private:
     void showApiReferenceMenu();
     void handleConsoleClick();
     void setConsoleExpanded(bool expanded);
+    void replaceEditorTextUndoable(const QString& text);
+    [[nodiscard]] bool confirmOverwriteManualCode(const QString& incomingLua);
 
     QString m_scriptId{"custom_script"};
     QString m_filePath;
     bool m_syncingCode{false};
+    bool m_isDirty{false};
+    bool m_manualCodeOwned{false};
     bool m_consoleExpanded{true};
     int m_lastErrorLine{-1};
 

@@ -4,6 +4,7 @@
 
 #include <QLabel>
 #include <QScrollArea>
+#include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -23,8 +24,16 @@ public:
         const std::vector<automation::LuaParamDef>& defs,
         const automation::LuaParamMap& preservedValues = {}
     );
+    void setParameterDefs(
+        const QString& scriptId,
+        const std::vector<automation::LuaParamDef>& defs,
+        const automation::LuaParamMap& preservedValues = {},
+        bool allowPreservedOnScriptSwitch = false
+    );
+    void clearParameters();
     void resetToDefaults();
 
+    [[nodiscard]] const QString& activeScriptId() const noexcept { return m_activeScriptId; }
     [[nodiscard]] const automation::LuaParamMap& currentValues() const noexcept { return m_values; }
     [[nodiscard]] size_t paramCount() const noexcept { return m_defs.size(); }
 
@@ -35,8 +44,10 @@ signals:
 private:
     void rebuildUi();
 
+    QString m_activeScriptId;
     std::vector<automation::LuaParamDef> m_defs;
     automation::LuaParamMap m_values;
+    bool m_uiBuilt{false};
 
     QScrollArea* m_scroll{nullptr};
     QWidget* m_content{nullptr};

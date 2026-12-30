@@ -5,20 +5,72 @@
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDesktopServices>
-#include <QUrl>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QRegularExpression>
+#include <QStandardItem>
+#include <QStandardItemModel>
 #include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
 namespace aegicut::ui {
+
+namespace {
+
+constexpr int kRoleBaseLabel = Qt::UserRole + 1;
+
+QString findReadableVaapiDevice() {
+#ifdef Q_OS_LINUX
+    for (int idx = 128; idx <= 131; ++idx) {
+        const QString dev = QStringLiteral("/dev/dri/renderD%1").arg(idx);
+        const QFileInfo fi(dev);
+        if (fi.exists() && fi.isReadable()) {
+            return dev;
+        }
+    }
+#endif
+    return {};
+}
+
+QSet<QString> parseCompiledVideoEncoders(const QString& encodersOutput) {
+    QSet<QString> found;
+    const QStringList lines = encodersOutput.split(QLatin1Char('\n'));
+    for (const QString& rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.size() < 8 || line[0] != QLatin1Char('V')) {
+            continue;
+        }
+        const QStringList tokens = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (tokens.size() >= 2 && tokens[0].size() == 6 && tokens[0][0] == QLatin1Char('V')) {
+            found.insert(tokens[1]);
+        }
+    }
+    return found;
+}
+
+bool parseHasAssFilter(const QString& filtersOutput) {
+    const QStringList lines = filtersOutput.split(QLatin1Char('\n'));
+    for (const QString& rawLine : lines) {
+        const QStringList tokens = rawLine.trimmed().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (tokens.size() >= 2 && tokens[1] == QLatin1String("ass")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 VideoExportDialog::VideoExportDialog(
     const core::AssDocument& document,
@@ -96,13 +148,18 @@ VideoExportDialog::VideoExportDialog(
     hardForm->setSpacing(6);
 
     m_videoCodecCombo = new QComboBox(hardPage);
-    m_videoCodecCombo->addItem(QStringLiteral("H.264 CPU (libx264) — Maximum compatibility"), QStringLiteral("libx264"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.265 / HEVC CPU (libx265) — Smaller file size"), QStringLiteral("libx265"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.264 NVIDIA GPU (h264_nvenc) — 5-10x faster"), QStringLiteral("h264_nvenc"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.265 NVIDIA GPU (hevc_nvenc) — Fast HEVC"), QStringLiteral("hevc_nvenc"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.264 Intel QuickSync (h264_qsv) — Hardware"), QStringLiteral("h264_qsv"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.264 AMD AMF (h264_amf) — Hardware"), QStringLiteral("h264_amf"));
-    m_videoCodecCombo->addItem(QStringLiteral("H.264 Linux VA-API (h264_vaapi) — Hardware"), QStringLiteral("h264_vaapi"));
+    auto addCodecItem = [&](const QString& label, const QString& codecId) {
+        m_videoCodecCombo->addItem(label, codecId);
+        m_videoCodecCombo->setItemData(m_videoCodecCombo->count() - 1, label, kRoleBaseLabel);
+    };
+    addCodecItem(QStringLiteral("H.264 CPU (libx264) — Maximum compatibility"), QStringLiteral("libx264"));
+    addCodecItem(QStringLiteral("H.265 / HEVC CPU (libx265) — Smaller file size"), QStringLiteral("libx265"));
+    addCodecItem(QStringLiteral("H.264 NVIDIA GPU (h264_nvenc) — Hardware"), QStringLiteral("h264_nvenc"));
+    addCodecItem(QStringLiteral("H.265 NVIDIA GPU (hevc_nvenc) — Hardware"), QStringLiteral("hevc_nvenc"));
+    addCodecItem(QStringLiteral("H.264 Intel QuickSync (h264_qsv) — Hardware"), QStringLiteral("h264_qsv"));
+    addCodecItem(QStringLiteral("H.264 AMD AMF (h264_amf) — Hardware"), QStringLiteral("h264_amf"));
+    addCodecItem(QStringLiteral("H.264 Linux VA-API (h264_vaapi) — Hardware"), QStringLiteral("h264_vaapi"));
+    addCodecItem(QStringLiteral("H.264 Apple VideoToolbox (h264_videotoolbox) — Hardware"), QStringLiteral("h264_videotoolbox"));
     hardForm->addRow(QStringLiteral("Video Codec"), m_videoCodecCombo);
 
     m_crfSpin = new ScrubSpinBox(hardPage);
@@ -127,6 +184,13 @@ VideoExportDialog::VideoExportDialog(
     m_audioModeCombo->addItem(QStringLiteral("Copy original audio stream (Lossless & fast)"), QStringLiteral("copy"));
     m_audioModeCombo->addItem(QStringLiteral("Encode AAC 192 kbps (Best MP4 compatibility)"), QStringLiteral("aac"));
     hardForm->addRow(QStringLiteral("Audio"), m_audioModeCombo);
+
+    m_cpuFallbackCheck = new QCheckBox(
+        QStringLiteral("Auto-fallback to H.264 CPU (libx264) if hardware encoder fails"),
+        hardPage
+    );
+    m_cpuFallbackCheck->setChecked(true);
+    hardForm->addRow(QString(), m_cpuFallbackCheck);
 
     auto* rangeRow = new QHBoxLayout();
     rangeRow->setSpacing(6);
@@ -228,7 +292,7 @@ VideoExportDialog::VideoExportDialog(
             return;
         }
         setRunningState(false);
-        cleanupTempAssFile();
+        cleanupTempFiles();
         QString reason = QStringLiteral("FFmpeg process error.");
         if (err == QProcess::FailedToStart) {
             reason = QStringLiteral("Could not launch FFmpeg executable. Verify FFmpeg is installed and in PATH or click 'Locate...'.");
@@ -237,10 +301,33 @@ VideoExportDialog::VideoExportDialog(
         m_logView->appendPlainText(QStringLiteral("[ERROR] ") + reason);
     });
 
+    m_probeProcess = new QProcess(this);
+    connect(
+        m_probeProcess,
+        qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+        this,
+        &VideoExportDialog::handleProbeFinished
+    );
+    connect(m_probeProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        if (m_probeStage == ProbeStage::Idle || err != QProcess::FailedToStart) {
+            return;
+        }
+        if (m_probeStage == ProbeStage::Encoders) {
+            m_pendingProbe.ffmpegFound = false;
+            m_probeStage = ProbeStage::Idle;
+            applyProbeResult(m_pendingProbe);
+        } else {
+            handleProbeFinished(1, QProcess::CrashExit);
+        }
+    });
+
     // Wiring
     connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         m_optionsStack->setCurrentIndex(idx);
         updateSuggestedOutputPath();
+    });
+    connect(m_videoCodecCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        updateCodecUiOptions();
     });
     connect(srcBrowse, &QPushButton::clicked, this, [this]() {
         const QString path = QFileDialog::getOpenFileName(
@@ -250,6 +337,9 @@ VideoExportDialog::VideoExportDialog(
             QStringLiteral("Video Files (*.mkv *.mp4 *.mov *.webm *.avi *.ts);;All Files (*.*)")
         );
         if (!path.isEmpty()) {
+            if (path != m_sourceVideoEdit->text().trimmed()) {
+                m_embeddedFonts.clear();
+            }
             m_sourceVideoEdit->setText(path);
             updateSuggestedOutputPath();
         }
@@ -278,7 +368,11 @@ VideoExportDialog::VideoExportDialog(
         );
         if (!path.isEmpty()) {
             m_ffmpegPathEdit->setText(path);
+            startFfmpegProbe(true);
         }
+    });
+    connect(m_ffmpegPathEdit, &QLineEdit::editingFinished, this, [this]() {
+        startFfmpegProbe(false);
     });
 
     connect(m_openFolderBtn, &QPushButton::clicked, this, [this]() {
@@ -292,15 +386,24 @@ VideoExportDialog::VideoExportDialog(
     connect(m_closeBtn, &QPushButton::clicked, this, &QDialog::close);
 
     updateSuggestedOutputPath();
+    updateCodecUiOptions();
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QTimer::singleShot(0, this, [this]() { startFfmpegProbe(false); });
+    }
 }
 
 VideoExportDialog::~VideoExportDialog() {
+    if (m_probeProcess && m_probeProcess->state() != QProcess::NotRunning) {
+        m_probeStage = ProbeStage::Idle;
+        m_probeProcess->kill();
+        m_probeProcess->waitForFinished(1000);
+    }
     if (m_process && m_process->state() != QProcess::NotRunning) {
         m_userCancelled = true;
         m_process->kill();
         m_process->waitForFinished(1500);
     }
-    cleanupTempAssFile();
+    cleanupTempFiles();
 }
 
 QString VideoExportDialog::escapePathForFfmpegFilter(const QString& path) {
@@ -321,6 +424,37 @@ QString VideoExportDialog::escapePathForFfmpegFilter(const QString& path) {
     return out;
 }
 
+QString VideoExportDialog::mapPresetForCodec(const QString& vcodec, const QString& uiPreset) {
+    if (vcodec == QLatin1String("h264_nvenc") || vcodec == QLatin1String("hevc_nvenc")) {
+        if (uiPreset == QLatin1String("ultrafast")) return QStringLiteral("p1");
+        if (uiPreset == QLatin1String("veryfast")) return QStringLiteral("p2");
+        if (uiPreset == QLatin1String("fast")) return QStringLiteral("p3");
+        if (uiPreset == QLatin1String("slow")) return QStringLiteral("p6");
+        return QStringLiteral("p4");
+    }
+    if (vcodec == QLatin1String("h264_qsv")) {
+        // Intel QuickSync rejects libx264's "ultrafast"; clamp to "veryfast"
+        if (uiPreset == QLatin1String("ultrafast") || uiPreset == QLatin1String("veryfast")) {
+            return QStringLiteral("veryfast");
+        }
+        if (uiPreset == QLatin1String("fast")) return QStringLiteral("fast");
+        if (uiPreset == QLatin1String("slow")) return QStringLiteral("slow");
+        return QStringLiteral("medium");
+    }
+    if (vcodec == QLatin1String("h264_amf")) {
+        if (uiPreset == QLatin1String("ultrafast") || uiPreset == QLatin1String("veryfast")) {
+            return QStringLiteral("speed");
+        }
+        if (uiPreset == QLatin1String("slow")) return QStringLiteral("quality");
+        return QStringLiteral("balanced");
+    }
+    return uiPreset;
+}
+
+bool VideoExportDialog::isHardwareCodec(const QString& vcodec) {
+    return vcodec != QLatin1String("libx264") && vcodec != QLatin1String("libx265");
+}
+
 void VideoExportDialog::setRenderRange(bool enabled, const QString& startTime, const QString& endTime) {
     if (m_rangeRenderCheck) {
         m_rangeRenderCheck->setChecked(enabled);
@@ -333,7 +467,14 @@ void VideoExportDialog::setRenderRange(bool enabled, const QString& startTime, c
     }
 }
 
-QStringList VideoExportDialog::buildFfmpegArguments(const QString& tempAssPath) const {
+void VideoExportDialog::setEmbeddedFonts(const std::vector<media::EmbeddedFontInfo>& fonts) {
+    m_embeddedFonts = fonts;
+}
+
+QStringList VideoExportDialog::buildFfmpegArguments(
+    const QString& tempAssPath,
+    const QString& fontsDirPath
+) const {
     QStringList args;
     args << QStringLiteral("-y")
          << QStringLiteral("-hide_banner")
@@ -343,7 +484,19 @@ QStringList VideoExportDialog::buildFfmpegArguments(const QString& tempAssPath) 
     const bool isSoft = (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::SoftsubMkvMux));
     const QString vcodec = m_videoCodecCombo->currentData().toString();
     if (!isSoft && vcodec == QStringLiteral("h264_vaapi")) {
-        args << QStringLiteral("-vaapi_device") << QStringLiteral("/dev/dri/renderD128");
+        args << QStringLiteral("-vaapi_device")
+             << (m_probedVaapiDevice.isEmpty() ? QStringLiteral("/dev/dri/renderD128") : m_probedVaapiDevice);
+    }
+
+    // Fast input-side seeking with -copyts keeps original PTS so libass subtitles align accurately
+    if (!isSoft && m_rangeRenderCheck && m_rangeRenderCheck->isChecked()) {
+        const auto startOpt = core::AssTime::parse(m_rangeStartEdit->text().trimmed().toStdString());
+        const auto endOpt = core::AssTime::parse(m_rangeEndEdit->text().trimmed().toStdString());
+        if (startOpt && endOpt && endOpt->milliseconds() > startOpt->milliseconds()) {
+            args << QStringLiteral("-ss") << QString::number(static_cast<double>(startOpt->milliseconds()) / 1000.0, 'f', 3)
+                 << QStringLiteral("-copyts")
+                 << QStringLiteral("-to") << QString::number(static_cast<double>(endOpt->milliseconds()) / 1000.0, 'f', 3);
+        }
     }
 
     args << QStringLiteral("-i") << m_sourceVideoEdit->text().trimmed();
@@ -378,50 +531,48 @@ QStringList VideoExportDialog::buildFfmpegArguments(const QString& tempAssPath) 
                  << QStringLiteral("-disposition:s:0") << QStringLiteral("default");
         }
     } else {
-        if (m_rangeRenderCheck && m_rangeRenderCheck->isChecked()) {
-            const auto startOpt = core::AssTime::parse(m_rangeStartEdit->text().trimmed().toStdString());
-            const auto endOpt = core::AssTime::parse(m_rangeEndEdit->text().trimmed().toStdString());
-            if (startOpt && endOpt && endOpt->milliseconds() > startOpt->milliseconds()) {
-                args << QStringLiteral("-ss") << QString::number(static_cast<double>(startOpt->milliseconds()) / 1000.0, 'f', 3)
-                     << QStringLiteral("-to") << QString::number(static_cast<double>(endOpt->milliseconds()) / 1000.0, 'f', 3);
-            }
+        const QString escapedAss = escapePathForFfmpegFilter(tempAssPath);
+        QString assFilter = QStringLiteral("ass=filename=%1").arg(escapedAss);
+        if (!fontsDirPath.isEmpty()) {
+            assFilter += QStringLiteral(":fontsdir=%1").arg(escapePathForFfmpegFilter(fontsDirPath));
         }
 
-        const QString escapedAss = escapePathForFfmpegFilter(tempAssPath);
-        const QString qualityStr = QString::number(m_crfSpin->value());
-        const QString preset = m_presetCombo->currentText();
+        const int qualityVal = m_crfSpin->value();
+        const QString qualityStr = QString::number(qualityVal);
+        const QString uiPreset = m_presetCombo->currentText();
+        const QString mappedPreset = mapPresetForCodec(vcodec, uiPreset);
 
         if (vcodec == QStringLiteral("h264_vaapi")) {
             args << QStringLiteral("-vf")
-                 << QStringLiteral("ass=filename=%1,format=nv12,hwupload").arg(escapedAss)
+                 << QStringLiteral("%1,format=nv12,hwupload").arg(assFilter)
                  << QStringLiteral("-c:v") << vcodec
                  << QStringLiteral("-qp") << qualityStr;
         } else {
-            args << QStringLiteral("-vf") << QStringLiteral("ass=filename=%1").arg(escapedAss)
+            args << QStringLiteral("-vf") << assFilter
                  << QStringLiteral("-c:v") << vcodec;
             if (vcodec == QStringLiteral("h264_nvenc") || vcodec == QStringLiteral("hevc_nvenc")) {
-                QString nvPreset = QStringLiteral("p4");
-                if (preset == QStringLiteral("ultrafast")) nvPreset = QStringLiteral("p1");
-                else if (preset == QStringLiteral("veryfast")) nvPreset = QStringLiteral("p2");
-                else if (preset == QStringLiteral("fast")) nvPreset = QStringLiteral("p3");
-                else if (preset == QStringLiteral("slow")) nvPreset = QStringLiteral("p6");
                 args << QStringLiteral("-rc") << QStringLiteral("vbr")
                      << QStringLiteral("-cq") << qualityStr
                      << QStringLiteral("-b:v") << QStringLiteral("0")
-                     << QStringLiteral("-preset") << nvPreset
+                     << QStringLiteral("-preset") << mappedPreset
                      << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
             } else if (vcodec == QStringLiteral("h264_qsv")) {
                 args << QStringLiteral("-global_quality") << qualityStr
-                     << QStringLiteral("-preset") << preset
+                     << QStringLiteral("-preset") << mappedPreset
                      << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
             } else if (vcodec == QStringLiteral("h264_amf")) {
                 args << QStringLiteral("-rc") << QStringLiteral("cqp")
                      << QStringLiteral("-qp_i") << qualityStr
                      << QStringLiteral("-qp_p") << qualityStr
+                     << QStringLiteral("-quality") << mappedPreset
+                     << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+            } else if (vcodec == QStringLiteral("h264_videotoolbox")) {
+                const int vtQuality = std::clamp(100 - (qualityVal - 12) * 3, 25, 95);
+                args << QStringLiteral("-q:v") << QString::number(vtQuality)
                      << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
             } else {
                 args << QStringLiteral("-crf") << qualityStr
-                     << QStringLiteral("-preset") << preset
+                     << QStringLiteral("-preset") << mappedPreset
                      << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
             }
         }
@@ -458,7 +609,7 @@ void VideoExportDialog::closeEvent(QCloseEvent* event) {
         }
         cancelExport();
     }
-    cleanupTempAssFile();
+    cleanupTempFiles();
     QDialog::closeEvent(event);
 }
 
@@ -474,6 +625,229 @@ void VideoExportDialog::updateSuggestedOutputPath() {
     m_outputFileEdit->setText(suggested);
 }
 
+void VideoExportDialog::updateCodecUiOptions() {
+    if (!m_videoCodecCombo || !m_crfSpin || !m_presetCombo) {
+        return;
+    }
+    const QString vcodec = m_videoCodecCombo->currentData().toString();
+    if (vcodec == QLatin1String("h264_nvenc") || vcodec == QLatin1String("hevc_nvenc")) {
+        m_crfSpin->setSuffix(QStringLiteral(" CQ"));
+        m_presetCombo->setEnabled(true);
+        m_presetCombo->setToolTip(QStringLiteral("Mapped to NVENC presets p1 (fastest) through p6 (highest quality)"));
+    } else if (vcodec == QLatin1String("h264_qsv")) {
+        m_crfSpin->setSuffix(QStringLiteral(" ICQ"));
+        m_presetCombo->setEnabled(true);
+        m_presetCombo->setToolTip(QStringLiteral("Intel QuickSync speed preset (ultrafast maps to veryfast)"));
+    } else if (vcodec == QLatin1String("h264_amf")) {
+        m_crfSpin->setSuffix(QStringLiteral(" QP"));
+        m_presetCombo->setEnabled(true);
+        m_presetCombo->setToolTip(QStringLiteral("Mapped to AMF -quality (speed / balanced / quality)"));
+    } else if (vcodec == QLatin1String("h264_vaapi")) {
+        m_crfSpin->setSuffix(QStringLiteral(" QP"));
+        m_presetCombo->setEnabled(false);
+        m_presetCombo->setToolTip(QStringLiteral("VA-API hardware encoding does not use x264 speed presets"));
+    } else if (vcodec == QLatin1String("h264_videotoolbox")) {
+        m_crfSpin->setSuffix(QStringLiteral(" Q"));
+        m_presetCombo->setEnabled(false);
+        m_presetCombo->setToolTip(QStringLiteral("Apple VideoToolbox does not use x264 speed presets"));
+    } else {
+        m_crfSpin->setSuffix(QStringLiteral(" CRF"));
+        m_presetCombo->setEnabled(true);
+        m_presetCombo->setToolTip(QStringLiteral("CPU encoder speed vs compression efficiency preset"));
+    }
+}
+
+QHash<QString, VideoExportDialog::FfmpegProbeResult>& VideoExportDialog::probeCache() {
+    static QHash<QString, FfmpegProbeResult> cache;
+    return cache;
+}
+
+void VideoExportDialog::startFfmpegProbe(bool forceRefresh) {
+    if (!m_probeProcess || !m_ffmpegPathEdit) {
+        return;
+    }
+    const QString ffPath = m_ffmpegPathEdit->text().trimmed();
+    if (ffPath.isEmpty()) {
+        return;
+    }
+    if (m_probeProcess->state() != QProcess::NotRunning) {
+        m_probeStage = ProbeStage::Idle;
+        m_probeProcess->kill();
+        m_probeProcess->waitForFinished(500);
+    }
+
+    auto& cache = probeCache();
+    if (!forceRefresh && cache.contains(ffPath)) {
+        applyProbeResult(cache.value(ffPath));
+        return;
+    }
+
+    m_probeBinaryPath = ffPath;
+    m_pendingProbe = FfmpegProbeResult{};
+    m_pendingHwSmokeQueue.clear();
+    m_currentSmokeCodec.clear();
+    m_probeStage = ProbeStage::Encoders;
+    m_probeProcess->start(ffPath, {QStringLiteral("-hide_banner"), QStringLiteral("-encoders")});
+}
+
+void VideoExportDialog::advanceFfmpegProbe() {
+    while (!m_pendingHwSmokeQueue.isEmpty()) {
+        const QString codec = m_pendingHwSmokeQueue.takeFirst();
+        if (codec == QLatin1String("h264_vaapi")) {
+            const QString dev = findReadableVaapiDevice();
+            if (dev.isEmpty()) {
+                m_pendingProbe.unavailableReasons.insert(
+                    codec,
+                    QStringLiteral("No readable VA-API render node (/dev/dri/renderD128..131)")
+                );
+                continue;
+            }
+            m_pendingProbe.vaapiDevice = dev;
+        }
+
+        m_currentSmokeCodec = codec;
+        m_probeStage = ProbeStage::HwSmokeTest;
+        QStringList smokeArgs;
+        smokeArgs << QStringLiteral("-hide_banner")
+                  << QStringLiteral("-loglevel") << QStringLiteral("error");
+        if (codec == QLatin1String("h264_vaapi")) {
+            smokeArgs << QStringLiteral("-vaapi_device") << m_pendingProbe.vaapiDevice;
+        }
+        smokeArgs << QStringLiteral("-f") << QStringLiteral("lavfi")
+                  << QStringLiteral("-i") << QStringLiteral("nullsrc=s=256x256:d=0.1")
+                  << QStringLiteral("-frames:v") << QStringLiteral("1");
+        if (codec == QLatin1String("h264_vaapi")) {
+            smokeArgs << QStringLiteral("-vf") << QStringLiteral("format=nv12,hwupload");
+        }
+        smokeArgs << QStringLiteral("-c:v") << codec
+                  << QStringLiteral("-f") << QStringLiteral("null")
+                  << QStringLiteral("-");
+        m_probeProcess->start(m_probeBinaryPath, smokeArgs);
+        return;
+    }
+
+    m_probeStage = ProbeStage::Idle;
+    probeCache().insert(m_probeBinaryPath, m_pendingProbe);
+    applyProbeResult(m_pendingProbe);
+}
+
+void VideoExportDialog::handleProbeFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    if (m_probeStage == ProbeStage::Idle) {
+        return;
+    }
+    const QString out = QString::fromUtf8(m_probeProcess->readAllStandardOutput());
+    const QString err = QString::fromUtf8(m_probeProcess->readAllStandardError()).trimmed();
+
+    if (m_probeStage == ProbeStage::Encoders) {
+        if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+            m_pendingProbe.ffmpegFound = false;
+            m_probeStage = ProbeStage::Idle;
+            applyProbeResult(m_pendingProbe);
+            return;
+        }
+        m_pendingProbe.ffmpegFound = true;
+        const QSet<QString> compiled = parseCompiledVideoEncoders(out);
+        for (int i = 0; i < m_videoCodecCombo->count(); ++i) {
+            const QString codec = m_videoCodecCombo->itemData(i).toString();
+            if (!compiled.contains(codec)) {
+                m_pendingProbe.unavailableReasons.insert(
+                    codec,
+                    QStringLiteral("Not compiled in this FFmpeg build")
+                );
+            } else if (!isHardwareCodec(codec)) {
+                m_pendingProbe.availableEncoders.insert(codec);
+            } else {
+                m_pendingHwSmokeQueue.push_back(codec);
+            }
+        }
+        m_probeStage = ProbeStage::Filters;
+        m_probeProcess->start(m_probeBinaryPath, {QStringLiteral("-hide_banner"), QStringLiteral("-filters")});
+        return;
+    }
+
+    if (m_probeStage == ProbeStage::Filters) {
+        m_pendingProbe.hasAssFilter = (exitStatus == QProcess::NormalExit && exitCode == 0)
+            ? parseHasAssFilter(out)
+            : true;
+        advanceFfmpegProbe();
+        return;
+    }
+
+    if (m_probeStage == ProbeStage::HwSmokeTest) {
+        if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+            m_pendingProbe.availableEncoders.insert(m_currentSmokeCodec);
+        } else {
+            const QString firstLine = err.section(QLatin1Char('\n'), 0, 0).trimmed();
+            m_pendingProbe.unavailableReasons.insert(
+                m_currentSmokeCodec,
+                firstLine.isEmpty()
+                    ? QStringLiteral("No compatible GPU/driver detected")
+                    : QStringLiteral("Hardware probe failed: %1").arg(firstLine)
+            );
+        }
+        advanceFfmpegProbe();
+    }
+}
+
+void VideoExportDialog::applyProbeResult(const FfmpegProbeResult& result) {
+    m_probeHasAssFilter = result.hasAssFilter;
+    if (!result.vaapiDevice.isEmpty()) {
+        m_probedVaapiDevice = result.vaapiDevice;
+    }
+
+    auto* itemModel = qobject_cast<QStandardItemModel*>(m_videoCodecCombo->model());
+    for (int i = 0; i < m_videoCodecCombo->count(); ++i) {
+        const QString codec = m_videoCodecCombo->itemData(i).toString();
+        const QString baseLabel = m_videoCodecCombo->itemData(i, kRoleBaseLabel).toString();
+        if (!result.ffmpegFound) {
+            m_videoCodecCombo->setItemText(i, baseLabel);
+            m_videoCodecCombo->setItemData(i, QString(), Qt::ToolTipRole);
+            if (itemModel) {
+                if (auto* it = itemModel->item(i)) it->setEnabled(true);
+            }
+            continue;
+        }
+        const bool ok = result.availableEncoders.contains(codec);
+        m_videoCodecCombo->setItemText(i, ok ? baseLabel : QStringLiteral("%1 [Unavailable]").arg(baseLabel));
+        m_videoCodecCombo->setItemData(
+            i,
+            ok ? QStringLiteral("Verified available in this FFmpeg build")
+               : result.unavailableReasons.value(codec, QStringLiteral("Unavailable in this FFmpeg build")),
+            Qt::ToolTipRole
+        );
+        if (itemModel) {
+            if (auto* it = itemModel->item(i)) it->setEnabled(ok);
+        }
+    }
+
+    if (result.ffmpegFound) {
+        const QString curCodec = m_videoCodecCombo->currentData().toString();
+        if (!result.availableEncoders.contains(curCodec)) {
+            const int x264Idx = m_videoCodecCombo->findData(QStringLiteral("libx264"));
+            if (x264Idx >= 0 && result.availableEncoders.contains(QStringLiteral("libx264"))) {
+                m_videoCodecCombo->setCurrentIndex(x264Idx);
+            } else {
+                for (int i = 0; i < m_videoCodecCombo->count(); ++i) {
+                    if (result.availableEncoders.contains(m_videoCodecCombo->itemData(i).toString())) {
+                        m_videoCodecCombo->setCurrentIndex(i);
+                        break;
+                    }
+                }
+            }
+        }
+        if (!result.hasAssFilter) {
+            m_statusLabel->setText(
+                QStringLiteral("Warning: Selected FFmpeg lacks the 'ass' (libass) filter — Hardsub Burn-In is unavailable.")
+            );
+        }
+    } else {
+        m_statusLabel->setText(
+            QStringLiteral("FFmpeg executable not found — click 'Locate...' to choose ffmpeg.")
+        );
+    }
+    updateCodecUiOptions();
+}
+
 void VideoExportDialog::setRunningState(bool running) {
     m_modeCombo->setEnabled(!running);
     m_sourceVideoEdit->setEnabled(!running);
@@ -484,10 +858,50 @@ void VideoExportDialog::setRunningState(bool running) {
     m_cancelBtn->setEnabled(running);
 }
 
+bool VideoExportDialog::stageEmbeddedFonts(const QString& jobId) {
+    if (m_embeddedFonts.empty()) {
+        return false;
+    }
+    const QString fontsDir = QDir::tempPath() + QStringLiteral("/takari_fonts_%1").arg(jobId);
+    if (!QDir().mkpath(fontsDir)) {
+        return false;
+    }
+
+    int written = 0;
+    for (size_t i = 0; i < m_embeddedFonts.size(); ++i) {
+        const auto& ef = m_embeddedFonts[i];
+        if (ef.fontData.empty()) {
+            continue;
+        }
+        QString safeName = QFileInfo(ef.filename).fileName().trimmed();
+        if (safeName.isEmpty()) {
+            safeName = QStringLiteral("font_%1.ttf").arg(static_cast<qulonglong>(i));
+        }
+        QString destPath = fontsDir + QLatin1Char('/') + safeName;
+        if (QFileInfo::exists(destPath)) {
+            destPath = fontsDir + QLatin1Char('/') + QStringLiteral("%1_%2").arg(static_cast<qulonglong>(i)).arg(safeName);
+        }
+        QFile f(destPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(ef.fontData.data(), static_cast<qint64>(ef.fontData.size()));
+            f.close();
+            ++written;
+        }
+    }
+
+    if (written <= 0) {
+        QDir(fontsDir).removeRecursively();
+        return false;
+    }
+    m_tempFontsDir = fontsDir;
+    return true;
+}
+
 void VideoExportDialog::startExport() {
     const QString srcPath = m_sourceVideoEdit->text().trimmed();
     const QString outPath = m_outputFileEdit->text().trimmed();
     const QString ffPath = m_ffmpegPathEdit->text().trimmed();
+    const bool isSoft = (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::SoftsubMkvMux));
 
     if (srcPath.isEmpty() || !QFileInfo::exists(srcPath)) {
         QMessageBox::warning(this, QStringLiteral("Source Video Missing"), QStringLiteral("Please select an existing source video file."));
@@ -506,9 +920,18 @@ void VideoExportDialog::startExport() {
         QMessageBox::warning(this, QStringLiteral("FFmpeg Missing"), QStringLiteral("Please specify the FFmpeg binary path."));
         return;
     }
+    if (!isSoft && !m_probeHasAssFilter) {
+        QMessageBox::warning(
+            this,
+            QStringLiteral("Missing libass Filter"),
+            QStringLiteral("The selected FFmpeg binary does not include the 'ass' (libass) filter required for Hardsub Burn-In.")
+        );
+        return;
+    }
 
-    cleanupTempAssFile();
-    m_tempAssPath = QDir::tempPath() + QStringLiteral("/takari_export_%1.ass").arg(QCoreApplication::applicationPid());
+    cleanupTempFiles();
+    const QString jobId = QUuid::createUuid().toString(QUuid::Id128);
+    m_tempAssPath = QDir::tempPath() + QStringLiteral("/takari_export_%1.ass").arg(jobId);
     QFile tempFile(m_tempAssPath);
     if (!tempFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         QMessageBox::critical(this, QStringLiteral("Temp File Error"), QStringLiteral("Could not write temporary ASS script for FFmpeg."));
@@ -517,22 +940,37 @@ void VideoExportDialog::startExport() {
     tempFile.write(m_assUtf8);
     tempFile.close();
 
-    const QStringList args = buildFfmpegArguments(m_tempAssPath);
+    bool stagedFonts = false;
+    if (!isSoft) {
+        stagedFonts = stageEmbeddedFonts(jobId);
+    }
+
+    const QStringList args = buildFfmpegArguments(m_tempAssPath, m_tempFontsDir);
 
     m_logView->clear();
+    if (stagedFonts) {
+        m_logView->appendPlainText(
+            QStringLiteral("[FONTS] Staged %1 embedded MKV font(s) to %2")
+                .arg(static_cast<qulonglong>(m_embeddedFonts.size()))
+                .arg(m_tempFontsDir)
+        );
+    }
     m_logView->appendPlainText(QStringLiteral("$ %1 %2").arg(ffPath, args.join(QLatin1Char(' '))));
+    m_activeFfmpegPath = ffPath;
     m_stdoutBuffer.clear();
     m_lastSpeedText.clear();
     m_userCancelled = false;
+    m_fallbackAttempted = false;
     m_openFolderBtn->setEnabled(false);
 
+    m_activeRangeStartMs = 0;
     m_activeDurationMs = m_mediaDurationMs;
-    if (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::HardsubBurnIn) &&
-        m_rangeRenderCheck && m_rangeRenderCheck->isChecked()) {
+    if (!isSoft && m_rangeRenderCheck && m_rangeRenderCheck->isChecked()) {
         const auto startOpt = core::AssTime::parse(m_rangeStartEdit->text().trimmed().toStdString());
         const auto endOpt = core::AssTime::parse(m_rangeEndEdit->text().trimmed().toStdString());
         if (startOpt && endOpt && endOpt->milliseconds() > startOpt->milliseconds()) {
-            m_activeDurationMs = endOpt->milliseconds() - startOpt->milliseconds();
+            m_activeRangeStartMs = startOpt->milliseconds();
+            m_activeDurationMs = endOpt->milliseconds() - m_activeRangeStartMs;
         }
     }
 
@@ -560,7 +998,7 @@ void VideoExportDialog::cancelExport() {
         m_process->waitForFinished(1500);
     }
     setRunningState(false);
-    cleanupTempAssFile();
+    cleanupTempFiles();
     m_progressBar->setRange(0, 100);
     m_progressBar->setValue(0);
     m_statusLabel->setText(QStringLiteral("Export cancelled."));
@@ -600,8 +1038,10 @@ void VideoExportDialog::handleProcessStdout() {
 
         const int64_t denomMs = (m_activeDurationMs > 0) ? m_activeDurationMs : m_mediaDurationMs;
         if (outMs >= 0 && denomMs > 0) {
+            // Subtract m_activeRangeStartMs because -copyts reports absolute timestamps during range renders
+            const int64_t elapsedMs = std::max<int64_t>(0, outMs - m_activeRangeStartMs);
             const int pct = std::clamp(
-                static_cast<int>((outMs * 100) / denomMs),
+                static_cast<int>((elapsedMs * 100) / denomMs),
                 0,
                 99
             );
@@ -612,7 +1052,7 @@ void VideoExportDialog::handleProcessStdout() {
             m_statusLabel->setText(
                 QStringLiteral("Exporting... %1% (%2 / %3)%4")
                     .arg(pct)
-                    .arg(QString::fromStdString(core::AssTime(outMs).toString()),
+                    .arg(QString::fromStdString(core::AssTime(elapsedMs).toString()),
                          QString::fromStdString(core::AssTime(denomMs).toString()),
                          speedSuffix)
             );
@@ -629,14 +1069,44 @@ void VideoExportDialog::handleProcessStderr() {
 }
 
 void VideoExportDialog::handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
-    setRunningState(false);
-    cleanupTempAssFile();
     if (m_userCancelled) {
+        setRunningState(false);
+        cleanupTempFiles();
         return;
     }
 
+    const bool isSoft = (m_modeCombo->currentIndex() == static_cast<int>(ExportMode::SoftsubMkvMux));
+    const QString curCodec = m_videoCodecCombo->currentData().toString();
+    const bool failed = (exitStatus != QProcess::NormalExit || exitCode != 0);
+
+    // Graceful automatic fallback to CPU libx264 if a hardware encoder fails at runtime
+    if (failed && !isSoft && isHardwareCodec(curCodec) &&
+        !m_fallbackAttempted && m_cpuFallbackCheck && m_cpuFallbackCheck->isChecked()) {
+        const int x264Idx = m_videoCodecCombo->findData(QStringLiteral("libx264"));
+        if (x264Idx >= 0 && !m_tempAssPath.isEmpty()) {
+            m_fallbackAttempted = true;
+            m_logView->appendPlainText(
+                QStringLiteral("[FALLBACK] Hardware encoder '%1' failed (exit code %2). Retrying with H.264 CPU (libx264)...")
+                    .arg(curCodec)
+                    .arg(exitCode)
+            );
+            m_videoCodecCombo->setCurrentIndex(x264Idx);
+            const QStringList fallbackArgs = buildFfmpegArguments(m_tempAssPath, m_tempFontsDir);
+            m_logView->appendPlainText(QStringLiteral("$ %1 %2").arg(m_activeFfmpegPath, fallbackArgs.join(QLatin1Char(' '))));
+            m_stdoutBuffer.clear();
+            m_lastSpeedText.clear();
+            m_statusLabel->setText(QStringLiteral("Hardware encoder failed — retrying with H.264 CPU (libx264)..."));
+            m_progressBar->setValue(0);
+            m_process->start(m_activeFfmpegPath, fallbackArgs);
+            return;
+        }
+    }
+
+    setRunningState(false);
+    cleanupTempFiles();
+
     m_progressBar->setRange(0, 100);
-    if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+    if (!failed) {
         m_progressBar->setValue(100);
         m_openFolderBtn->setEnabled(true);
         m_statusLabel->setText(
@@ -650,10 +1120,14 @@ void VideoExportDialog::handleProcessFinished(int exitCode, QProcess::ExitStatus
     }
 }
 
-void VideoExportDialog::cleanupTempAssFile() {
+void VideoExportDialog::cleanupTempFiles() {
     if (!m_tempAssPath.isEmpty()) {
         QFile::remove(m_tempAssPath);
         m_tempAssPath.clear();
+    }
+    if (!m_tempFontsDir.isEmpty()) {
+        QDir(m_tempFontsDir).removeRecursively();
+        m_tempFontsDir.clear();
     }
 }
 
