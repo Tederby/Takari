@@ -8,18 +8,20 @@ project(Takari
 
 option(AEGICUT_BUILD_TESTS "Build AegiCut unit and widget tests" ON)
 option(AEGICUT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(AEGICUT_CORE_ONLY "Build only pure C++20 aegicut_core library and pure-core tests" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
+if(NOT AEGICUT_CORE_ONLY)
+    set(CMAKE_AUTOMOC ON)
+    set(CMAKE_AUTORCC ON)
+    set(CMAKE_AUTOUIC ON)
 
-# Dependencies
-find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets Svg)
-find_package(PkgConfig REQUIRED)
+    # Dependencies
+    find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets Svg)
+    find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(LIBASS REQUIRED IMPORTED_TARGET libass)
 
@@ -46,7 +48,8 @@ pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libswscale
     libswresample
 )
-pkg_check_modules(LUAJIT REQUIRED IMPORTED_TARGET luajit)
+    pkg_check_modules(LUAJIT REQUIRED IMPORTED_TARGET luajit)
+endif()
 
 # Common compiler warnings & sanitizers interface target
 add_library(aegicut_warnings INTERFACE)
@@ -98,6 +101,7 @@ add_library(aegicut_core STATIC
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
 
+if(NOT AEGICUT_CORE_ONLY)
 # Media engine (libmpv OpenGL video + FFmpeg audio waveform/FFT/keyframes + libass)
 add_library(aegicut_media STATIC
     src/media/MediaEnginePlaceholder.cpp
@@ -238,56 +242,71 @@ target_link_libraries(takari-cli
         aegicut_automation
         aegicut_warnings
 )
+endif()
 
 if(AEGICUT_BUILD_TESTS)
     enable_testing()
-    find_package(Qt6 REQUIRED COMPONENTS Test)
-    find_package(GTest REQUIRED)
-    include(GoogleTest)
 
-    add_executable(test_ass_core tests/test_ass_core.cpp)
-    target_link_libraries(test_ass_core
-        PRIVATE
-            aegicut_core
-            GTest::gtest_main
-            aegicut_warnings
-    )
-    gtest_discover_tests(test_ass_core)
+    if(AEGICUT_CORE_ONLY)
+        find_package(GTest QUIET)
+        if(GTest_FOUND)
+            include(GoogleTest)
+        else()
+            message(STATUS "AEGICUT_CORE_ONLY: GTest not found; building aegicut_core library only (pure-core tests skipped).")
+        endif()
+    else()
+        find_package(Qt6 REQUIRED COMPONENTS Test)
+        find_package(GTest REQUIRED)
+        include(GoogleTest)
+    endif()
 
-    add_executable(test_karaoke_timeline tests/test_karaoke_timeline.cpp)
-    target_link_libraries(test_karaoke_timeline
-        PRIVATE
-            aegicut_core
-            GTest::gtest_main
-            aegicut_warnings
-    )
-    gtest_discover_tests(test_karaoke_timeline)
+    if(NOT AEGICUT_CORE_ONLY OR GTest_FOUND)
+        add_executable(test_ass_core tests/test_ass_core.cpp)
+        target_link_libraries(test_ass_core
+            PRIVATE
+                aegicut_core
+                GTest::gtest_main
+                aegicut_warnings
+        )
+        gtest_discover_tests(test_ass_core)
 
-    add_executable(test_phase_b_core tests/test_phase_b_core.cpp)
-    target_link_libraries(test_phase_b_core
-        PRIVATE
-            aegicut_core
-            GTest::gtest_main
-            aegicut_warnings
-    )
-    gtest_discover_tests(test_phase_b_core)
+        add_executable(test_karaoke_timeline tests/test_karaoke_timeline.cpp)
+        target_link_libraries(test_karaoke_timeline
+            PRIVATE
+                aegicut_core
+                GTest::gtest_main
+                aegicut_warnings
+        )
+        gtest_discover_tests(test_karaoke_timeline)
 
-    add_executable(test_automation tests/test_automation.cpp)
-    target_link_libraries(test_automation
-        PRIVATE
-            aegicut_automation
-            GTest::gtest_main
-            aegicut_warnings
-    )
-    gtest_discover_tests(test_automation)
+        add_executable(test_phase_b_core tests/test_phase_b_core.cpp)
+        target_link_libraries(test_phase_b_core
+            PRIVATE
+                aegicut_core
+                GTest::gtest_main
+                aegicut_warnings
+        )
+        gtest_discover_tests(test_phase_b_core)
+    endif()
 
-    add_executable(test_ui_shell tests/test_ui_shell.cpp)
-    target_link_libraries(test_ui_shell
-        PRIVATE
-            aegicut_ui
-            Qt6::Test
-            aegicut_warnings
-    )
-    add_test(NAME TestUiShell COMMAND test_ui_shell)
-    set_tests_properties(TestUiShell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(NOT AEGICUT_CORE_ONLY)
+        add_executable(test_automation tests/test_automation.cpp)
+        target_link_libraries(test_automation
+            PRIVATE
+                aegicut_automation
+                GTest::gtest_main
+                aegicut_warnings
+        )
+        gtest_discover_tests(test_automation)
+
+        add_executable(test_ui_shell tests/test_ui_shell.cpp)
+        target_link_libraries(test_ui_shell
+            PRIVATE
+                aegicut_ui
+                Qt6::Test
+                aegicut_warnings
+        )
+        add_test(NAME TestUiShell COMMAND test_ui_shell)
+        set_tests_properties(TestUiShell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()
