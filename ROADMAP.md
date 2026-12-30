@@ -16,8 +16,8 @@ This is the only section the executor updates routinely. Change a row only when 
 
 | Gate | Name | Status | Closing commit |
 |---|---|---|---|
-| G0 | Verification Floor | NOT STARTED | — |
-| G1 | Single Source of Truth (selection + commands) | BLOCKED by G0 | — |
+| G0 | Verification Floor | DONE | `133c9a0` |
+| G1 | Single Source of Truth (selection + commands) | NOT STARTED | — |
 | G2 | Transcribe Loop | BLOCKED by G1 | — |
 | G3 | Timing Loop | BLOCKED by G2 | — |
 | G4 | `.takari` Project v1 | BLOCKED by G3 | — |
