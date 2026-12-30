@@ -58,10 +58,37 @@ void KeymapRegistry::rebuildBindings() {
     m_hints[static_cast<int>(ShortcutAction::SnapStartToVideo)] = QStringLiteral("Ctrl+3");
     m_hints[static_cast<int>(ShortcutAction::SnapEndToVideo)] = QStringLiteral("Ctrl+4");
     m_hints[static_cast<int>(ShortcutAction::RippleDelete)] = QStringLiteral("Shift+Del");
+    m_hints[static_cast<int>(ShortcutAction::ToolSelect)] = QStringLiteral("V");
+    m_hints[static_cast<int>(ShortcutAction::ToolTrackSelect)] = QStringLiteral("A");
+    m_hints[static_cast<int>(ShortcutAction::ToolTrackSelectBackward)] = QStringLiteral("Shift+A");
+    m_hints[static_cast<int>(ShortcutAction::ToolRippleEdit)] = QStringLiteral("B");
+    m_hints[static_cast<int>(ShortcutAction::ToolRollingEdit)] = QStringLiteral("N");
+    m_hints[static_cast<int>(ShortcutAction::ToolRazor)] = QStringLiteral("C");
+    m_hints[static_cast<int>(ShortcutAction::ToolSlide)] = QStringLiteral("U");
+    m_hints[static_cast<int>(ShortcutAction::ToolVisualPosition)] = QStringLiteral("P");
+    m_hints[static_cast<int>(ShortcutAction::ToolVisualScale)] = QStringLiteral("Y");
+    m_hints[static_cast<int>(ShortcutAction::ToolVisualRotateOrigin)] = QStringLiteral("R");
+    m_hints[static_cast<int>(ShortcutAction::ToolVisualRectClip)] = QStringLiteral("Shift+C");
+    m_hints[static_cast<int>(ShortcutAction::ToolVisualEyedropper)] = QStringLiteral("E");
+    m_hints[static_cast<int>(ShortcutAction::ToolHand)] = QStringLiteral("H");
+    m_hints[static_cast<int>(ShortcutAction::ToolZoom)] = QStringLiteral("Z");
+    m_hints[static_cast<int>(ShortcutAction::ToggleAudioScrubbing)] = QStringLiteral("Shift+S");
+    m_hints[static_cast<int>(ShortcutAction::AddMarker)] = QStringLiteral("M");
+    m_hints[static_cast<int>(ShortcutAction::NextMarker)] = QStringLiteral("Shift+M");
+    m_hints[static_cast<int>(ShortcutAction::KaraokeTap)] = QStringLiteral("T");
+    m_hints[static_cast<int>(ShortcutAction::KaraokeFinalize)] = QStringLiteral("Shift+T");
+    m_hints[static_cast<int>(ShortcutAction::ToggleComment)] = QStringLiteral("Shift+E");
+    m_hints[static_cast<int>(ShortcutAction::ZoomIn)] = QStringLiteral("=");
+    m_hints[static_cast<int>(ShortcutAction::ZoomOut)] = QStringLiteral("-");
+    m_hints[static_cast<int>(ShortcutAction::ZoomFit)] = QStringLiteral("\\");
+    m_hints[static_cast<int>(ShortcutAction::SetLoopIn)] = QStringLiteral("I");
+    m_hints[static_cast<int>(ShortcutAction::SetLoopOut)] = QStringLiteral("O");
+    m_hints[static_cast<int>(ShortcutAction::ClearLoop)] = QStringLiteral("Alt+X");
 
     if (m_profile == KeymapProfile::AegisubClassic) {
         m_hints[static_cast<int>(ShortcutAction::TrimStart)] = QStringLiteral("[");
         m_hints[static_cast<int>(ShortcutAction::TrimEnd)] = QStringLiteral("]");
+        m_hints[static_cast<int>(ShortcutAction::ToggleSnap)] = QString();
         m_hints[static_cast<int>(ShortcutAction::AegisubPlaySelection)] = QStringLiteral("S");
         m_hints[static_cast<int>(ShortcutAction::AegisubPlayBeforeStart)] = QStringLiteral("Q");
         m_hints[static_cast<int>(ShortcutAction::AegisubPlayAfterEnd)] = QStringLiteral("W");
@@ -162,6 +189,8 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
         switch (key) {
             case Qt::Key_A:
                 return ShortcutAction::ToolTrackSelectBackward;
+            case Qt::Key_C:
+                return ShortcutAction::ToolVisualRectClip;
             case Qt::Key_Left:
                 return ShortcutAction::StepBack5;
             case Qt::Key_Right:
@@ -272,6 +301,14 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
             return ShortcutAction::ToolRazor;
         case Qt::Key_U:
             return ShortcutAction::ToolSlide;
+        case Qt::Key_P:
+            return ShortcutAction::ToolVisualPosition;
+        case Qt::Key_Y:
+            return ShortcutAction::ToolVisualScale;
+        case Qt::Key_R:
+            return ShortcutAction::ToolVisualRotateOrigin;
+        case Qt::Key_E:
+            return ShortcutAction::ToolVisualEyedropper;
         case Qt::Key_H:
             return ShortcutAction::ToolHand;
         case Qt::Key_Z:

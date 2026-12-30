@@ -198,7 +198,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_speedBadge->setText(QStringLiteral("1.0x"));
     m_speedBadge->setProperty("compact", true);
     m_speedBadge->setPopupMode(QToolButton::InstantPopup);
-    m_speedBadge->setFixedWidth(54);
+    m_speedBadge->setMinimumWidth(std::max(54, m_speedBadge->fontMetrics().horizontalAdvance(QStringLiteral("-4.0x")) + 22));
     m_speedBadge->setToolTip(QStringLiteral("Playback speed (click to change — synced with Audio & Sync)"));
     auto* speedMenu = new QMenu(m_speedBadge);
     for (const double sp : {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0}) {
@@ -227,15 +227,10 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_loopBadge->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     m_loopBadge->setVisible(false);
 
-    m_resolutionBadge = new QLabel(QStringLiteral("1920 x 1080 • libmpv + libass"), this);
+    m_resolutionBadge = new QLabel(QStringLiteral("1920×1080"), this);
     m_resolutionBadge->setObjectName(QStringLiteral("subtleLabel"));
     m_resolutionBadge->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_resolutionBadge->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-    m_visualToggleBtn = new QPushButton(QStringLiteral("Visual"), this);
-    m_visualToggleBtn->setCheckable(true);
-    m_visualToggleBtn->setProperty("compact", true);
-    m_visualToggleBtn->setToolTip(QStringLiteral("Toggle on-video Visual Typesetting gizmos (\\pos, \\move, \\scale, \\rot, \\clip, Eyedropper)"));
 
     topBar->addWidget(titleLabel);
     topBar->addWidget(m_mediaNameBadge);
@@ -250,35 +245,18 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
 
     topBar->addWidget(m_resolutionBadge, 1);
     topBar->addWidget(safeBtn);
-    topBar->addWidget(m_visualToggleBtn);
 
-    // Compact On-Video Visual Typesetting Bar (hidden by default in Subtitling; auto-shown in Typesetting)
+    // Compact contextual options strip shown only when an on-video Visual Tool with sub-options is active
     m_visualToolBar = new QWidget(this);
-    m_visualToolBar->setFixedHeight(26);
+    m_visualToolBar->setFixedHeight(24);
     auto* vtLayout = new QHBoxLayout(m_visualToolBar);
     vtLayout->setContentsMargins(2, 0, 2, 0);
-    vtLayout->setSpacing(3);
+    vtLayout->setSpacing(4);
 
-    m_visualToolGroup = new QButtonGroup(this);
-    m_visualToolGroup->setExclusive(true);
-    auto makeVtBtn = [&](const QString& label, VisualToolMode mode, const QString& tip) {
-        auto* b = new QPushButton(label, m_visualToolBar);
-        b->setCheckable(true);
-        b->setProperty("compact", true);
-        b->setToolTip(tip);
-        m_visualToolGroup->addButton(b, static_cast<int>(mode));
-        vtLayout->addWidget(b);
-        return b;
-    };
-    auto* vtOff = makeVtBtn(QStringLiteral("Off"), VisualToolMode::Off, QStringLiteral("Clean preview (no gizmos)"));
-    vtOff->setChecked(true);
-    makeVtBtn(QStringLiteral("Pos / Move"), VisualToolMode::PositionMove, QStringLiteral("Drag \\pos or \\move path directly on video (Shift = lock axis)"));
-    makeVtBtn(QStringLiteral("Scale"), VisualToolMode::Scale, QStringLiteral("Drag X/Y/Uniform scale handles (\\fscx / \\fscy)"));
-    makeVtBtn(QStringLiteral("Rot / Org"), VisualToolMode::RotateOrigin, QStringLiteral("Drag rotation ring (\\frz) or triangle pivot (\\org)"));
-    makeVtBtn(QStringLiteral("Clip"), VisualToolMode::RectClip, QStringLiteral("Drag 4-corner rectangular \\clip / \\iclip mask"));
-    makeVtBtn(QStringLiteral("Pick Color"), VisualToolMode::Eyedropper, QStringLiteral("Click anywhere on video to sample RGB pixel color"));
+    m_visualToolHintLabel = new QLabel(QString(), m_visualToolBar);
+    m_visualToolHintLabel->setObjectName(QStringLiteral("subtleLabel"));
+    vtLayout->addWidget(m_visualToolHintLabel);
 
-    vtLayout->addSpacing(6);
     m_posMoveToggleBtn = new QPushButton(QStringLiteral("\\pos ↔ \\move"), m_visualToolBar);
     m_posMoveToggleBtn->setProperty("compact", true);
     m_posMoveToggleBtn->setVisible(false);
@@ -295,7 +273,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_eyedropperChannelCombo->addItem(QStringLiteral("→ Fill (\\1c)"), 1);
     m_eyedropperChannelCombo->addItem(QStringLiteral("→ Outline (\\3c)"), 3);
     m_eyedropperChannelCombo->addItem(QStringLiteral("→ Shadow (\\4c)"), 4);
-    m_eyedropperChannelCombo->setFixedWidth(112);
+    m_eyedropperChannelCombo->setMinimumWidth(112);
     m_eyedropperChannelCombo->setVisible(false);
 
     vtLayout->addWidget(m_posMoveToggleBtn);
@@ -405,15 +383,6 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_visualOverlay->raise();
     rootLayout->addWidget(m_viewportFrame, 1);
 
-    connect(m_visualToggleBtn, &QPushButton::toggled, this, [this](bool checked) {
-        m_visualToolBar->setVisible(checked);
-        if (!checked) {
-            setVisualToolMode(VisualToolMode::Off);
-        }
-    });
-    connect(m_visualToolGroup, &QButtonGroup::idClicked, this, [this](int id) {
-        setVisualToolMode(static_cast<VisualToolMode>(id));
-    });
     connect(m_posMoveToggleBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::togglePosMoveOnActiveLine);
     connect(m_clipInvBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::toggleClipInverseOnActiveLine);
     connect(m_clipClearBtn, &QPushButton::clicked, m_visualOverlay, &VideoOverlayWidget::clearClipOnActiveLine);
@@ -434,7 +403,8 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
 
     m_timecodeEdit = new QLineEdit(QStringLiteral("0:00:00.00"), this);
     m_timecodeEdit->setObjectName(QStringLiteral("timecodeEdit"));
-    m_timecodeEdit->setFixedWidth(96);
+    m_timecodeEdit->setMinimumWidth(std::max(96, m_timecodeEdit->fontMetrics().horizontalAdvance(QStringLiteral("0:00:00.00")) + 20));
+    m_timecodeEdit->setMaximumWidth(124);
     m_timecodeEdit->setAlignment(Qt::AlignCenter);
     m_timecodeEdit->setToolTip(QStringLiteral("Click & type timecode (e.g. 0:01:23.45, 1:23, or 45.5) then press Enter to jump"));
 
@@ -479,16 +449,11 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_audioTrackCombo->setMaximumWidth(210);
     m_audioTrackCombo->setVisible(false);
 
-    m_handPanBtn = new QPushButton(QStringLiteral("Hand"), this);
-    m_handPanBtn->setCheckable(true);
-    m_handPanBtn->setProperty("compact", true);
-    m_handPanBtn->setToolTip(QStringLiteral("Hand Tool: Drag zoomed preview to pan (or Middle-Mouse drag anytime)"));
-    connect(m_handPanBtn, &QPushButton::toggled, this, &ProgramMonitorPanel::setHandPanActive);
-
     m_zoomCombo = new QComboBox(this);
     m_zoomCombo->setEditable(true);
     m_zoomCombo->setInsertPolicy(QComboBox::NoInsert);
-    m_zoomCombo->setFixedWidth(78);
+    m_zoomCombo->setMinimumWidth(std::max(78, m_zoomCombo->fontMetrics().horizontalAdvance(QStringLiteral("400%")) + 34));
+    m_zoomCombo->setMaximumWidth(104);
     // itemData: 0.0 = Fit-to-viewport; >0.0 = explicit native pixel percentage
     m_zoomCombo->addItem(QStringLiteral("Fit"), 0.0);
     m_zoomCombo->addItem(QStringLiteral("25%"), 25.0);
@@ -550,7 +515,6 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     transportBar->addWidget(next5Btn);
     transportBar->addStretch();
     transportBar->addWidget(m_audioTrackCombo);
-    transportBar->addWidget(m_handPanBtn);
     transportBar->addWidget(m_zoomCombo);
 
     rootLayout->addLayout(transportBar);
@@ -660,27 +624,37 @@ void ProgramMonitorPanel::setVisualSelectedRows(const std::vector<int>& rows, in
 }
 
 void ProgramMonitorPanel::setVisualToolbarVisible(bool visible) {
-    if (m_visualToggleBtn) {
-        const QSignalBlocker b(m_visualToggleBtn);
-        m_visualToggleBtn->setChecked(visible);
-    }
-    if (m_visualToolBar) {
-        m_visualToolBar->setVisible(visible);
-    }
     if (!visible) {
         setVisualToolMode(VisualToolMode::Off);
     }
 }
 
 void ProgramMonitorPanel::setVisualToolMode(VisualToolMode mode) {
-    if (m_visualToolGroup) {
-        if (auto* btn = m_visualToolGroup->button(static_cast<int>(mode))) {
-            const QSignalBlocker b(m_visualToolGroup);
-            btn->setChecked(true);
-        }
-    }
     if (m_visualOverlay) {
         m_visualOverlay->setToolMode(mode);
+    }
+    const bool hasContextControls =
+        (mode == VisualToolMode::PositionMove ||
+         mode == VisualToolMode::RectClip ||
+         mode == VisualToolMode::Eyedropper);
+    if (m_visualToolBar) {
+        m_visualToolBar->setVisible(hasContextControls);
+    }
+    if (m_visualToolHintLabel) {
+        switch (mode) {
+            case VisualToolMode::PositionMove:
+                m_visualToolHintLabel->setText(QStringLiteral("Pos / Move:"));
+                break;
+            case VisualToolMode::RectClip:
+                m_visualToolHintLabel->setText(QStringLiteral("Clip Mask:"));
+                break;
+            case VisualToolMode::Eyedropper:
+                m_visualToolHintLabel->setText(QStringLiteral("Eyedropper:"));
+                break;
+            default:
+                m_visualToolHintLabel->clear();
+                break;
+        }
     }
     if (m_posMoveToggleBtn) m_posMoveToggleBtn->setVisible(mode == VisualToolMode::PositionMove);
     if (m_clipInvBtn) m_clipInvBtn->setVisible(mode == VisualToolMode::RectClip);
@@ -731,9 +705,7 @@ void ProgramMonitorPanel::setResolution(int width, int height) {
     }
     m_videoWidth = width;
     m_videoHeight = height;
-    m_resolutionBadge->setText(
-        QStringLiteral("%1 x %2 | libmpv + libass").arg(width).arg(height)
-    );
+    m_resolutionBadge->setText(QStringLiteral("%1×%2").arg(width).arg(height));
     if (!m_fitToViewport) {
         recomputeZoomForViewport();
     }
@@ -1004,19 +976,11 @@ void ProgramMonitorPanel::stepFrames(int delta) {
 
 void ProgramMonitorPanel::setHandPanActive(bool active) {
     if (m_handPanActive == active) {
-        if (m_handPanBtn && m_handPanBtn->isChecked() != active) {
-            const QSignalBlocker b(m_handPanBtn);
-            m_handPanBtn->setChecked(active);
-        }
         return;
     }
     m_handPanActive = active;
     if (!m_handPanActive) {
         m_panningViewport = false;
-    }
-    if (m_handPanBtn && m_handPanBtn->isChecked() != active) {
-        const QSignalBlocker b(m_handPanBtn);
-        m_handPanBtn->setChecked(active);
     }
     if (m_visualOverlay) {
         m_visualOverlay->setHandPanOverride(active);

@@ -170,7 +170,7 @@ private slots:
 
         // Karaoke Tap Mode (Tap-Sets-Line-Start mode) on clip 0 ("Fukeba ao arashi" -> 8 syllables)
         win.selectRow(0);
-        win.timeline()->setKaraokeAnchorStartEnabled(false);
+        win.audioSyncWorkbench()->setAnchorStartEnabled(false);
         win.setKaraokeTapMode(true);
         win.setPlayheadMs(500);
         win.addMarkerOrTapKaraoke(); // Fu
@@ -449,7 +449,7 @@ private slots:
 
         // 2. Karaoke Mode: Anchor-Start default, Undo Tap syncs model, Custom '|', Auto-Advance, Follow indicator
         win.selectRow(0);
-        QVERIFY(win.timeline()->isKaraokeAnchorStartEnabled());
+        QVERIFY(win.audioSyncWorkbench()->isAnchorStartEnabled());
         win.setKaraokeTapMode(true);
         QVERIFY(!win.timeline()->followPlayheadButton()->isEnabled());
         QVERIFY(win.timeline()->followPlayheadButton()->text().contains(QStringLiteral("Karaoke")));
@@ -638,8 +638,8 @@ private slots:
         win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\an2}Fukeba ao"));
 
         win.setKaraokeTapMode(true);
-        QVERIFY(win.timeline()->karaokeStrip() != nullptr);
-        QCOMPARE(win.timeline()->karaokeStrip()->chipCount(), size_t{5});
+        QVERIFY(win.audioSyncWorkbench()->syllableStrip() != nullptr);
+        QCOMPARE(win.audioSyncWorkbench()->syllableStrip()->chipCount(), size_t{5});
 
         // Tap syllables forward, then switch animation style live (\kf -> \ko)
         win.setPlayheadMs(1400);
@@ -1088,31 +1088,17 @@ private slots:
         emit win.rawAssEditor()->endEdit()->editingFinished();
         win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Hello Takari world"));
 
-        // Word Sync split & Smart Onset Pre-Split
+        // Consolidated Word / Syllable Timed Unit Sync (shared unit strip, no Quick FX Lua tab)
         win.audioSyncWorkbench()->setActiveMode(AudioSyncMode::WordSync);
         win.startWordSyncSplit(false);
-        QCOMPARE(win.audioSyncWorkbench()->wordStrip()->chipCount(), size_t{3});
+        QCOMPARE(win.audioSyncWorkbench()->wordStrip(), win.audioSyncWorkbench()->syllableStrip());
+        QCOMPARE(win.audioSyncWorkbench()->unitStrip()->chipCount(), size_t{3});
         win.applySmartOnsetPreSplit(false);
         QVERIFY(win.model()->eventAt(0)->text.find("\\kf") != std::string::npos);
 
-        // Quick FX (Lua) Live Preview (non-destructive) -> Apply (atomic undo) -> Revert FX
-        win.audioSyncWorkbench()->selectLuaFxCategoryFilter(QStringLiteral("word-fx"));
-        win.audioSyncWorkbench()->setActiveMode(AudioSyncMode::QuickFxLua);
-        const int rowsPreQuickFx = win.model()->rowCount();
-        const int undoPreQuickFx = win.undoStack()->index();
-        win.runQuickFxLua(true, 0);
-        QVERIFY(win.hasActiveLuaPreview());
-        QCOMPARE(win.model()->rowCount(), rowsPreQuickFx);
-        QCOMPARE(win.undoStack()->index(), undoPreQuickFx);
-
-        win.runQuickFxLua(false, 0);
-        QVERIFY(!win.hasActiveLuaPreview());
-        QVERIFY(win.model()->rowCount() > rowsPreQuickFx);
-        QCOMPARE(win.undoStack()->index(), undoPreQuickFx + 1);
-
-        const QString quickFxId = win.audioSyncWorkbench()->selectedQuickFxId();
-        win.revertActiveLuaScriptFx(quickFxId);
-        QCOMPARE(win.model()->rowCount(), rowsPreQuickFx);
+        // Switching to Syllable mode shares the unified strip & controls
+        win.audioSyncWorkbench()->setActiveMode(AudioSyncMode::SyllableKaraoke);
+        QCOMPARE(win.audioSyncWorkbench()->activeMode(), AudioSyncMode::SyllableKaraoke);
 
         // 10b. Pro UX Overhaul regression: Timeline marker navigation + VideoExportDialog GPU NVENC & Range Render
         win.timeline()->clearMarkers();
@@ -1230,6 +1216,86 @@ private slots:
         win.gridPanel()->setPinnedSourceRow(0);
         QCOMPARE(win.gridPanel()->pinnedSourceRow(), 0);
         win.gridPanel()->setPinnedSourceRow(-1);
+    }
+
+    void testPhaseP1ToolsDockRegistryAndErgonomics() {
+        MainWindow win;
+        win.show();
+
+        // 1. DockEntry registry covers all 11 docks including standalone ToolsDock
+        QCOMPARE(win.allDocks().size(), size_t{11});
+        QVERIFY(win.toolsPanel() != nullptr);
+        QVERIFY(win.findChild<QDockWidget*>(QStringLiteral("ToolsDock")) != nullptr);
+
+        // 2. Unified AppTool single-writer flow across ToolsPanel, TimelinePanel, and ProgramMonitorPanel
+        win.setActiveTool(AppTool::Razor);
+        QCOMPARE(win.activeTool(), AppTool::Razor);
+        QCOMPARE(win.toolsPanel()->activeTool(), AppTool::Razor);
+        QCOMPARE(win.timeline()->tool(), TimelineTool::Razor);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::Off);
+        QVERIFY(!win.programMonitor()->isHandPanActive());
+
+        win.setActiveTool(AppTool::VisualPosition);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::PositionMove);
+        QCOMPARE(win.timeline()->tool(), TimelineTool::Select);
+
+        win.setActiveTool(AppTool::Hand);
+        QVERIFY(win.programMonitor()->isHandPanActive());
+        QCOMPARE(win.timeline()->tool(), TimelineTool::Hand);
+
+        // Visual tool shortcuts (P, Y, R, Shift+C, E)
+        QKeyEvent keyP(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &keyP);
+        QCOMPARE(win.activeTool(), AppTool::VisualPosition);
+
+        QKeyEvent keyY(QEvent::KeyPress, Qt::Key_Y, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &keyY);
+        QCOMPARE(win.activeTool(), AppTool::VisualScale);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::Scale);
+
+        QKeyEvent keyR(QEvent::KeyPress, Qt::Key_R, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &keyR);
+        QCOMPARE(win.activeTool(), AppTool::VisualRotateOrigin);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::RotateOrigin);
+
+        QKeyEvent keyShiftC(QEvent::KeyPress, Qt::Key_C, Qt::ShiftModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &keyShiftC);
+        QCOMPARE(win.activeTool(), AppTool::VisualRectClip);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::RectClip);
+
+        QKeyEvent keyE(QEvent::KeyPress, Qt::Key_E, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.timeline()->canvas(), &keyE);
+        QCOMPARE(win.activeTool(), AppTool::VisualEyedropper);
+        QCOMPARE(win.programMonitor()->visualOverlay()->toolMode(), VisualToolMode::Eyedropper);
+
+        // 3. KeyframeStopwatchButton 3-state visual transitions
+        win.selectRow(0);
+        win.setPlayheadMs(0);
+        auto* opKf = win.effectControls()->opacityKeyframeButton();
+        QVERIFY(opKf != nullptr);
+        QCOMPARE(opKf->stopwatchState(), KeyframeButtonState::Inactive);
+        opKf->click();
+        QCOMPARE(opKf->stopwatchState(), KeyframeButtonState::AtKeyframe);
+        win.setPlayheadMs(500);
+        QCOMPARE(opKf->stopwatchState(), KeyframeButtonState::Animated);
+
+        // 4. LuaStudioPanel traceback line extraction
+        QCOMPARE(
+            LuaStudioPanel::extractTracebackLine(QStringLiteral("[12:34:56] [string \"demo.lua\"]:42: attempt to index nil")),
+            42
+        );
+
+        // 5. VideoExportDialog softsub MKV extension & container/audio validation
+        QCOMPARE(
+            VideoExportDialog::ensureMkvExtension(QStringLiteral("/tmp/out.mp4")),
+            QStringLiteral("/tmp/out.mkv")
+        );
+        QVERIFY(!VideoExportDialog::checkContainerAudioCompatibility(
+                     VideoExportDialog::ExportMode::HardsubBurnIn,
+                     QStringLiteral("/tmp/src.mkv"),
+                     QStringLiteral("/tmp/out.mp4"),
+                     QStringLiteral("copy"))
+                     .isEmpty());
     }
 };
 

@@ -331,8 +331,7 @@ void MainWindow::onActiveRowChanged(int row) {
     }
 
     updateLuaTargetSummary();
-    if ((m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) ||
-        (m_workspace == WorkspacePreset::AudioSync && m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled())) {
+    if (m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) {
         scheduleLuaLivePreview();
     }
 

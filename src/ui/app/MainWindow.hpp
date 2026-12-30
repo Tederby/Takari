@@ -12,6 +12,7 @@
 #include "ui/panels/AudioSyncWorkbenchPanel.hpp"
 #include "ui/panels/EffectControlsPanel.hpp"
 #include "ui/dialogs/FindReplaceDialog.hpp"
+#include "ui/app/AppTool.hpp"
 #include "ui/app/KeymapRegistry.hpp"
 #include "ui/panels/LuaLibraryPanel.hpp"
 #include "ui/panels/LuaStudioPanel.hpp"
@@ -23,6 +24,7 @@
 #include "ui/panels/SubtitleGridPanel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/panels/TimelinePanel.hpp"
+#include "ui/panels/ToolsPanel.hpp"
 #include "ui/dialogs/TimingToolsDialog.hpp"
 
 #include <QAction>
@@ -42,6 +44,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <span>
 #include <vector>
 
 namespace aegicut::ui {
@@ -69,6 +72,15 @@ protected:
 private:
     QString m_title;
     bool m_focused{false};
+};
+
+struct DockEntry {
+    QDockWidget* dock{nullptr};
+    TakariDockTitleBar* titleBar{nullptr};
+    const char* objectName{""};
+    int minW{220};
+    int minH{120};
+    bool preMaxVisible{false};
 };
 
 class MainWindow : public QMainWindow {
@@ -156,10 +168,13 @@ public:
     void exportTxtFileDialog();
     void openVideoExportDialog();
 
-    // Workspace management
+    // Workspace & unified tool management
     void setWorkspacePreset(WorkspacePreset preset, bool restoreSavedState = true);
     [[nodiscard]] WorkspacePreset activeWorkspace() const noexcept { return m_workspace; }
     void resetActiveWorkspaceLayout();
+    void setActiveTool(AppTool tool);
+    [[nodiscard]] AppTool activeTool() const noexcept { return m_activeTool; }
+    [[nodiscard]] std::span<const DockEntry> allDocks() const noexcept { return m_dockEntries; }
 
     // Premiere <-> Aegisub UX bridge actions
     void toggleMaximizePanelUnderCursor();
@@ -207,9 +222,7 @@ public:
     void openLinearDriftSyncDialog();
     void openChorusCloneDialog();
     void openKanjiTimerDialog();
-    void runQuickFxLua(bool isPreview, int scopeMode = 0);
     void runBuiltInKaraTemplater();
-    void customizeQuickFxInLuaWorkspace();
     void undoKaraokeTap();
     void finalizeKaraokeTap();
     void jumpToAdjacentKeyframe(int direction);
@@ -227,6 +240,7 @@ public:
     [[nodiscard]] EffectControlsPanel* effectControls() const noexcept { return m_effectControls; }
     [[nodiscard]] RawAssEditorPanel* rawAssEditor() const noexcept { return m_rawAssEditor; }
     [[nodiscard]] TimelinePanel* timeline() const noexcept { return m_timeline; }
+    [[nodiscard]] ToolsPanel* toolsPanel() const noexcept { return m_toolsPanel; }
     [[nodiscard]] SubtitleGridPanel* gridPanel() const noexcept { return m_gridPanel; }
     [[nodiscard]] AudioSyncWorkbenchPanel* audioSyncWorkbench() const noexcept { return m_audioSyncWorkbench; }
     [[nodiscard]] QcAuditorPanel* qcPanel() const noexcept { return m_qcPanel; }
@@ -248,6 +262,7 @@ protected:
 private:
     void setupDockWorkspace();
     void setupMenusAndToolbar();
+    void updateMenuShortcutHints();
     void initAutomationSubsystem();
     void rebuildAutomationMenu();
     void updateLuaTargetSummary();
@@ -327,16 +342,7 @@ private:
     bool m_keyKHeld{false};
     bool m_panelMaximized{false};
     QByteArray m_preMaximizeState;
-    bool m_preMaxPreviewVisible{true};
-    bool m_preMaxEffectVisible{true};
-    bool m_preMaxGridVisible{true};
-    bool m_preMaxRawVisible{true};
-    bool m_preMaxTimelineVisible{true};
-    bool m_preMaxKaraokeVisible{false};
-    bool m_preMaxQcVisible{false};
-    bool m_preMaxExportVisible{false};
-    bool m_preMaxLuaLibVisible{false};
-    bool m_preMaxLuaStudioVisible{false};
+    AppTool m_activeTool{AppTool::Select};
     int m_lastActiveRow{0};
     std::set<int> m_lastSelectedRows{0};
     int m_lastFollowMatchedRow{-2};
@@ -366,6 +372,7 @@ private:
     EffectControlsPanel* m_effectControls{nullptr};
     RawAssEditorPanel* m_rawAssEditor{nullptr};
     TimelinePanel* m_timeline{nullptr};
+    ToolsPanel* m_toolsPanel{nullptr};
     SubtitleGridPanel* m_gridPanel{nullptr};
     AudioSyncWorkbenchPanel* m_audioSyncWorkbench{nullptr};
     QcAuditorPanel* m_qcPanel{nullptr};
@@ -392,8 +399,14 @@ private:
     QAction* m_collisionOverwriteAct{nullptr};
     QAction* m_premiereProfileAction{nullptr};
     QAction* m_aegisubProfileAction{nullptr};
+    QAction* m_trimStartAct{nullptr};
+    QAction* m_trimEndAct{nullptr};
+    QAction* m_toggleSnapAct{nullptr};
+    QAction* m_rippleDeleteAct{nullptr};
+    QAction* m_hoverMaximizeAct{nullptr};
 
     QWidget* m_emptyWorkspaceWidget{nullptr};
+    QDockWidget* m_toolsDock{nullptr};
     QDockWidget* m_programMonitorDock{nullptr};
     QDockWidget* m_effectDock{nullptr};
     QDockWidget* m_gridDock{nullptr};
@@ -404,6 +417,7 @@ private:
     QDockWidget* m_exportDock{nullptr};
     QDockWidget* m_luaLibraryDock{nullptr};
     QDockWidget* m_luaStudioDock{nullptr};
+    TakariDockTitleBar* m_toolsTitleBar{nullptr};
     TakariDockTitleBar* m_programMonitorTitleBar{nullptr};
     TakariDockTitleBar* m_effectTitleBar{nullptr};
     TakariDockTitleBar* m_gridTitleBar{nullptr};
@@ -414,6 +428,7 @@ private:
     TakariDockTitleBar* m_exportTitleBar{nullptr};
     TakariDockTitleBar* m_luaLibraryTitleBar{nullptr};
     TakariDockTitleBar* m_luaStudioTitleBar{nullptr};
+    std::vector<DockEntry> m_dockEntries;
 };
 
 } // namespace aegicut::ui

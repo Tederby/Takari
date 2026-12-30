@@ -162,7 +162,6 @@ private:
     QLabel* m_resolutionBadge{nullptr};
     QLabel* m_mediaNameBadge{nullptr};
     QToolButton* m_speedBadge{nullptr};
-    QPushButton* m_handPanBtn{nullptr};
     QComboBox* m_zoomCombo{nullptr};
     bool m_handPanActive{false};
     bool m_panningViewport{false};
@@ -188,8 +187,7 @@ private:
     QStackedWidget* m_viewportStack{nullptr};
     VideoOverlayWidget* m_visualOverlay{nullptr};
     QWidget* m_visualToolBar{nullptr};
-    QPushButton* m_visualToggleBtn{nullptr};
-    QButtonGroup* m_visualToolGroup{nullptr};
+    QLabel* m_visualToolHintLabel{nullptr};
     QPushButton* m_posMoveToggleBtn{nullptr};
     QPushButton* m_clipInvBtn{nullptr};
     QPushButton* m_clipClearBtn{nullptr};

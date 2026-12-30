@@ -329,49 +329,46 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             setPlayheadMs(static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0)));
             break;
         case ShortcutAction::ToolSelect:
-            m_timeline->setTool(TimelineTool::Select);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Selection (V)"), 1500);
+            setActiveTool(AppTool::Select);
             break;
         case ShortcutAction::ToolTrackSelect:
-            m_timeline->setTool(TimelineTool::TrackSelectForward);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Track Select Forward (A)"), 1500);
+            setActiveTool(AppTool::TrackSelectForward);
             break;
         case ShortcutAction::ToolTrackSelectBackward:
-            m_timeline->setTool(TimelineTool::TrackSelectBackward);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Track Select Backward (Shift+A)"), 1500);
+            setActiveTool(AppTool::TrackSelectBackward);
             break;
         case ShortcutAction::ToolRippleEdit:
-            m_timeline->setTool(TimelineTool::RippleEdit);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Ripple Edit (B)"), 1500);
+            setActiveTool(AppTool::RippleEdit);
             break;
         case ShortcutAction::ToolRollingEdit:
-            m_timeline->setTool(TimelineTool::RollingEdit);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Rolling Edit (N)"), 1500);
+            setActiveTool(AppTool::RollingEdit);
             break;
         case ShortcutAction::ToolRazor:
-            m_timeline->setTool(TimelineTool::Razor);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Razor (C)"), 1500);
+            setActiveTool(AppTool::Razor);
             break;
         case ShortcutAction::ToolSlide:
-            m_timeline->setTool(TimelineTool::Slide);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Slide (U)"), 1500);
+            setActiveTool(AppTool::Slide);
+            break;
+        case ShortcutAction::ToolVisualPosition:
+            setActiveTool(AppTool::VisualPosition);
+            break;
+        case ShortcutAction::ToolVisualScale:
+            setActiveTool(AppTool::VisualScale);
+            break;
+        case ShortcutAction::ToolVisualRotateOrigin:
+            setActiveTool(AppTool::VisualRotateOrigin);
+            break;
+        case ShortcutAction::ToolVisualRectClip:
+            setActiveTool(AppTool::VisualRectClip);
+            break;
+        case ShortcutAction::ToolVisualEyedropper:
+            setActiveTool(AppTool::VisualEyedropper);
             break;
         case ShortcutAction::ToolHand:
-            m_timeline->setTool(TimelineTool::Hand);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(true);
-            statusBar()->showMessage(QStringLiteral("Tool: Hand Pan (H)"), 1500);
+            setActiveTool(AppTool::Hand);
             break;
         case ShortcutAction::ToolZoom:
-            m_timeline->setTool(TimelineTool::Zoom);
-            if (m_programMonitor) m_programMonitor->setHandPanActive(false);
-            statusBar()->showMessage(QStringLiteral("Tool: Zoom (Z)"), 1500);
+            setActiveTool(AppTool::Zoom);
             break;
         case ShortcutAction::ToggleSnap:
             m_timeline->toggleSnapping();
@@ -516,6 +513,7 @@ void MainWindow::setKeymapProfile(KeymapProfile profile) {
         const QSignalBlocker b(m_aegisubProfileAction);
         m_aegisubProfileAction->setChecked(profile == KeymapProfile::AegisubClassic);
     }
+    updateMenuShortcutHints();
     statusBar()->showMessage(QStringLiteral("Keymap Profile: %1").arg(m_keymap.profileDisplayName()), 2500);
 }
 

@@ -173,10 +173,6 @@ QDockWidget {
     border: 1px solid #22252d;
 }
 
-QDockWidget[panelFocused="true"] {
-    border: 1px solid #3b8eea;
-}
-
 QTabWidget::pane {
     border: 1px solid #262933;
     background-color: #17181d;
@@ -209,10 +205,6 @@ QFrame#programViewport {
     background-color: #0b0c0f;
     border: 1px solid #252831;
     border-radius: 2px;
-}
-
-QFrame#programViewport[panelFocused="true"] {
-    border: 1px solid #3b8eea;
 }
 
 QLabel#panelTitle {
@@ -638,6 +630,11 @@ QPushButton[danger="true"] {
 QPushButton[danger="true"]:hover {
     background-color: #632c34;
     border-color: #b84a58;
+}
+
+QPushButton[deliverAction="true"] {
+    text-align: left;
+    padding: 6px 10px;
 }
 
 QHeaderView::section {

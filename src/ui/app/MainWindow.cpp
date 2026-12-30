@@ -323,9 +323,7 @@ MainWindow::MainWindow(QWidget* parent)
     selectRow(0);
     updateWindowTitle();
     updateActivePanelFocus(m_timeline);
-    statusBar()->showMessage(QStringLiteral(
-        "Takari Ready  •  Space/J/K/L Playback  •  V/A/N/C/H/Z Tools  •  Q/W & Ctrl+K Live Cut  •  Alt+Wheel Zoom  •  Esc Exit Text"
-    ));
+    statusBar()->showMessage(QStringLiteral("Ready  •  %1").arg(m_keymap.profileDisplayName()));
 }
 
 MainWindow::~MainWindow() {
@@ -398,7 +396,7 @@ void MainWindow::setupDockWorkspace() {
     emptyBtns->setAlignment(Qt::AlignCenter);
     emptyBtns->setSpacing(8);
     auto* restoreWsBtn = new QPushButton(QStringLiteral("Restore Workspace"), m_emptyWorkspaceWidget);
-    restoreWsBtn->setProperty("accent", true);
+    restoreWsBtn->setProperty("primary", true);
     auto* showPreviewBtn = new QPushButton(QStringLiteral("Show Preview"), m_emptyWorkspaceWidget);
     connect(restoreWsBtn, &QPushButton::clicked, this, &MainWindow::resetActiveWorkspaceLayout);
     connect(showPreviewBtn, &QPushButton::clicked, this, [this]() {
@@ -415,7 +413,9 @@ void MainWindow::setupDockWorkspace() {
     setCentralWidget(m_emptyWorkspaceWidget);
     m_emptyWorkspaceWidget->hide();
 
-    auto configureDock = [this](QDockWidget* dock, int minW, int minH) {
+    m_dockEntries.clear();
+    auto configureDock = [this](QDockWidget* dock, TakariDockTitleBar* titleBar, const char* objectName, int minW, int minH) {
+        dock->setObjectName(QString::fromLatin1(objectName));
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         dock->setFeatures(
             QDockWidget::DockWidgetMovable |
@@ -430,7 +430,17 @@ void MainWindow::setupDockWorkspace() {
         connect(dock, &QDockWidget::topLevelChanged, this, [this](bool) {
             updateEmptyWorkspaceOverlay();
         }, Qt::QueuedConnection);
+        m_dockEntries.push_back(DockEntry{dock, titleBar, objectName, minW, minH, false});
     };
+
+    // Standalone Dockable Premiere Pro-style Tools Palette (14 unified AppTool buttons)
+    m_toolsPanel = new ToolsPanel(this);
+    m_toolsDock = new QDockWidget(QStringLiteral("Tools"), this);
+    m_toolsTitleBar = new TakariDockTitleBar(QString(), m_toolsDock);
+    m_toolsDock->setTitleBarWidget(m_toolsTitleBar);
+    m_toolsDock->setWidget(m_toolsPanel);
+    configureDock(m_toolsDock, m_toolsTitleBar, "ToolsDock", 38, 120);
+    connect(m_toolsPanel, &ToolsPanel::toolSelected, this, &MainWindow::setActiveTool);
 
     // Dockable Preview / Program Monitor (can float, tile, or dock anywhere like Premiere Pro)
     m_programMonitor = new ProgramMonitorPanel(this);
@@ -441,92 +451,81 @@ void MainWindow::setupDockWorkspace() {
                 [this](const QString& msg) { statusBar()->showMessage(msg, 3000); });
     }
     m_programMonitorDock = new QDockWidget(QStringLiteral("Preview"), this);
-    m_programMonitorDock->setObjectName(QStringLiteral("ProgramMonitorDock"));
     m_programMonitorTitleBar = new TakariDockTitleBar(QStringLiteral("Preview"), m_programMonitorDock);
     m_programMonitorDock->setTitleBarWidget(m_programMonitorTitleBar);
     m_programMonitorDock->setWidget(m_programMonitor);
-    configureDock(m_programMonitorDock, 300, 170);
+    configureDock(m_programMonitorDock, m_programMonitorTitleBar, "ProgramMonitorDock", 300, 170);
 
     // Properties / Effect Controls (Collapsible NLE Inspector)
     m_effectControls = new EffectControlsPanel(m_model, m_undoStack, this);
     m_effectDock = new QDockWidget(QStringLiteral("Properties"), this);
-    m_effectDock->setObjectName(QStringLiteral("EffectControlsDock"));
     m_effectTitleBar = new TakariDockTitleBar(QStringLiteral("Properties"), m_effectDock);
     m_effectDock->setTitleBarWidget(m_effectTitleBar);
     m_effectDock->setWidget(m_effectControls);
-    configureDock(m_effectDock, 250, 120);
+    configureDock(m_effectDock, m_effectTitleBar, "EffectControlsDock", 300, 120);
 
     // Subtitle Grid (Virtualized QTableView + Instant Search/Filter + Context Menu)
     m_gridPanel = new SubtitleGridPanel(m_model, this);
     m_subtitleGrid = m_gridPanel->tableView();
     m_gridDock = new QDockWidget(QStringLiteral("Subtitle Grid"), this);
-    m_gridDock->setObjectName(QStringLiteral("SubtitleGridDock"));
     m_gridTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Grid"), m_gridDock);
     m_gridDock->setTitleBarWidget(m_gridTitleBar);
     m_gridDock->setWidget(m_gridPanel);
-    configureDock(m_gridDock, 260, 140);
+    configureDock(m_gridDock, m_gridTitleBar, "SubtitleGridDock", 380, 140);
 
-    // Subtitle Editor (Clean Text + Raw ASS dual mode + Translation Reference)
+    // Subtitle Editor (Clean Text + Raw ASS dual mode + Previous Line Context)
     m_rawAssEditor = new RawAssEditorPanel(m_model, m_undoStack, this);
     m_rawEditorDock = new QDockWidget(QStringLiteral("Subtitle Editor"), this);
-    m_rawEditorDock->setObjectName(QStringLiteral("RawAssEditorDock"));
     m_rawEditorTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Editor"), m_rawEditorDock);
     m_rawEditorDock->setTitleBarWidget(m_rawEditorTitleBar);
     m_rawEditorDock->setWidget(m_rawAssEditor);
-    configureDock(m_rawEditorDock, 280, 120);
+    configureDock(m_rawEditorDock, m_rawEditorTitleBar, "RawAssEditorDock", 280, 120);
 
-    // Dedicated Audio & Sync Workbench Dock (Dialogue Sync + Word Sync + Syllable/Karaoke + Quick FX Lua)
+    // Dedicated Audio & Sync Workbench Dock (Dialogue Sync + Timed Unit Sync)
     m_audioSyncWorkbench = new AudioSyncWorkbenchPanel(this);
     m_karaokeDock = new QDockWidget(QStringLiteral("Audio & Sync"), this);
-    m_karaokeDock->setObjectName(QStringLiteral("AudioSyncWorkbenchDock"));
     m_karaokeTitleBar = new TakariDockTitleBar(QStringLiteral("Audio & Sync"), m_karaokeDock);
     m_karaokeDock->setTitleBarWidget(m_karaokeTitleBar);
     m_karaokeDock->setWidget(m_audioSyncWorkbench);
-    configureDock(m_karaokeDock, 340, 140);
+    configureDock(m_karaokeDock, m_karaokeTitleBar, "AudioSyncWorkbenchDock", 340, 140);
 
     // Review & Export Workspace Docks (QC Auditor + Multi-Format Export Hub)
     m_qcPanel = new QcAuditorPanel(m_model, this);
     m_qcDock = new QDockWidget(QStringLiteral("QC Auditor"), this);
-    m_qcDock->setObjectName(QStringLiteral("QcAuditorDock"));
     m_qcTitleBar = new TakariDockTitleBar(QStringLiteral("QC Auditor"), m_qcDock);
     m_qcDock->setTitleBarWidget(m_qcTitleBar);
     m_qcDock->setWidget(m_qcPanel);
-    configureDock(m_qcDock, 290, 140);
+    configureDock(m_qcDock, m_qcTitleBar, "QcAuditorDock", 290, 140);
 
     m_exportPanel = new ExportHubPanel(m_model, this);
     m_exportDock = new QDockWidget(QStringLiteral("Export & Deliver"), this);
-    m_exportDock->setObjectName(QStringLiteral("ExportHubDock"));
     m_exportTitleBar = new TakariDockTitleBar(QStringLiteral("Export & Deliver"), m_exportDock);
     m_exportDock->setTitleBarWidget(m_exportTitleBar);
     m_exportDock->setWidget(m_exportPanel);
-    configureDock(m_exportDock, 270, 140);
+    configureDock(m_exportDock, m_exportTitleBar, "ExportHubDock", 270, 140);
 
     // Lua Automation & Visual Pipeline Studio Workspace Docks
     m_luaLibraryPanel = new LuaLibraryPanel(this);
     m_luaLibraryDock = new QDockWidget(QStringLiteral("Lua Library & Params"), this);
-    m_luaLibraryDock->setObjectName(QStringLiteral("LuaLibraryDock"));
     m_luaLibraryTitleBar = new TakariDockTitleBar(QStringLiteral("Lua Library & Params"), m_luaLibraryDock);
     m_luaLibraryDock->setTitleBarWidget(m_luaLibraryTitleBar);
     m_luaLibraryDock->setWidget(m_luaLibraryPanel);
-    configureDock(m_luaLibraryDock, 220, 100);
+    configureDock(m_luaLibraryDock, m_luaLibraryTitleBar, "LuaLibraryDock", 220, 100);
 
     m_luaStudioPanel = new LuaStudioPanel(this);
     m_luaStudioDock = new QDockWidget(QStringLiteral("Lua Studio"), this);
-    m_luaStudioDock->setObjectName(QStringLiteral("LuaStudioDock"));
     m_luaStudioTitleBar = new TakariDockTitleBar(QStringLiteral("Lua Studio"), m_luaStudioDock);
     m_luaStudioDock->setTitleBarWidget(m_luaStudioTitleBar);
     m_luaStudioDock->setWidget(m_luaStudioPanel);
-    configureDock(m_luaStudioDock, 300, 120);
+    configureDock(m_luaStudioDock, m_luaStudioTitleBar, "LuaStudioDock", 300, 120);
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
-    m_timeline->setAudioSyncWorkbench(m_audioSyncWorkbench);
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
-    m_timelineDock->setObjectName(QStringLiteral("TimelineDock"));
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
     m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
     m_timelineDock->setWidget(m_timeline);
-    configureDock(m_timelineDock, 300, 120);
+    configureDock(m_timelineDock, m_timelineTitleBar, "TimelineDock", 300, 120);
 
     // Style Manager & active-row filter pinning hooks from Properties & Subtitle Editor
     connect(m_effectControls, &EffectControlsPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
@@ -574,42 +573,33 @@ void MainWindow::setupDockWorkspace() {
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::linearDriftSyncRequested, this, &MainWindow::openLinearDriftSyncDialog);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::commitAndNextLineRequested, this, [this]() { selectNextSubtitle(false); });
 
-    // Word Sync & Syllable / Karaoke actions
+    // Word Sync & Syllable / Karaoke actions (direct wiring — no TimelinePanel middleman)
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::autoWordSplitRequested, this, &MainWindow::startWordSyncSplit);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::autoSyllabifyRequested, this, [this](bool) {
+        startKaraokeAutoSyllabify(true);
+    });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::smartOnsetPreSplitRequested, this, &MainWindow::applySmartOnsetPreSplit);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::chorusRhythmCloneRequested, this, &MainWindow::openChorusCloneDialog);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::kanjiTimerRequested, this, &MainWindow::openKanjiTimerDialog);
-
-    // Unified Quick FX (Lua) Rack hooks
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxSelectionChanged, this, [this]() {
-        if (m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled() &&
-            m_workspace == WorkspacePreset::AudioSync) {
-            scheduleLuaLivePreview();
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tapModeToggled, this, &MainWindow::setKaraokeTapMode);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tapRequested, this, &MainWindow::tapKaraokeSyllable);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::tagTypeChanged, this, &MainWindow::changeKaraokeTagType);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::anchorStartToggled, this, [this](bool) {
+        if (m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeTargetRow >= 0) {
+            loadKaraokeRow(m_karaokeTargetRow, true);
         }
     });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxParamsChanged, this, [this](const automation::LuaParamMap&) {
-        if (m_audioSyncWorkbench && m_audioSyncWorkbench->isQuickFxLivePreviewEnabled() &&
-            m_workspace == WorkspacePreset::AudioSync) {
-            scheduleLuaLivePreview();
-        }
-    });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxLivePreviewToggled, this, [this](bool enabled) {
-        if (!enabled) {
-            clearLuaLivePreview();
-        } else {
-            scheduleLuaLivePreview();
-        }
-    });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxBeforeAfterToggled, this, [this](bool bypassed) {
-        m_luaPreviewBypass = bypassed;
-        syncLiveAssToPlayer();
-    });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxApplyRequested, this, [this](int scopeMode) {
-        runQuickFxLua(false, scopeMode);
-    });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::quickFxRevertRequested, this, &MainWindow::revertActiveLuaScriptFx);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::shiftTimingRequested, this, &MainWindow::shiftKaraokeTiming);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::customSplitApplied, this, &MainWindow::applyKaraokeCustomSplit);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::syllableChipClicked, this, &MainWindow::handleKaraokeChipClicked);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::undoTapRequested, this, &MainWindow::undoKaraokeTap);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::clearTapsRequested, this, &MainWindow::clearKaraokeTaps);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::stripTagsRequested, this, &MainWindow::stripKaraokeFromSelected);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::finalizeRequested, this, &MainWindow::finalizeKaraokeTap);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::runKaraTemplaterRequested, this, &MainWindow::runBuiltInKaraTemplater);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::customizeInLuaWorkspaceRequested, this, &MainWindow::customizeQuickFxInLuaWorkspace);
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::openLuaFxWorkspaceRequested, this, [this]() {
+        setWorkspacePreset(WorkspacePreset::Lua, true);
+    });
 
     // Review & Export QC / Deliver hooks
     connect(m_qcPanel, &QcAuditorPanel::qcProfileChanged,
@@ -647,9 +637,6 @@ void MainWindow::setupDockWorkspace() {
     connect(m_exportPanel, &ExportHubPanel::exportSbvRequested, this, &MainWindow::exportSbvFileDialog);
     connect(m_exportPanel, &ExportHubPanel::exportTxtRequested, this, &MainWindow::exportTxtFileDialog);
     connect(m_exportPanel, &ExportHubPanel::videoExportRequested, this, &MainWindow::openVideoExportDialog);
-    connect(m_exportPanel, &ExportHubPanel::importSrtRequested, this, &MainWindow::importSrtFileDialog);
-    connect(m_exportPanel, &ExportHubPanel::importTxtRequested, this, &MainWindow::importPlainTextDialog);
-    connect(m_exportPanel, &ExportHubPanel::extractMkvSubRequested, this, &MainWindow::extractSubtitleFromMediaDialog);
     connect(m_exportPanel, &ExportHubPanel::scriptPropertiesRequested, this, &MainWindow::openScriptPropertiesDialog);
     connect(m_exportPanel, &ExportHubPanel::styleManagerRequested, this, &MainWindow::openStyleManagerDialog);
 
@@ -847,38 +834,8 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::liveTrimStartRequested, this, &MainWindow::liveTrimStartAtPlayhead);
     connect(m_timeline, &TimelinePanel::liveTrimEndRequested, this, &MainWindow::liveTrimEndAtPlayhead);
     connect(m_timeline, &TimelinePanel::addMarkerOrTapRequested, this, &MainWindow::addTimelineMarker);
-    connect(m_timeline, &TimelinePanel::karaokeTapRequested, this, &MainWindow::tapKaraokeSyllable);
     connect(m_timeline, &TimelinePanel::splitAtMarkersRequested, this, &MainWindow::splitSelectedAtMarkers);
-    connect(m_timeline, &TimelinePanel::karaokeTapModeToggled, this, [this](bool enabled) {
-        if (enabled) {
-            if (m_karaokeDock && !m_karaokeDock->isVisible()) {
-                m_karaokeDock->show();
-                m_karaokeDock->raise();
-            }
-            startKaraokeAutoSyllabify(false);
-        } else {
-            m_karaokeSession.reset();
-            m_karaokeTargetRow = -1;
-            m_timeline->updateKaraokeHud(m_karaokeSession);
-        }
-    });
-    connect(m_timeline, &TimelinePanel::karaokeTagTypeChanged, this, &MainWindow::changeKaraokeTagType);
-    connect(m_timeline, &TimelinePanel::karaokeAutoSyllabifyRequested, this, [this]() {
-        startKaraokeAutoSyllabify(true);
-    });
-    connect(m_timeline, &TimelinePanel::karaokeAnchorStartToggled, this, [this](bool) {
-        if (m_timeline->isKaraokeTapMode() && m_karaokeTargetRow >= 0) {
-            loadKaraokeRow(m_karaokeTargetRow, true);
-        }
-    });
-    connect(m_timeline, &TimelinePanel::karaokeShiftTimingRequested, this, &MainWindow::shiftKaraokeTiming);
-    connect(m_timeline, &TimelinePanel::karaokeCustomSplitApplied, this, &MainWindow::applyKaraokeCustomSplit);
-    connect(m_timeline, &TimelinePanel::karaokeSyllableChipClicked, this, &MainWindow::handleKaraokeChipClicked);
     connect(m_timeline, &TimelinePanel::karaokeBoundaryDragged, this, &MainWindow::handleKaraokeBoundaryDragged);
-    connect(m_timeline, &TimelinePanel::karaokeUndoTapRequested, this, &MainWindow::undoKaraokeTap);
-    connect(m_timeline, &TimelinePanel::karaokeClearTapsRequested, this, &MainWindow::clearKaraokeTaps);
-    connect(m_timeline, &TimelinePanel::karaokeStripTagsRequested, this, &MainWindow::stripKaraokeFromSelected);
-    connect(m_timeline, &TimelinePanel::karaokeFinalizeRequested, this, &MainWindow::finalizeKaraokeTap);
     connect(m_timeline, &TimelinePanel::layerVisibilityChanged, this, &MainWindow::scheduleLiveAssSync);
     connect(m_timeline, &TimelinePanel::deleteTrackRequested, this, &MainWindow::deleteTrackLayer);
     connect(m_timeline, &TimelinePanel::splitAtSingleMarkerRequested, this, [this](int64_t ms) {
@@ -924,40 +881,97 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->accept();
 }
 
+void MainWindow::setActiveTool(AppTool tool) {
+    m_activeTool = tool;
+
+    if (m_toolsPanel) {
+        m_toolsPanel->setActiveTool(tool);
+    }
+
+    if (m_timeline) {
+        TimelineTool tlTool = TimelineTool::Select;
+        switch (tool) {
+            case AppTool::Select:
+                tlTool = TimelineTool::Select;
+                break;
+            case AppTool::TrackSelectForward:
+                tlTool = TimelineTool::TrackSelectForward;
+                break;
+            case AppTool::TrackSelectBackward:
+                tlTool = TimelineTool::TrackSelectBackward;
+                break;
+            case AppTool::RippleEdit:
+                tlTool = TimelineTool::RippleEdit;
+                break;
+            case AppTool::RollingEdit:
+                tlTool = TimelineTool::RollingEdit;
+                break;
+            case AppTool::Razor:
+                tlTool = TimelineTool::Razor;
+                break;
+            case AppTool::Slide:
+                tlTool = TimelineTool::Slide;
+                break;
+            case AppTool::Hand:
+                tlTool = TimelineTool::Hand;
+                break;
+            case AppTool::Zoom:
+                tlTool = TimelineTool::Zoom;
+                break;
+            case AppTool::VisualPosition:
+            case AppTool::VisualScale:
+            case AppTool::VisualRotateOrigin:
+            case AppTool::VisualRectClip:
+            case AppTool::VisualEyedropper:
+                tlTool = TimelineTool::Select;
+                break;
+        }
+        m_timeline->setTool(tlTool);
+    }
+
+    if (m_programMonitor) {
+        m_programMonitor->setHandPanActive(tool == AppTool::Hand);
+        VisualToolMode vMode = VisualToolMode::Off;
+        switch (tool) {
+            case AppTool::VisualPosition:
+                vMode = VisualToolMode::PositionMove;
+                break;
+            case AppTool::VisualScale:
+                vMode = VisualToolMode::Scale;
+                break;
+            case AppTool::VisualRotateOrigin:
+                vMode = VisualToolMode::RotateOrigin;
+                break;
+            case AppTool::VisualRectClip:
+                vMode = VisualToolMode::RectClip;
+                break;
+            case AppTool::VisualEyedropper:
+                vMode = VisualToolMode::Eyedropper;
+                break;
+            default:
+                vMode = VisualToolMode::Off;
+                break;
+        }
+        m_programMonitor->setVisualToolMode(vMode);
+    }
+
+    const auto& meta = appToolMeta(tool);
+    statusBar()->showMessage(
+        QStringLiteral("Tool: %1 (%2)")
+            .arg(QString::fromLatin1(meta.label), QString::fromLatin1(meta.defaultShortcut)),
+        1500
+    );
+}
+
 void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
     auto containsWidget = [](QWidget* container, QWidget* w) -> bool {
         return container && w && (w == container || container->isAncestorOf(w));
     };
 
-    if (m_effectTitleBar) {
-        m_effectTitleBar->setFocused(containsWidget(m_effectDock, newFocusWidget));
-    }
-    if (m_gridTitleBar) {
-        m_gridTitleBar->setFocused(containsWidget(m_gridDock, newFocusWidget));
-    }
-    if (m_rawEditorTitleBar) {
-        m_rawEditorTitleBar->setFocused(containsWidget(m_rawEditorDock, newFocusWidget));
-    }
-    if (m_timelineTitleBar) {
-        m_timelineTitleBar->setFocused(containsWidget(m_timelineDock, newFocusWidget));
-    }
-    if (m_karaokeTitleBar) {
-        m_karaokeTitleBar->setFocused(containsWidget(m_karaokeDock, newFocusWidget));
-    }
-    if (m_qcTitleBar) {
-        m_qcTitleBar->setFocused(containsWidget(m_qcDock, newFocusWidget));
-    }
-    if (m_exportTitleBar) {
-        m_exportTitleBar->setFocused(containsWidget(m_exportDock, newFocusWidget));
-    }
-    if (m_luaLibraryTitleBar) {
-        m_luaLibraryTitleBar->setFocused(containsWidget(m_luaLibraryDock, newFocusWidget));
-    }
-    if (m_luaStudioTitleBar) {
-        m_luaStudioTitleBar->setFocused(containsWidget(m_luaStudioDock, newFocusWidget));
-    }
-    if (m_programMonitorTitleBar) {
-        m_programMonitorTitleBar->setFocused(containsWidget(m_programMonitorDock, newFocusWidget));
+    for (const auto& entry : m_dockEntries) {
+        if (entry.titleBar) {
+            entry.titleBar->setFocused(containsWidget(entry.dock, newFocusWidget));
+        }
     }
     if (m_programMonitor) {
         m_programMonitor->setPanelFocused(containsWidget(m_programMonitor, newFocusWidget));

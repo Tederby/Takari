@@ -252,8 +252,8 @@ void MainWindow::setupMenusAndToolbar() {
                                                this, &MainWindow::liveSplitAtPlayhead);
     sequenceMenu->addAction(QStringLiteral("Add Edit to All &Tracks"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
                             this, &MainWindow::liveSplitAllTracksAtPlayhead);
-    sequenceMenu->addAction(QStringLiteral("Trim &Start && Cut Previous Overlap\tQ / ["), this, &MainWindow::liveTrimStartAtPlayhead);
-    sequenceMenu->addAction(QStringLiteral("Trim &End (Discard Right Tail)\tW / ]"), this, &MainWindow::liveTrimEndAtPlayhead);
+    m_trimStartAct = sequenceMenu->addAction(QStringLiteral("Trim &Start && Cut Previous Overlap"), this, &MainWindow::liveTrimStartAtPlayhead);
+    m_trimEndAct = sequenceMenu->addAction(QStringLiteral("Trim &End (Discard Right Tail)"), this, &MainWindow::liveTrimEndAtPlayhead);
     sequenceMenu->addSeparator();
 
     m_followPlayheadAction = sequenceMenu->addAction(QStringLiteral("Selection &Follows Playhead (Auto-Select)"));
@@ -261,7 +261,7 @@ void MainWindow::setupMenusAndToolbar() {
     m_followPlayheadAction->setChecked(m_selectionFollowsPlayhead);
     connect(m_followPlayheadAction, &QAction::toggled, this, &MainWindow::setSelectionFollowsPlayhead);
 
-    sequenceMenu->addAction(QStringLiteral("Toggle S&napping\tS"), this, [this]() { m_timeline->toggleSnapping(); });
+    m_toggleSnapAct = sequenceMenu->addAction(QStringLiteral("Toggle S&napping"), this, [this]() { m_timeline->toggleSnapping(); });
 
     auto* collisionMenu = sequenceMenu->addMenu(QStringLiteral("Clip &Collision Behavior"));
     auto* collisionGroup = new QActionGroup(this);
@@ -281,15 +281,20 @@ void MainWindow::setupMenusAndToolbar() {
         setClipCollisionMode(core::ClipCollisionMode::OverwriteTrim);
     });
     sequenceMenu->addSeparator();
-    sequenceMenu->addAction(QStringLiteral("Selection Tool\tV"), this, [this]() { m_timeline->setTool(TimelineTool::Select); });
-    sequenceMenu->addAction(QStringLiteral("Track Select &Forward Tool\tA"), this, [this]() { m_timeline->setTool(TimelineTool::TrackSelectForward); });
-    sequenceMenu->addAction(QStringLiteral("Track Select &Backward Tool\tShift+A"), this, [this]() { m_timeline->setTool(TimelineTool::TrackSelectBackward); });
-    sequenceMenu->addAction(QStringLiteral("R&ipple Edit Tool\tB"), this, [this]() { m_timeline->setTool(TimelineTool::RippleEdit); });
-    sequenceMenu->addAction(QStringLiteral("Rolling &Edit Tool\tN"), this, [this]() { m_timeline->setTool(TimelineTool::RollingEdit); });
-    sequenceMenu->addAction(QStringLiteral("&Razor Tool\tC"), this, [this]() { m_timeline->setTool(TimelineTool::Razor); });
-    sequenceMenu->addAction(QStringLiteral("S&lide Tool\tU"), this, [this]() { m_timeline->setTool(TimelineTool::Slide); });
-    sequenceMenu->addAction(QStringLiteral("&Hand (Pan) Tool\tH"), this, [this]() { m_timeline->setTool(TimelineTool::Hand); });
-    sequenceMenu->addAction(QStringLiteral("&Zoom Tool\tZ"), this, [this]() { m_timeline->setTool(TimelineTool::Zoom); });
+    sequenceMenu->addAction(QStringLiteral("Selection Tool\tV"), this, [this]() { setActiveTool(AppTool::Select); });
+    sequenceMenu->addAction(QStringLiteral("Track Select &Forward Tool\tA"), this, [this]() { setActiveTool(AppTool::TrackSelectForward); });
+    sequenceMenu->addAction(QStringLiteral("Track Select &Backward Tool\tShift+A"), this, [this]() { setActiveTool(AppTool::TrackSelectBackward); });
+    sequenceMenu->addAction(QStringLiteral("R&ipple Edit Tool\tB"), this, [this]() { setActiveTool(AppTool::RippleEdit); });
+    sequenceMenu->addAction(QStringLiteral("Rolling &Edit Tool\tN"), this, [this]() { setActiveTool(AppTool::RollingEdit); });
+    sequenceMenu->addAction(QStringLiteral("&Razor Tool\tC"), this, [this]() { setActiveTool(AppTool::Razor); });
+    sequenceMenu->addAction(QStringLiteral("S&lide Tool\tU"), this, [this]() { setActiveTool(AppTool::Slide); });
+    sequenceMenu->addAction(QStringLiteral("Visual &Position / Move Tool\tP"), this, [this]() { setActiveTool(AppTool::VisualPosition); });
+    sequenceMenu->addAction(QStringLiteral("Visual Sc&ale Tool\tY"), this, [this]() { setActiveTool(AppTool::VisualScale); });
+    sequenceMenu->addAction(QStringLiteral("Visual R&otate / Origin Tool\tR"), this, [this]() { setActiveTool(AppTool::VisualRotateOrigin); });
+    sequenceMenu->addAction(QStringLiteral("Visual Rect Cl&ip Tool\tShift+C"), this, [this]() { setActiveTool(AppTool::VisualRectClip); });
+    sequenceMenu->addAction(QStringLiteral("Visual &Eyedropper Tool\tE"), this, [this]() { setActiveTool(AppTool::VisualEyedropper); });
+    sequenceMenu->addAction(QStringLiteral("&Hand (Pan) Tool\tH"), this, [this]() { setActiveTool(AppTool::Hand); });
+    sequenceMenu->addAction(QStringLiteral("&Zoom Tool\tZ"), this, [this]() { setActiveTool(AppTool::Zoom); });
     sequenceMenu->addSeparator();
     sequenceMenu->addAction(QStringLiteral("Zoom &In\t="), this, [this]() { m_timeline->zoomIn(); });
     sequenceMenu->addAction(QStringLiteral("Zoom &Out\t-"), this, [this]() { m_timeline->zoomOut(); });
@@ -402,18 +407,11 @@ void MainWindow::setupMenusAndToolbar() {
         act->setText(label);
         windowMenu->addAction(act);
     };
-    addDockToggleAction(m_programMonitorDock);
-    addDockToggleAction(m_effectDock);
-    addDockToggleAction(m_rawEditorDock);
-    addDockToggleAction(m_gridDock);
-    addDockToggleAction(m_timelineDock);
-    addDockToggleAction(m_karaokeDock);
-    addDockToggleAction(m_luaLibraryDock);
-    addDockToggleAction(m_luaStudioDock);
-    addDockToggleAction(m_qcDock);
-    addDockToggleAction(m_exportDock);
+    for (const auto& entry : m_dockEntries) {
+        addDockToggleAction(entry.dock);
+    }
     windowMenu->addSeparator();
-    windowMenu->addAction(QStringLiteral("&Maximize / Restore Panel Under Cursor\t`"), this, &MainWindow::toggleMaximizePanelUnderCursor);
+    m_hoverMaximizeAct = windowMenu->addAction(QStringLiteral("&Maximize / Restore Panel Under Cursor"), this, &MainWindow::toggleMaximizePanelUnderCursor);
     windowMenu->addAction(QStringLiteral("&Reset Current Workspace Layout"), this, &MainWindow::resetActiveWorkspaceLayout);
 
     // Main Toolbar — monochrome tool actions left, flat NLE Workspace Switcher centered
@@ -464,6 +462,20 @@ void MainWindow::setupMenusAndToolbar() {
     auto* rightSpacer = new QWidget(toolbar);
     rightSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar->addWidget(rightSpacer);
+
+    updateMenuShortcutHints();
+}
+
+void MainWindow::updateMenuShortcutHints() {
+    auto applyHint = [this](QAction* act, const QString& baseText, ShortcutAction shortcut) {
+        if (!act) return;
+        const QString hint = m_keymap.shortcutHint(shortcut);
+        act->setText(hint.isEmpty() ? baseText : QStringLiteral("%1\t%2").arg(baseText, hint));
+    };
+    applyHint(m_trimStartAct, QStringLiteral("Trim &Start && Cut Previous Overlap"), ShortcutAction::TrimStart);
+    applyHint(m_trimEndAct, QStringLiteral("Trim &End (Discard Right Tail)"), ShortcutAction::TrimEnd);
+    applyHint(m_toggleSnapAct, QStringLiteral("Toggle S&napping"), ShortcutAction::ToggleSnap);
+    applyHint(m_hoverMaximizeAct, QStringLiteral("&Maximize / Restore Panel Under Cursor"), ShortcutAction::HoverMaximizePanel);
 }
 
 } // namespace aegicut::ui

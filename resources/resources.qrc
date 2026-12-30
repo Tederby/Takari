@@ -19,8 +19,16 @@
         <file>icons/next-5f.svg</file>
         <file>icons/tool-select.svg</file>
         <file>icons/tool-track-select.svg</file>
+        <file>icons/tool-track-select-back.svg</file>
+        <file>icons/tool-ripple.svg</file>
         <file>icons/tool-rolling.svg</file>
         <file>icons/tool-razor.svg</file>
+        <file>icons/tool-slide.svg</file>
+        <file>icons/tool-pos.svg</file>
+        <file>icons/tool-scale.svg</file>
+        <file>icons/tool-rotate.svg</file>
+        <file>icons/tool-clip.svg</file>
+        <file>icons/tool-eyedropper.svg</file>
         <file>icons/tool-hand.svg</file>
         <file>icons/tool-zoom.svg</file>
         <file>icons/snap.svg</file>

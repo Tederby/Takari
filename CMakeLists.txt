@@ -162,6 +162,7 @@ add_library(aegicut_ui STATIC
     src/ui/panels/TimelineCanvas.cpp
     src/ui/panels/TimelineInteraction.cpp
     src/ui/panels/TimelinePanel.cpp
+    src/ui/panels/ToolsPanel.cpp
     src/ui/panels/SubtitleGridPanel.cpp
     src/ui/panels/EffectControlsPanel.cpp
     src/ui/panels/EffectControlsSections.cpp
