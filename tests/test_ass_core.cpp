@@ -652,3 +652,83 @@ TEST(AudioSyncAnalyzerTest, PeakBandHzAndBpmEstimation) {
     EXPECT_NEAR(estimateAudioBpm(view, steady120Bpm), 120.0, 0.5);
     EXPECT_DOUBLE_EQ(estimateAudioBpm(AudioFeatureView{}, {}), 0.0);
 }
+
+TEST(AssDocumentTest, RemoveEventsSinglePassAndSectionRefCompaction) {
+    AssDocument doc = AssDocument::createDefault();
+    doc.removeEvent(0);
+
+    for (size_t i = 0; i < 8; ++i) {
+        AssEvent ev;
+        ev.start = AssTime(static_cast<int64_t>(i) * 1000);
+        ev.end = AssTime(static_cast<int64_t>(i) * 1000 + 800);
+        ev.text = "Line " + std::to_string(i);
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    // Include non-contiguous indices, duplicate index, and out-of-range index
+    const std::vector<size_t> toRemove = {1, 3, 3, 6, 99};
+    doc.removeEvents(toRemove);
+
+    ASSERT_EQ(doc.eventCount(), 5u);
+    EXPECT_EQ(doc.eventAt(0).text, "Line 0");
+    EXPECT_EQ(doc.eventAt(1).text, "Line 2");
+    EXPECT_EQ(doc.eventAt(2).text, "Line 4");
+    EXPECT_EQ(doc.eventAt(3).text, "Line 5");
+    EXPECT_EQ(doc.eventAt(4).text, "Line 7");
+
+    // Re-parse serialized output to verify EventRef compaction remained consistent
+    const AssDocument reparsed = AssDocument::parse(doc.serialize());
+    ASSERT_EQ(reparsed.eventCount(), 5u);
+    for (size_t i = 0; i < 5; ++i) {
+        EXPECT_EQ(reparsed.eventAt(i).text, doc.eventAt(i).text);
+    }
+}
+
+TEST(AssDocumentTest, OutOfBandAttachmentsShareImmutableStorageAndRoundTrip) {
+    const std::string sample =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello\n"
+        "\n"
+        "[Fonts]\n"
+        "fontname: TestFont_0.ttf\n"
+        "0123456789abcdef\n"
+        "\n"
+        "[Graphics]\n"
+        "filename: logo.png\n"
+        "fedcba9876543210\n";
+
+    const AssDocument doc = AssDocument::parse(sample);
+    const AssDocument copy = doc;
+
+    size_t attachmentSectionCount = 0;
+    for (size_t i = 0; i < doc.sections().size(); ++i) {
+        const auto& s1 = doc.sections()[i];
+        const auto& s2 = copy.sections()[i];
+        if (s1.isAttachmentSection()) {
+            ++attachmentSectionCount;
+            EXPECT_TRUE(s1.lines.empty());
+            EXPECT_TRUE(s2.isAttachmentSection());
+            EXPECT_EQ(s1.attachmentLines.get(), s2.attachmentLines.get());
+            EXPECT_GE(s1.attachmentLines.use_count(), 2);
+        }
+    }
+    EXPECT_EQ(attachmentSectionCount, 2u);
+    EXPECT_EQ(doc.serialize(), sample);
+    EXPECT_EQ(copy.serialize(), sample);
+}
+
+TEST(LocaleSafeTextTest, Utf8BomHelpers) {
+    const std::string withBom = "\xEF\xBB\xBFHello";
+    const std::string withoutBom = "Hello";
+    EXPECT_TRUE(hasUtf8Bom(withBom));
+    EXPECT_EQ(stripUtf8Bom(withBom), "Hello");
+    EXPECT_FALSE(hasUtf8Bom(withoutBom));
+    EXPECT_EQ(stripUtf8Bom(withoutBom), "Hello");
+    EXPECT_FALSE(hasUtf8Bom(""));
+    EXPECT_EQ(stripUtf8Bom(""), "");
+}
+

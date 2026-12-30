@@ -11,16 +11,18 @@
 namespace aegicut::core {
 
 enum class KaraokeTagType {
-    K,   // \k  (instant highlight)
-    Kf,  // \kf (smooth fill/sweep, standard anime karaoke)
-    Ko,  // \ko (outline highlight)
-    Kt   // \kt (absolute start offset)
+    K,    // \k  (instant highlight)
+    Kf,   // \kf (smooth fill/sweep, standard anime karaoke)
+    KCap, // \K  (uppercase smooth fill/sweep, ASS alias of \kf)
+    Ko,   // \ko (outline highlight)
+    Kt    // \kt (absolute start offset from line start)
 };
 
 struct KaraokeSyllable {
     std::string text;
-    int durationCs{0}; // Centiseconds (10ms units)
+    int durationCs{0};     // Centiseconds (10ms units)
     KaraokeTagType tagType{KaraokeTagType::Kf};
+    int startOffsetCs{-1}; // Optional absolute start offset via \kt<cs> (-1 = sequential/unset)
 };
 
 struct FuriganaSegment {
@@ -62,6 +64,18 @@ struct FuriganaSegment {
 // Strips all \k/\kf/\K/\ko/\kt karaoke tags from raw ASS text while preserving
 // non-karaoke override tags (e.g. \pos, \an, \c, \fs) and original text verbatim.
 [[nodiscard]] std::string stripKaraokeTags(std::string_view rawAssText);
+
+// Computes a safe UTF-8 midpoint byte offset for inline splitting a syllable token.
+// Never splits inside a `kanji|reading` furigana pipe pair (returns 0 if unsplittable).
+[[nodiscard]] size_t furiganaSafeSplitOffset(std::string_view token) noexcept;
+
+// Proportionally scales all syllable durations to `newDurationMs` while strictly conserving
+// sum(durationCs) == max(syllables.size(), round(newDurationMs / 10.0)) with minimum 1cs per
+// syllable using largest-remainder rounding. Preserves per-syllable tag types and scales \kt offsets.
+[[nodiscard]] std::vector<KaraokeSyllable> scaleKaraokeSyllablesToDuration(
+    const std::vector<KaraokeSyllable>& syllables,
+    int64_t newDurationMs
+);
 
 // Builds an ASS karaoke text line, preserving non-karaoke leading override tags (e.g. \pos, \an, \c).
 [[nodiscard]] std::string buildKaraokeAssText(
@@ -110,7 +124,7 @@ public:
     [[nodiscard]] const std::vector<std::string>& syllables() const noexcept { return m_syllables; }
     [[nodiscard]] const std::vector<AssTime>& tapTimes() const noexcept { return m_tapTimes; }
     [[nodiscard]] KaraokeTagType tagType() const noexcept { return m_tagType; }
-    void setTagType(KaraokeTagType tagType) noexcept { m_tagType = tagType; }
+    void setTagType(KaraokeTagType tagType) noexcept;
 
     // Stamps next syllable beat at `playhead`.
     // If playhead is earlier than previous taps, cleanly rewinds taps >= playhead instead of clamping to +10ms.
@@ -158,6 +172,8 @@ private:
     bool m_anchoredStart{false};
     std::string m_originalRawAssText;
     std::vector<std::string> m_syllables;
+    std::vector<KaraokeTagType> m_syllableTagTypes;
+    std::vector<int> m_syllableStartOffsetsCs;
     std::vector<AssTime> m_tapTimes;
     AssTime m_lineStart{0};
     AssTime m_lineEnd{0};

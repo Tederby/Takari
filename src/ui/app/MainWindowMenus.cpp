@@ -411,6 +411,12 @@ void MainWindow::setupMenusAndToolbar() {
         addDockToggleAction(entry.dock);
     }
     windowMenu->addSeparator();
+    auto* cmdPaletteAct = windowMenu->addAction(QStringLiteral("Command &Palette..."), this, &MainWindow::openCommandPalette);
+    cmdPaletteAct->setShortcuts({
+        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P),
+        QKeySequence(Qt::Key_F1)
+    });
+    cmdPaletteAct->setShortcutContext(Qt::WindowShortcut);
     m_hoverMaximizeAct = windowMenu->addAction(QStringLiteral("&Maximize / Restore Panel Under Cursor"), this, &MainWindow::toggleMaximizePanelUnderCursor);
     windowMenu->addAction(QStringLiteral("&Reset Current Workspace Layout"), this, &MainWindow::resetActiveWorkspaceLayout);
 

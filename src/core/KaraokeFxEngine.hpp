@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,12 +54,17 @@ inline constexpr std::string_view kTakariKaraSourceEffectTag = "karaoke";
 
 [[nodiscard]] bool eventHasKaraokeTags(std::string_view rawAssText) noexcept;
 
+// Pure C++20 text advance callback (keeps src/core free of Qt and libass headers).
+// Returns syllable width in PlayRes pixels, or <= 0 to fall back to the built-in estimator.
+using TextMetricsCallback = std::function<double(std::string_view text, const AssStyle& style)>;
+
 // Generates eye-candy multi-layer ASS FX lines for specified timed karaoke row(s) (or all karaoke rows if empty).
 // Original timed lines are preserved safely as Comment lines with Effect="karaoke" so Revert restores them verbatim.
 [[nodiscard]] KaraokeFxResult generateKaraokeFx(
     AssDocument& doc,
     const std::vector<size_t>& sourceRows,
-    const KaraokeFxConfig& config
+    const KaraokeFxConfig& config,
+    const TextMetricsCallback& textMetrics = {}
 );
 
 // Removes all `Effect == "takari-fx"` generated lines and restores Comment `Effect == "karaoke"` lines back to Dialogue.

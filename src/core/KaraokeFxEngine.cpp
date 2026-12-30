@@ -112,7 +112,8 @@ size_t revertKaraokeFx(AssDocument& doc) {
 KaraokeFxResult generateKaraokeFx(
     AssDocument& doc,
     const std::vector<size_t>& sourceRows,
-    const KaraokeFxConfig& config
+    const KaraokeFxConfig& config,
+    const TextMetricsCallback& textMetrics
 ) {
     KaraokeFxResult res;
     const auto [resX, resY] = resolvePlayRes(doc);
@@ -280,11 +281,26 @@ KaraokeFxResult generateKaraokeFx(
         }
 
         // Per-syllable animated fansub presets (FansubPopBounce, FloatDriftOpEd, SlideCascade)
+        AssStyle effectiveStyle = st ? *st : AssStyle{};
+        if (const auto fn = rt.fontName()) effectiveStyle.fontName = *fn;
+        if (const auto fs = rt.fontSize()) effectiveStyle.fontSize = *fs;
+        if (const auto b = rt.bold()) effectiveStyle.bold = *b;
+        if (const auto it = rt.italic()) effectiveStyle.italic = *it;
+        if (const auto u = rt.underline()) effectiveStyle.underline = *u;
+        if (const auto s = rt.strikeout()) effectiveStyle.strikeOut = *s;
+        if (const auto sp = rt.spacing()) effectiveStyle.spacing = *sp;
+
         std::vector<double> widths;
         widths.reserve(syls.size());
         double totalWidth = 0.0;
         for (const auto& s : syls) {
-            const double w = estimateSyllableAdvancePx(s.text, fontSize);
+            double w = 0.0;
+            if (textMetrics) {
+                w = textMetrics(s.text, effectiveStyle);
+            }
+            if (w <= 0.0) {
+                w = estimateSyllableAdvancePx(s.text, fontSize);
+            }
             widths.push_back(w);
             totalWidth += w;
         }

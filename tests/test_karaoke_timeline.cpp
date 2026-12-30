@@ -2,6 +2,7 @@
 #include "core/AudioSyncAnalyzer.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeEngine.hpp"
+#include "core/KaraokeFxEngine.hpp"
 #include "core/TimelineOps.hpp"
 
 #include <gtest/gtest.h>
@@ -861,3 +862,140 @@ TEST(AudioSyncAnalyzerTest, MelBinFrequencyMappingMonotonicAndBounded) {
     EXPECT_LT(hzToSpectrogramNormY(2000.0, kMinHz, kMaxHz), hzToSpectrogramNormY(4000.0, kMinHz, kMaxHz));
     EXPECT_LT(hzToSpectrogramNormY(4000.0, kMinHz, kMaxHz), hzToSpectrogramNormY(8000.0, kMinHz, kMaxHz));
 }
+
+TEST(KaraokeEngineTest, MixedTagTypesRoundTripAndKtAbsoluteOffset) {
+    // 1. Mixed \k / \kf / \K / \ko round-trip through parse -> loadTimedSyllables -> buildAssText
+    const std::string mixed = "{\\an2\\k15}Fu{\\kf25}ke{\\K30}ba {\\ko20}a{\\kf10}o";
+    const auto parsed = parseKaraokeSyllables(mixed);
+    ASSERT_EQ(parsed.size(), 5u);
+    EXPECT_EQ(parsed[0].tagType, KaraokeTagType::K);
+    EXPECT_EQ(parsed[1].tagType, KaraokeTagType::Kf);
+    EXPECT_EQ(parsed[2].tagType, KaraokeTagType::KCap);
+    EXPECT_EQ(parsed[3].tagType, KaraokeTagType::Ko);
+    EXPECT_EQ(parsed[4].tagType, KaraokeTagType::Kf);
+
+    KaraokeTapSession session;
+    session.loadTimedSyllables(mixed, parsed, AssTime(1000), AssTime(2000));
+    ASSERT_TRUE(session.isActive());
+    EXPECT_EQ(session.buildAssText(), mixed);
+
+    // 2. \kt<cs> sets an absolute start offset from line start rather than additive duration
+    const std::string ktLine = "{\\kt50\\kf20}Fu{\\kf30}ke";
+    const auto ktParsed = parseKaraokeSyllables(ktLine);
+    ASSERT_EQ(ktParsed.size(), 2u);
+    EXPECT_EQ(ktParsed[0].tagType, KaraokeTagType::Kf);
+    EXPECT_EQ(ktParsed[0].startOffsetCs, 50);
+    EXPECT_EQ(ktParsed[0].durationCs, 20);
+    EXPECT_EQ(ktParsed[1].startOffsetCs, -1);
+    EXPECT_EQ(ktParsed[1].durationCs, 30);
+
+    KaraokeTapSession ktSession;
+    ktSession.loadTimedSyllables(ktLine, ktParsed, AssTime(1000), AssTime(2500));
+    ASSERT_EQ(ktSession.tapTimes().size(), 3u);
+    EXPECT_EQ(ktSession.tapTimes()[0], AssTime(1500)); // 1000ms + 50cs (absolute offset)
+    EXPECT_EQ(ktSession.tapTimes()[1], AssTime(1700)); // 1500ms + 20cs
+    EXPECT_EQ(ktSession.tapTimes()[2], AssTime(2000)); // 1700ms + 30cs
+    EXPECT_EQ(ktSession.buildAssText(), ktLine);
+}
+
+TEST(KaraokeEngineTest, FuriganaSafeInlineSplit) {
+    // Pure furigana pair is unsplittable (returns 0 and rejects splitSyllableAt inside pipe pair)
+    EXPECT_EQ(furiganaSafeSplitOffset("漢字|かんじ"), 0u);
+    EXPECT_EQ(furiganaSafeSplitOffset("風|かぜ"), 0u);
+
+    // Mixed token with whitespace boundary splits cleanly outside the furigana pair
+    const std::string mixedTok = "の 漢字|かんじ";
+    const size_t safeOff = furiganaSafeSplitOffset(mixedTok);
+    EXPECT_GT(safeOff, 0u);
+    EXPECT_LT(safeOff, mixedTok.size());
+    EXPECT_EQ(mixedTok.substr(safeOff).find('|') != std::string::npos, true);
+
+    KaraokeTapSession session;
+    session.loadTimedSyllables(
+        "{\\kf40}漢字|かんじ{\\kf30}の",
+        parseKaraokeSyllables("{\\kf40}漢字|かんじ{\\kf30}の"),
+        AssTime(1000),
+        AssTime(1700)
+    );
+    // Attempting to split inside "漢字|かんじ" must fail without mutating the token
+    EXPECT_FALSE(session.splitSyllableAt(0, 3));
+    EXPECT_FALSE(session.splitSyllableAt(0, 7));
+    EXPECT_EQ(session.syllableCount(), 2u);
+    EXPECT_EQ(session.syllables()[0], "漢字|かんじ");
+}
+
+TEST(KaraokeEngineTest, ScaleKaraokeSyllablesConservesCentisecondsAndRateStretch) {
+    const std::vector<KaraokeSyllable> syls = {
+        {"Fu", 13, KaraokeTagType::K},
+        {"ke", 27, KaraokeTagType::Kf},
+        {"ba", 40, KaraokeTagType::Ko},
+        {"!", 10, KaraokeTagType::KCap},
+    };
+
+    // Scale up to 1730ms -> exact target 173cs
+    const auto up = scaleKaraokeSyllablesToDuration(syls, 1730);
+    ASSERT_EQ(up.size(), syls.size());
+    int upSum = 0;
+    for (size_t i = 0; i < up.size(); ++i) {
+        EXPECT_GE(up[i].durationCs, 1);
+        EXPECT_EQ(up[i].tagType, syls[i].tagType);
+        upSum += up[i].durationCs;
+    }
+    EXPECT_EQ(upSum, 173);
+
+    // Extreme compression to 20ms -> clamped to min 1cs per syllable (4cs total)
+    const auto clamped = scaleKaraokeSyllablesToDuration(syls, 20);
+    ASSERT_EQ(clamped.size(), 4u);
+    int clampedSum = 0;
+    for (const auto& s : clamped) {
+        EXPECT_EQ(s.durationCs, 1);
+        clampedSum += s.durationCs;
+    }
+    EXPECT_EQ(clampedSum, 4);
+
+    // rateStretchEvent updates clip bounds AND scales embedded karaoke tags proportionally
+    auto doc = AssDocument::createDefault();
+    AssEvent ev = doc.eventAt(0);
+    ev.start = AssTime(1000);
+    ev.end = AssTime(2000);
+    ev.text = "{\\k25}Fu{\\kf50}ke{\\ko25}ba";
+    doc.setEvent(0, ev);
+
+    const auto stretchRes = rateStretchEvent(doc, 0, AssTime(1000), AssTime(3000));
+    ASSERT_TRUE(stretchRes.changed);
+    const auto stretchedSyls = parseKaraokeSyllables(doc.eventAt(0).text);
+    ASSERT_EQ(stretchedSyls.size(), 3u);
+    EXPECT_EQ(stretchedSyls[0].durationCs, 50);
+    EXPECT_EQ(stretchedSyls[0].tagType, KaraokeTagType::K);
+    EXPECT_EQ(stretchedSyls[1].durationCs, 100);
+    EXPECT_EQ(stretchedSyls[1].tagType, KaraokeTagType::Kf);
+    EXPECT_EQ(stretchedSyls[2].durationCs, 50);
+    EXPECT_EQ(stretchedSyls[2].tagType, KaraokeTagType::Ko);
+}
+
+TEST(KaraokeFxEngineTest, CustomTextMetricsCallbackOverridesSyllablePositions) {
+    auto doc = AssDocument::createDefault();
+    AssEvent ev = doc.eventAt(0);
+    ev.start = AssTime(1000);
+    ev.end = AssTime(2200);
+    ev.text = "{\\kf40}A{\\kf40}B";
+    doc.setEvent(0, ev);
+
+    KaraokeFxConfig cfg;
+    cfg.preset = KaraokeFxPreset::FansubPopBounce;
+    cfg.positionSlot = KaraokePositionSlot::BottomDefault;
+
+    int callCount = 0;
+    TextMetricsCallback cb = [&](std::string_view text, const AssStyle&) -> double {
+        ++callCount;
+        return (text == "A") ? 100.0 : 300.0; // Total = 400px -> centerX=960 => left=760; A@810, B@1010
+    };
+
+    const auto res = generateKaraokeFx(doc, {0}, cfg, cb);
+    ASSERT_TRUE(res.changed);
+    EXPECT_EQ(callCount, 2);
+    ASSERT_EQ(doc.eventCount(), 3u); // 1 archived Comment + 2 FX lines
+    EXPECT_NE(doc.eventAt(1).text.find("\\pos(810,"), std::string::npos);
+    EXPECT_NE(doc.eventAt(2).text.find("\\pos(1010,"), std::string::npos);
+}
+

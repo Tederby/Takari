@@ -16,6 +16,12 @@ enum class ScriptOrigin {
     DocumentLocal
 };
 
+enum class ScriptTrustPolicy {
+    AllowAll,
+    DenyDocumentLocal,
+    PromptOrExplicitAllow
+};
+
 struct LoadedLuaScript {
     std::string id;
     std::string filePath; // Empty for built-in scripts
@@ -40,6 +46,13 @@ public:
     [[nodiscard]] const std::vector<std::string>& autoloadDirs() const noexcept { return m_autoloadDirs; }
     [[nodiscard]] const std::vector<std::string>& userScriptDirs() const noexcept { return m_userScriptDirs; }
     [[nodiscard]] const std::vector<std::string>& includeDirs() const noexcept { return m_includeDirs; }
+
+    void setTrustPolicy(ScriptTrustPolicy policy) noexcept { m_trustPolicy = policy; }
+    [[nodiscard]] ScriptTrustPolicy trustPolicy() const noexcept { return m_trustPolicy; }
+    void setDocumentLocalTrusted(bool trusted) noexcept { m_documentLocalTrusted = trusted; }
+    [[nodiscard]] bool isDocumentLocalTrusted() const noexcept { return m_documentLocalTrusted; }
+    void explicitlyAllowScript(std::string_view filePath);
+    [[nodiscard]] bool isOriginAllowed(ScriptOrigin origin, std::string_view filePath) const;
 
     // Reloads built-in templates + all discovered disk scripts.
     void rescanAll(AutomationHost* host = nullptr);
@@ -84,7 +97,10 @@ private:
     std::vector<std::string> m_autoloadDirs;
     std::vector<std::string> m_userScriptDirs;
     std::vector<std::string> m_includeDirs;
+    std::vector<std::string> m_explicitlyAllowedPaths;
     std::vector<LoadedLuaScript> m_scripts;
+    ScriptTrustPolicy m_trustPolicy{ScriptTrustPolicy::DenyDocumentLocal};
+    bool m_documentLocalTrusted{false};
 };
 
 } // namespace aegicut::automation

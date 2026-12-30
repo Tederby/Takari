@@ -18,6 +18,7 @@ extern "C" {
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -27,6 +28,42 @@ namespace {
 
 constexpr const char* kCtxRegistryKey = "takari_run_ctx";
 constexpr const char* kCancelSentinel = "__TAKARI_USER_CANCELLED__";
+constexpr size_t kMaxLuaStateMemoryBytes = size_t{256} * 1024u * 1024u; // 256 MB per-state cap
+
+struct BoundedLuaAllocState {
+    size_t usedBytes{0};
+    size_t limitBytes{kMaxLuaStateMemoryBytes};
+};
+
+void* boundedLuaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
+    auto* st = static_cast<BoundedLuaAllocState*>(ud);
+    if (nsize == 0) {
+        if (ptr != nullptr) {
+            std::free(ptr);
+            if (st != nullptr) {
+                st->usedBytes = (st->usedBytes >= osize) ? (st->usedBytes - osize) : 0;
+            }
+        }
+        return nullptr;
+    }
+
+    const size_t currentUsed = (st != nullptr) ? st->usedBytes : 0;
+    const size_t accountedOld = (ptr != nullptr) ? osize : 0;
+    const size_t baseAfterFree = (currentUsed >= accountedOld) ? (currentUsed - accountedOld) : 0;
+    if (st != nullptr && (baseAfterFree > st->limitBytes || nsize > st->limitBytes - baseAfterFree)) {
+        return nullptr;
+    }
+
+    void* next = std::realloc(ptr, nsize);
+    if (next != nullptr && st != nullptr) {
+        st->usedBytes = baseAfterFree + nsize;
+    }
+    return next;
+}
+
+lua_State* createBoundedLuaState(BoundedLuaAllocState& allocState) {
+    return lua_newstate(&boundedLuaAlloc, &allocState);
+}
 
 struct RegisteredMacro {
     std::string name;
@@ -2053,7 +2090,8 @@ aegisub.register_macro(script_name, script_description, regex_replace_macro)
 
 LuaScriptMetadata inspectLuaScript(std::string_view scriptSource, const LuaRunOptions& options) {
     LuaScriptMetadata meta;
-    lua_State* L = luaL_newstate();
+    BoundedLuaAllocState allocState;
+    lua_State* L = createBoundedLuaState(allocState);
     if (!L) {
         meta.errorMessage = "Failed to allocate LuaJIT VM state.";
         return meta;
@@ -2127,7 +2165,8 @@ LuaValidationResult validateLuaMacro(
     const LuaRunOptions& options
 ) {
     LuaValidationResult out;
-    lua_State* L = luaL_newstate();
+    BoundedLuaAllocState allocState;
+    lua_State* L = createBoundedLuaState(allocState);
     if (!L) {
         out.enabled = false;
         out.errorMessage = "Failed to allocate LuaJIT VM state.";
@@ -2212,7 +2251,8 @@ LuaExecutionResult runLuaScript(
 ) {
     const auto t0 = std::chrono::steady_clock::now();
     LuaExecutionResult result;
-    lua_State* L = luaL_newstate();
+    BoundedLuaAllocState allocState;
+    lua_State* L = createBoundedLuaState(allocState);
     if (!L) {
         result.errorMessage = "Failed to allocate LuaJIT VM state.";
         return result;
@@ -2394,7 +2434,8 @@ LuaExecutionResult runLuaFilter(
 ) {
     const auto t0 = std::chrono::steady_clock::now();
     LuaExecutionResult result;
-    lua_State* L = luaL_newstate();
+    BoundedLuaAllocState allocState;
+    lua_State* L = createBoundedLuaState(allocState);
     if (!L) {
         result.errorMessage = "Failed to allocate LuaJIT VM state.";
         return result;

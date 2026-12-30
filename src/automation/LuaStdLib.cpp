@@ -41,6 +41,10 @@ std::filesystem::path utf8ToPath(std::string_view utf8) {
     return core::pathFromUtf8(utf8);
 }
 
+bool containsNullByte(std::string_view s) noexcept {
+    return s.find('\0') != std::string_view::npos;
+}
+
 std::optional<std::string> readTextFileUtf8(const std::filesystem::path& p) {
     std::ifstream ifs(p, std::ios::binary);
     if (!ifs.is_open()) {
@@ -49,12 +53,9 @@ std::optional<std::string> readTextFileUtf8(const std::filesystem::path& p) {
     std::ostringstream oss;
     oss << ifs.rdbuf();
     std::string content = oss.str();
-    // Strip UTF-8 BOM if present
-    if (content.size() >= 3 &&
-        static_cast<unsigned char>(content[0]) == 0xEF &&
-        static_cast<unsigned char>(content[1]) == 0xBB &&
-        static_cast<unsigned char>(content[2]) == 0xBF) {
-        content.erase(0, 3);
+    const std::string_view stripped = core::stripUtf8Bom(content);
+    if (stripped.size() != content.size()) {
+        content.erase(0, content.size() - stripped.size());
     }
     return content;
 }
@@ -777,6 +778,9 @@ std::vector<std::string> getIncludePaths(lua_State* L) {
 }
 
 std::optional<std::string> resolveIncludeSource(lua_State* L, std::string_view filename) {
+    if (filename.empty() || containsNullByte(filename)) {
+        return std::nullopt;
+    }
     // 1. Check disk include search paths first so users can override bundled modules
     // Reject absolute paths or parent-directory traversal so untrusted scripts stay inside includePaths
     const auto relPath = utf8ToPath(filename);
@@ -792,7 +796,7 @@ std::optional<std::string> resolveIncludeSource(lua_State* L, std::string_view f
     if (safeRelative) {
         const auto paths = getIncludePaths(L);
         for (const auto& dir : paths) {
-            if (dir.empty()) continue;
+            if (dir.empty() || containsNullByte(dir)) continue;
             std::error_code ec;
             const auto baseCanon = std::filesystem::weakly_canonical(utf8ToPath(dir), ec);
             if (ec) continue;
@@ -814,7 +818,11 @@ std::optional<std::string> resolveIncludeSource(lua_State* L, std::string_view f
 int luaInclude(lua_State* L) {
     size_t len = 0;
     const char* rawName = luaL_checklstring(L, 1, &len);
-    const std::string filename(rawName, len);
+    const std::string_view filenameView(rawName, len);
+    if (containsNullByte(filenameView)) {
+        return luaL_error(L, "Lua include path rejected: embedded null byte");
+    }
+    const std::string filename(filenameView);
 
     const auto src = resolveIncludeSource(L, filename);
     if (!src) {
@@ -837,7 +845,13 @@ int luaInclude(lua_State* L) {
 int luaRequireIncludeSearcher(lua_State* L) {
     size_t len = 0;
     const char* rawMod = luaL_checklstring(L, 1, &len);
-    std::string modName(rawMod, len);
+    const std::string_view modView(rawMod, len);
+    if (containsNullByte(modView)) {
+        const std::string msg = "\n\tinvalid module name (embedded null byte rejected)";
+        lua_pushlstring(L, msg.data(), msg.size());
+        return 1;
+    }
+    std::string modName(modView);
 
     // Convert dotted module name to relative path ("foo.bar" -> "foo/bar.lua")
     std::string relPath = modName;
@@ -979,6 +993,25 @@ void registerAutomationStdLib(
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
+
+    // Wrap global require() so embedded null bytes are rejected before LuaJIT's C-string truncation.
+    lua_getglobal(L, "require");
+    if (lua_isfunction(L, -1)) {
+        lua_pushcclosure(L, [](lua_State* state) -> int {
+            size_t len = 0;
+            const char* rawMod = luaL_checklstring(state, 1, &len);
+            if (containsNullByte(std::string_view(rawMod, len))) {
+                return luaL_error(state, "Lua require module name rejected: embedded null byte");
+            }
+            lua_pushvalue(state, lua_upvalueindex(1));
+            lua_insert(state, 1);
+            lua_call(state, lua_gettop(state) - 1, LUA_MULTRET);
+            return lua_gettop(state);
+        }, 1);
+        lua_setglobal(L, "require");
+    } else {
+        lua_pop(L, 1);
+    }
 
     // Ensure ipairs(subs) invokes __ipairs metamethod even without LUAJIT_ENABLE_LUA52COMPAT
     if (luaL_loadbuffer(L, kIpairsBootstrapLua.data(), kIpairsBootstrapLua.size(), "@takari_ipairs") == 0) {

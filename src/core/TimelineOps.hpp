@@ -101,6 +101,16 @@ struct TimelineOpResult {
     bool rippleAllUnlockedLayers = false
 );
 
+// Rate Stretch (R / Alt+Edge Drag):
+// Resizes event[row] to [newStart..newEnd] (clamped to >= 10ms) and, when the event contains
+// timed karaoke tags, proportionally scales every syllable duration via scaleKaraokeSyllablesToDuration().
+[[nodiscard]] TimelineOpResult rateStretchEvent(
+    AssDocument& doc,
+    size_t row,
+    AssTime newStart,
+    AssTime newEnd
+);
+
 // Premiere Pro Slide Tool (U):
 // Slides `row` by `deltaMs` while trimming the immediately preceding clip's end and
 // immediately following clip's start on the same layer to compensate (clamped to >= 10ms).

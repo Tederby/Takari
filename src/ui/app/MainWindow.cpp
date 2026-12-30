@@ -168,6 +168,33 @@ MainWindow::MainWindow(QWidget* parent)
 
     setupDockWorkspace();
     setupMenusAndToolbar();
+
+    m_keymapProfileChip = new QPushButton(this);
+    m_keymapProfileChip->setObjectName(QStringLiteral("KeymapProfileChip"));
+    m_keymapProfileChip->setFlat(true);
+    m_keymapProfileChip->setCursor(Qt::PointingHandCursor);
+    m_keymapProfileChip->setFocusPolicy(Qt::NoFocus);
+    m_keymapProfileChip->setStyleSheet(QStringLiteral(
+        "QPushButton#KeymapProfileChip { padding: 1px 6px; font-size: 11px; border: 1px solid #3c4252; border-radius: 3px; }"
+        "QPushButton#KeymapProfileChip:hover { background-color: #2c3140; }"
+    ));
+    m_keymapProfileChip->setText(
+        m_keymap.profile() == KeymapProfile::AegisubClassic
+            ? QStringLiteral("Keymap: AegisubClassic")
+            : QStringLiteral("Keymap: PremiereNLE")
+    );
+    m_keymapProfileChip->setToolTip(
+        QStringLiteral("Active profile: %1 — click to switch profile")
+            .arg(m_keymap.profileDisplayName())
+    );
+    connect(m_keymapProfileChip, &QPushButton::clicked, this, [this]() {
+        const KeymapProfile next = (m_keymap.profile() == KeymapProfile::PremiereDefault)
+                                       ? KeymapProfile::AegisubClassic
+                                       : KeymapProfile::PremiereDefault;
+        setKeymapProfile(next);
+    });
+    statusBar()->addPermanentWidget(m_keymapProfileChip);
+
     initAutomationSubsystem();
     loadSessionSettings();
 
@@ -519,6 +546,22 @@ void MainWindow::setupDockWorkspace() {
     m_luaStudioDock->setTitleBarWidget(m_luaStudioTitleBar);
     m_luaStudioDock->setWidget(m_luaStudioPanel);
     configureDock(m_luaStudioDock, m_luaStudioTitleBar, "LuaStudioDock", 300, 120);
+
+    // Dockable History panel (QUndoView) — hidden by default in all 5 compact workspaces
+    m_historyView = new QUndoView(m_undoStack, this);
+    m_historyView->setEmptyLabel(QStringLiteral("(Initial State)"));
+    m_historyDock = new QDockWidget(QStringLiteral("History"), this);
+    m_historyTitleBar = new TakariDockTitleBar(QStringLiteral("History"), m_historyDock);
+    m_historyDock->setTitleBarWidget(m_historyTitleBar);
+    m_historyDock->setWidget(m_historyView);
+    configureDock(m_historyDock, m_historyTitleBar, "HistoryDock", 220, 100);
+    addDockWidget(Qt::RightDockWidgetArea, m_historyDock);
+    m_historyDock->hide();
+    connect(m_historyDock->toggleViewAction(), &QAction::triggered, this, [this](bool checked) {
+        if (checked && dockWidgetArea(m_historyDock) == Qt::NoDockWidgetArea && !m_historyDock->isFloating()) {
+            addDockWidget(Qt::RightDockWidgetArea, m_historyDock);
+        }
+    });
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
@@ -1006,6 +1049,201 @@ void MainWindow::updateWindowTitle() {
     } else {
         setWindowTitle(QStringLiteral("%1%2 - Takari").arg(name, dirtyMark));
     }
+}
+
+// ---------------- Command Palette (WO-05) ----------------
+
+std::vector<CommandPaletteItem> MainWindow::buildCommandPaletteItems() {
+    std::vector<CommandPaletteItem> items;
+    items.reserve(128);
+
+    // 1. All 5 Workspace Presets
+    const struct WorkspaceEntry {
+        WorkspacePreset preset;
+        const char* label;
+    } workspaces[] = {
+        {WorkspacePreset::Subtitling, "Workspace: Subtitling (Default)"},
+        {WorkspacePreset::AudioSync, "Workspace: Audio & Sync"},
+        {WorkspacePreset::Typesetting, "Workspace: Typesetting"},
+        {WorkspacePreset::Lua, "Workspace: Lua & FX"},
+        {WorkspacePreset::Review, "Workspace: Review & Export"},
+    };
+    for (const auto& ws : workspaces) {
+        const WorkspacePreset preset = ws.preset;
+        items.push_back(CommandPaletteItem{
+            QStringLiteral("ws.%1").arg(workspacePresetKey(preset)),
+            QStringLiteral("Workspace"),
+            QString::fromLatin1(ws.label),
+            QString(),
+            QString(),
+            [this, preset]() { setWorkspacePreset(preset, true); }
+        });
+    }
+
+    // 2. All unified AppTools
+    for (const auto& meta : allAppToolMeta()) {
+        const AppTool tool = meta.tool;
+        items.push_back(CommandPaletteItem{
+            QStringLiteral("tool.%1").arg(QString::fromLatin1(meta.id)),
+            QStringLiteral("Tool"),
+            QStringLiteral("Tool: %1").arg(QString::fromLatin1(meta.label)),
+            QString::fromLatin1(meta.tooltip),
+            QString::fromLatin1(meta.defaultShortcut),
+            [this, tool]() { setActiveTool(tool); }
+        });
+    }
+
+    // 3. ShortcutActions (with active keymap hints)
+    const struct ShortcutEntry {
+        ShortcutAction action;
+        const char* id;
+        const char* title;
+    } shortcutEntries[] = {
+        {ShortcutAction::PlayPause, "play_pause", "Play / Pause"},
+        {ShortcutAction::PlayPauseWhileTyping, "play_pause_typing", "Play / Pause While Typing"},
+        {ShortcutAction::CommitAndNextWhileTyping, "commit_next_typing", "Commit & Next Subtitle"},
+        {ShortcutAction::ShuttleReverse, "shuttle_rev", "Shuttle Reverse (J)"},
+        {ShortcutAction::ShuttleStop, "shuttle_stop", "Shuttle Stop (K)"},
+        {ShortcutAction::ShuttleForward, "shuttle_fwd", "Shuttle Forward (L)"},
+        {ShortcutAction::ShuttleSlowReverse, "shuttle_slow_rev", "Shuttle Slow Reverse"},
+        {ShortcutAction::ShuttleSlowForward, "shuttle_slow_fwd", "Shuttle Slow Forward"},
+        {ShortcutAction::StepBack1, "step_back_1", "Step Back 1 Frame"},
+        {ShortcutAction::StepForward1, "step_fwd_1", "Step Forward 1 Frame"},
+        {ShortcutAction::StepBack5, "step_back_5", "Step Back 5 Frames"},
+        {ShortcutAction::StepForward5, "step_fwd_5", "Step Forward 5 Frames"},
+        {ShortcutAction::PrevEditPoint, "prev_edit", "Previous Edit Point"},
+        {ShortcutAction::NextEditPoint, "next_edit", "Next Edit Point"},
+        {ShortcutAction::GoToStart, "go_start", "Go to Start"},
+        {ShortcutAction::GoToEnd, "go_end", "Go to End"},
+        {ShortcutAction::ToolSelect, "sc_tool_select", "Select Tool"},
+        {ShortcutAction::ToolTrackSelect, "sc_tool_track_fwd", "Track Select Forward Tool"},
+        {ShortcutAction::ToolTrackSelectBackward, "sc_tool_track_back", "Track Select Backward Tool"},
+        {ShortcutAction::ToolRippleEdit, "sc_tool_ripple", "Ripple Edit Tool"},
+        {ShortcutAction::ToolRollingEdit, "sc_tool_rolling", "Rolling Edit Tool"},
+        {ShortcutAction::ToolRazor, "sc_tool_razor", "Razor Tool"},
+        {ShortcutAction::ToolSlide, "sc_tool_slide", "Slide Tool"},
+        {ShortcutAction::ToolVisualPosition, "sc_tool_pos", "Visual Position / Move Tool"},
+        {ShortcutAction::ToolVisualScale, "sc_tool_scale", "Visual Scale Tool"},
+        {ShortcutAction::ToolVisualRotateOrigin, "sc_tool_rot", "Visual Rotate / Origin Tool"},
+        {ShortcutAction::ToolVisualRectClip, "sc_tool_clip", "Visual Rect Clip Tool"},
+        {ShortcutAction::ToolVisualEyedropper, "sc_tool_eyedropper", "Visual Eyedropper Tool"},
+        {ShortcutAction::ToolHand, "sc_tool_hand", "Hand Pan Tool"},
+        {ShortcutAction::ToolZoom, "sc_tool_zoom", "Zoom Tool"},
+        {ShortcutAction::ToggleSnap, "toggle_snap", "Toggle Snapping"},
+        {ShortcutAction::ToggleAudioScrubbing, "toggle_audio_scrub", "Toggle Audio Scrubbing"},
+        {ShortcutAction::SelectClipAtPlayhead, "select_at_playhead", "Select Clip at Playhead"},
+        {ShortcutAction::AddMarker, "add_marker", "Add Marker at Playhead"},
+        {ShortcutAction::KaraokeTap, "karaoke_tap", "Tap Karaoke Syllable"},
+        {ShortcutAction::KaraokeFinalize, "karaoke_finalize", "Finalize Karaoke Line"},
+        {ShortcutAction::NextMarker, "next_marker", "Go to Next Marker"},
+        {ShortcutAction::TrimStart, "trim_start", "Trim Start at Playhead"},
+        {ShortcutAction::TrimEnd, "trim_end", "Trim End at Playhead"},
+        {ShortcutAction::ToggleComment, "toggle_comment", "Toggle Comment / Enable"},
+        {ShortcutAction::DeleteSelected, "delete_selected", "Delete Selected Subtitle"},
+        {ShortcutAction::RippleDelete, "ripple_delete", "Ripple Delete Selected"},
+        {ShortcutAction::SelectAll, "select_all", "Select All Subtitles"},
+        {ShortcutAction::NudgeLeft1, "nudge_l1", "Nudge Left 1 Frame"},
+        {ShortcutAction::NudgeRight1, "nudge_r1", "Nudge Right 1 Frame"},
+        {ShortcutAction::NudgeLeft5, "nudge_l5", "Nudge Left 5 Frames"},
+        {ShortcutAction::NudgeRight5, "nudge_r5", "Nudge Right 5 Frames"},
+        {ShortcutAction::LayerUp, "layer_up", "Move to Layer Up"},
+        {ShortcutAction::LayerDown, "layer_down", "Move to Layer Down"},
+        {ShortcutAction::SetLoopIn, "loop_in", "Set Loop In"},
+        {ShortcutAction::SetLoopOut, "loop_out", "Set Loop Out"},
+        {ShortcutAction::JumpLoopIn, "jump_loop_in", "Jump to Loop In"},
+        {ShortcutAction::JumpLoopOut, "jump_loop_out", "Jump to Loop Out"},
+        {ShortcutAction::ClearLoop, "clear_loop", "Clear Loop Range"},
+        {ShortcutAction::ZoomIn, "zoom_in", "Timeline Zoom In"},
+        {ShortcutAction::ZoomOut, "zoom_out", "Timeline Zoom Out"},
+        {ShortcutAction::ZoomFit, "zoom_fit", "Timeline Zoom to Fit"},
+        {ShortcutAction::HoverMaximizePanel, "hover_max", "Maximize / Restore Panel Under Cursor"},
+        {ShortcutAction::VideoJumpStart, "jump_line_start", "Jump Video to Line Start"},
+        {ShortcutAction::VideoJumpEnd, "jump_line_end", "Jump Video to Line End"},
+        {ShortcutAction::SnapStartToVideo, "snap_start_video", "Snap Start to Video Frame"},
+        {ShortcutAction::SnapEndToVideo, "snap_end_video", "Snap End to Video Frame"},
+        {ShortcutAction::AegisubPlaySelection, "aeg_play_sel", "Aegisub: Play Selection"},
+        {ShortcutAction::AegisubPlayBeforeStart, "aeg_play_before", "Aegisub: Play Before Start"},
+        {ShortcutAction::AegisubPlayAfterEnd, "aeg_play_after", "Aegisub: Play After End"},
+        {ShortcutAction::AegisubCommitAndNext, "aeg_commit_next", "Aegisub: Commit and Next"},
+    };
+    for (const auto& sc : shortcutEntries) {
+        const ShortcutAction action = sc.action;
+        items.push_back(CommandPaletteItem{
+            QStringLiteral("sc.%1").arg(QString::fromLatin1(sc.id)),
+            QStringLiteral("Shortcut"),
+            QString::fromLatin1(sc.title),
+            QString(),
+            m_keymap.shortcutHint(action),
+            [this, action]() { executeShortcutAction(action); }
+        });
+    }
+
+    // 4. Dialogs & key menu actions
+    items.push_back({QStringLiteral("dlg.style_manager"), QStringLiteral("Dialog"), QStringLiteral("Style Manager..."), QString(), QString(), [this]() { openStyleManagerDialog(); }});
+    items.push_back({QStringLiteral("dlg.find_replace"), QStringLiteral("Dialog"), QStringLiteral("Find & Replace..."), QString(), QStringLiteral("Ctrl+H"), [this]() { openFindReplaceDialog(); }});
+    items.push_back({QStringLiteral("dlg.shift_times"), QStringLiteral("Dialog"), QStringLiteral("Shift Times..."), QString(), QStringLiteral("Ctrl+Shift+T"), [this]() { openTimingToolsDialog(TimingToolsDialog::ModeTab::ShiftTimes); }});
+    items.push_back({QStringLiteral("dlg.post_processor"), QStringLiteral("Dialog"), QStringLiteral("Timing Post-Processor..."), QString(), QString(), [this]() { openTimingToolsDialog(TimingToolsDialog::ModeTab::PostProcessor); }});
+    items.push_back({QStringLiteral("dlg.script_props"), QStringLiteral("Dialog"), QStringLiteral("Script Properties & Resample..."), QString(), QString(), [this]() { openScriptPropertiesDialog(); }});
+    items.push_back({QStringLiteral("dlg.video_export"), QStringLiteral("Dialog"), QStringLiteral("Render Hardsub / Mux MKV Video..."), QString(), QString(), [this]() { openVideoExportDialog(); }});
+    items.push_back({QStringLiteral("dlg.lua_studio"), QStringLiteral("Dialog"), QStringLiteral("Lua Studio & Automation..."), QString(), QString(), [this]() { openLuaScriptsDialog(); }});
+    items.push_back({QStringLiteral("dlg.automation_mgr"), QStringLiteral("Dialog"), QStringLiteral("Automation Manager..."), QString(), QString(), [this]() { openAutomationManagerDialog(); }});
+    items.push_back({QStringLiteral("act.new"), QStringLiteral("Action"), QStringLiteral("New Script"), QString(), QStringLiteral("Ctrl+N"), [this]() { if (maybeSaveBeforeDiscard()) newDocument(); }});
+    items.push_back({QStringLiteral("act.open_sub"), QStringLiteral("Action"), QStringLiteral("Open Subtitle..."), QString(), QStringLiteral("Ctrl+O"), [this]() { openSubtitleFileDialog(); }});
+    items.push_back({QStringLiteral("act.open_media"), QStringLiteral("Action"), QStringLiteral("Open Video / Audio..."), QString(), QStringLiteral("Ctrl+Shift+O"), [this]() { openMediaFileDialog(); }});
+    items.push_back({QStringLiteral("act.split_playhead"), QStringLiteral("Action"), QStringLiteral("Split Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+K"), [this]() { liveSplitAtPlayhead(); }});
+    items.push_back({QStringLiteral("act.insert_playhead"), QStringLiteral("Action"), QStringLiteral("Insert Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+I"), [this]() { insertLineAtPlayhead(); }});
+    items.push_back({QStringLiteral("act.duplicate"), QStringLiteral("Action"), QStringLiteral("Duplicate Selected"), QString(), QStringLiteral("Ctrl+D"), [this]() { duplicateSelectedLines(); }});
+    items.push_back({QStringLiteral("act.join"), QStringLiteral("Action"), QStringLiteral("Join Selected Lines (\\N)"), QString(), QStringLiteral("Ctrl+J"), [this]() { joinSelectedLines(QStringLiteral("\\N")); }});
+    items.push_back({QStringLiteral("act.sort"), QStringLiteral("Action"), QStringLiteral("Sort Script by Start Time"), QString(), QString(), [this]() { sortScriptByStartTime(); }});
+    items.push_back({QStringLiteral("act.keymap_premiere"), QStringLiteral("Action"), QStringLiteral("Keymap Profile: Premiere Pro (Default)"), QString(), QString(), [this]() { setKeymapProfile(KeymapProfile::PremiereDefault); }});
+    items.push_back({QStringLiteral("act.keymap_aegisub"), QStringLiteral("Action"), QStringLiteral("Keymap Profile: Aegisub Classic"), QString(), QString(), [this]() { setKeymapProfile(KeymapProfile::AegisubClassic); }});
+    items.push_back({QStringLiteral("act.reset_ws"), QStringLiteral("Action"), QStringLiteral("Reset Current Workspace Layout"), QString(), QString(), [this]() { resetActiveWorkspaceLayout(); }});
+
+    // 5. Dock toggles (including History panel & Tools panel)
+    for (const auto& entry : m_dockEntries) {
+        if (!entry.dock) {
+            continue;
+        }
+        QDockWidget* dock = entry.dock;
+        const QString title = dock->windowTitle();
+        items.push_back(CommandPaletteItem{
+            QStringLiteral("dock.%1").arg(QString::fromLatin1(entry.objectName)),
+            QStringLiteral("Panel"),
+            QStringLiteral("Toggle Panel: %1").arg(title),
+            QString(),
+            QString(),
+            [dock]() { dock->toggleViewAction()->trigger(); }
+        });
+    }
+
+    // 6. Loaded Lua automation scripts
+    for (const auto& entry : m_luaRegistry.allEnabledMacros()) {
+        const QString scriptId = QString::fromStdString(entry.scriptId);
+        const QString scriptPath = QString::fromStdString(entry.scriptPath);
+        const QString macroName = QString::fromStdString(entry.macro.name);
+        const QString displayName = QString::fromStdString(entry.scriptName);
+        items.push_back(CommandPaletteItem{
+            QStringLiteral("lua.%1.%2").arg(scriptId, macroName),
+            QStringLiteral("Lua"),
+            QStringLiteral("%1: %2").arg(displayName, macroName),
+            QString::fromStdString(entry.macro.description),
+            QString(),
+            [this, scriptId, scriptPath, macroName]() {
+                runAutomationMacro(scriptId, scriptPath, macroName);
+            }
+        });
+    }
+
+    return items;
+}
+
+void MainWindow::openCommandPalette() {
+    CommandPaletteDialog dlg(buildCommandPaletteItems(), this);
+    dlg.move(
+        geometry().center().x() - dlg.width() / 2,
+        geometry().top() + std::min(110, height() / 6)
+    );
+    dlg.exec();
 }
 
 // ---------------- Phase B Dialogs, Multi-Format I/O & Non-Destructive Karaoke FX ----------------

@@ -88,7 +88,7 @@ void KeymapRegistry::rebuildBindings() {
     if (m_profile == KeymapProfile::AegisubClassic) {
         m_hints[static_cast<int>(ShortcutAction::TrimStart)] = QStringLiteral("[");
         m_hints[static_cast<int>(ShortcutAction::TrimEnd)] = QStringLiteral("]");
-        m_hints[static_cast<int>(ShortcutAction::ToggleSnap)] = QString();
+        m_hints[static_cast<int>(ShortcutAction::ToggleSnap)] = QStringLiteral("Alt+S / Shift+N");
         m_hints[static_cast<int>(ShortcutAction::AegisubPlaySelection)] = QStringLiteral("S");
         m_hints[static_cast<int>(ShortcutAction::AegisubPlayBeforeStart)] = QStringLiteral("Q");
         m_hints[static_cast<int>(ShortcutAction::AegisubPlayAfterEnd)] = QStringLiteral("W");
@@ -173,6 +173,9 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
         if (!hasShift && key == Qt::Key_X) {
             return ShortcutAction::ClearLoop;
         }
+        if (!hasShift && key == Qt::Key_S && m_profile == KeymapProfile::AegisubClassic) {
+            return ShortcutAction::ToggleSnap;
+        }
         return std::nullopt;
     }
 
@@ -201,6 +204,11 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
                 return ShortcutAction::KaraokeFinalize;
             case Qt::Key_S:
                 return ShortcutAction::ToggleAudioScrubbing;
+            case Qt::Key_N:
+                if (m_profile == KeymapProfile::AegisubClassic) {
+                    return ShortcutAction::ToggleSnap;
+                }
+                break;
             case Qt::Key_E:
                 return ShortcutAction::ToggleComment;
             case Qt::Key_Delete:

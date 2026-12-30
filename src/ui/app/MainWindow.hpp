@@ -25,6 +25,7 @@
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/panels/TimelinePanel.hpp"
 #include "ui/panels/ToolsPanel.hpp"
+#include "ui/dialogs/CommandPaletteDialog.hpp"
 #include "ui/dialogs/TimingToolsDialog.hpp"
 
 #include <QAction>
@@ -36,10 +37,12 @@
 #include <QFileSystemWatcher>
 #include <QMainWindow>
 #include <QMenu>
+#include <QPushButton>
 #include <QStringList>
 #include <QTableView>
 #include <QTimer>
 #include <QUndoStack>
+#include <QUndoView>
 
 #include <cstdint>
 #include <optional>
@@ -146,6 +149,8 @@ public:
     void openScriptPropertiesDialog();
     void openLuaScriptsDialog();
     void openAutomationManagerDialog();
+    void openCommandPalette();
+    [[nodiscard]] std::vector<CommandPaletteItem> buildCommandPaletteItems();
     void rescanAutomationScripts();
     void runAutomationMacro(const QString& scriptId, const QString& scriptPath, const QString& macroName);
     void runLuaStudioScript(bool isPreview, bool allLines = false);
@@ -252,6 +257,9 @@ public:
     [[nodiscard]] bool hasActiveLuaPreview() const noexcept { return m_luaPreviewDoc.has_value(); }
     [[nodiscard]] WorkspaceSwitcherBar* workspaceSwitcher() const noexcept { return m_workspaceBar; }
     [[nodiscard]] QTableView* subtitleGrid() const noexcept { return m_subtitleGrid; }
+    [[nodiscard]] QUndoView* historyView() const noexcept { return m_historyView; }
+    [[nodiscard]] QDockWidget* historyDock() const noexcept { return m_historyDock; }
+    [[nodiscard]] QPushButton* keymapProfileChip() const noexcept { return m_keymapProfileChip; }
     [[nodiscard]] const QString& currentFilePath() const noexcept { return m_currentFilePath; }
 
 protected:
@@ -405,8 +413,10 @@ private:
     QAction* m_toggleSnapAct{nullptr};
     QAction* m_rippleDeleteAct{nullptr};
     QAction* m_hoverMaximizeAct{nullptr};
+    QPushButton* m_keymapProfileChip{nullptr};
 
     QWidget* m_emptyWorkspaceWidget{nullptr};
+    QUndoView* m_historyView{nullptr};
     QDockWidget* m_toolsDock{nullptr};
     QDockWidget* m_programMonitorDock{nullptr};
     QDockWidget* m_effectDock{nullptr};
@@ -418,6 +428,7 @@ private:
     QDockWidget* m_exportDock{nullptr};
     QDockWidget* m_luaLibraryDock{nullptr};
     QDockWidget* m_luaStudioDock{nullptr};
+    QDockWidget* m_historyDock{nullptr};
     TakariDockTitleBar* m_toolsTitleBar{nullptr};
     TakariDockTitleBar* m_programMonitorTitleBar{nullptr};
     TakariDockTitleBar* m_effectTitleBar{nullptr};
@@ -429,6 +440,7 @@ private:
     TakariDockTitleBar* m_exportTitleBar{nullptr};
     TakariDockTitleBar* m_luaLibraryTitleBar{nullptr};
     TakariDockTitleBar* m_luaStudioTitleBar{nullptr};
+    TakariDockTitleBar* m_historyTitleBar{nullptr};
     std::vector<DockEntry> m_dockEntries;
 };
 

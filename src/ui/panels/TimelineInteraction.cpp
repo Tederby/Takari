@@ -32,6 +32,7 @@ void TimelineCanvasWidget::cancelActiveDrag() {
     m_dragMarkerIdx = -1;
     m_dragThresholdCrossed = false;
     m_dragDuplicateOnRelease = false;
+    m_dragRateStretchOnRelease = false;
     m_dragGroupOriginals.clear();
     m_dragGroupDeltaMs = 0;
     m_dragLayerDelta = 0;
@@ -719,6 +720,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             m_dragStartPos = pos;
             m_dragThresholdCrossed = false;
             m_dragDuplicateOnRelease = (m_dragMode == DragMode::MoveClips && (mods & Qt::AltModifier) != 0);
+            m_dragRateStretchOnRelease =
+                ((m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight) &&
+                 (mods & Qt::AltModifier) != 0);
             m_dragOriginalEvent = *ev;
             m_dragAnchorMs = xToTime(pos.x());
             m_previewStartMs = ev->start.milliseconds();
@@ -1081,6 +1085,7 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             m_dragThresholdCrossed = true;
         }
+        m_dragRateStretchOnRelease = ((event->modifiers() & Qt::AltModifier) != 0);
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
         std::set<int> ignored;
@@ -1092,7 +1097,8 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         m_dragGroupDeltaMs = m_previewStartMs - m_dragOriginalEvent.start.milliseconds();
         m_activeSnapGuideMs = snappedGuide;
         m_lastDragCursorPos = pos;
-        m_dragHudText = QStringLiteral("Start %1 (%2%3s)")
+        m_dragHudText = QStringLiteral("%1 %2 (%3%4s)")
+                            .arg(m_dragRateStretchOnRelease ? QStringLiteral("Stretch Start") : QStringLiteral("Start"))
                             .arg(QString::fromStdString(core::AssTime(m_previewStartMs).toString()))
                             .arg(m_dragGroupDeltaMs >= 0 ? QStringLiteral("+") : QString())
                             .arg(static_cast<double>(m_dragGroupDeltaMs) / 1000.0, 0, 'f', 2);
@@ -1108,6 +1114,7 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             m_dragThresholdCrossed = true;
         }
+        m_dragRateStretchOnRelease = ((event->modifiers() & Qt::AltModifier) != 0);
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
         std::set<int> ignored;
@@ -1119,7 +1126,8 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         m_dragGroupDeltaMs = m_previewEndMs - m_dragOriginalEvent.end.milliseconds();
         m_activeSnapGuideMs = snappedGuide;
         m_lastDragCursorPos = pos;
-        m_dragHudText = QStringLiteral("End %1 (%2%3s)")
+        m_dragHudText = QStringLiteral("%1 %2 (%3%4s)")
+                            .arg(m_dragRateStretchOnRelease ? QStringLiteral("Stretch End") : QStringLiteral("End"))
                             .arg(QString::fromStdString(core::AssTime(m_previewEndMs).toString()))
                             .arg(m_dragGroupDeltaMs >= 0 ? QStringLiteral("+") : QString())
                             .arg(static_cast<double>(m_dragGroupDeltaMs) / 1000.0, 0, 'f', 2);
@@ -1402,34 +1410,85 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                    (m_dragMode == DragMode::TrimLeft || m_dragMode == DragMode::TrimRight) &&
                    m_dragRow >= 0 && m_model && m_undoStack) {
             if (m_dragGroupOriginals.size() > 1) {
-                std::vector<BatchEditEventsCommand::RowChange> changes;
-                changes.reserve(m_dragGroupOriginals.size());
-                for (const auto& [row, orig] : m_dragGroupOriginals) {
-                    core::AssEvent updated = orig;
-                    if (m_dragMode == DragMode::TrimLeft) {
-                        const int64_t nextStart = std::clamp<int64_t>(
-                            orig.start.milliseconds() + m_dragGroupDeltaMs,
-                            0,
-                            std::max<int64_t>(0, orig.end.milliseconds() - 10)
-                        );
-                        updated.start = core::AssTime(nextStart);
-                    } else {
-                        const int64_t nextEnd = std::max<int64_t>(
-                            orig.start.milliseconds() + 10,
-                            orig.end.milliseconds() + m_dragGroupDeltaMs
-                        );
-                        updated.end = core::AssTime(nextEnd);
+                if (m_dragRateStretchOnRelease) {
+                    core::AssDocument before = m_model->document();
+                    core::AssDocument after = before;
+                    bool anyChanged = false;
+                    for (const auto& [row, orig] : m_dragGroupOriginals) {
+                        core::AssTime nextStart = orig.start;
+                        core::AssTime nextEnd = orig.end;
+                        if (m_dragMode == DragMode::TrimLeft) {
+                            nextStart = core::AssTime(std::clamp<int64_t>(
+                                orig.start.milliseconds() + m_dragGroupDeltaMs,
+                                0,
+                                std::max<int64_t>(0, orig.end.milliseconds() - 10)
+                            ));
+                        } else {
+                            nextEnd = core::AssTime(std::max<int64_t>(
+                                orig.start.milliseconds() + 10,
+                                orig.end.milliseconds() + m_dragGroupDeltaMs
+                            ));
+                        }
+                        if (core::rateStretchEvent(after, static_cast<size_t>(row), nextStart, nextEnd).changed) {
+                            anyChanged = true;
+                        }
                     }
-                    if (updated.start != orig.start || updated.end != orig.end) {
-                        changes.push_back(BatchEditEventsCommand::RowChange{row, orig, std::move(updated)});
+                    if (anyChanged) {
+                        const size_t count = m_dragGroupOriginals.size();
+                        m_undoStack->push(new DocumentSnapshotCommand(
+                            m_model,
+                            std::move(before),
+                            std::move(after),
+                            QStringLiteral("Rate Stretch %1 Subtitle Clips").arg(count)
+                        ));
+                    }
+                } else {
+                    std::vector<BatchEditEventsCommand::RowChange> changes;
+                    changes.reserve(m_dragGroupOriginals.size());
+                    for (const auto& [row, orig] : m_dragGroupOriginals) {
+                        core::AssEvent updated = orig;
+                        if (m_dragMode == DragMode::TrimLeft) {
+                            const int64_t nextStart = std::clamp<int64_t>(
+                                orig.start.milliseconds() + m_dragGroupDeltaMs,
+                                0,
+                                std::max<int64_t>(0, orig.end.milliseconds() - 10)
+                            );
+                            updated.start = core::AssTime(nextStart);
+                        } else {
+                            const int64_t nextEnd = std::max<int64_t>(
+                                orig.start.milliseconds() + 10,
+                                orig.end.milliseconds() + m_dragGroupDeltaMs
+                            );
+                            updated.end = core::AssTime(nextEnd);
+                        }
+                        if (updated.start != orig.start || updated.end != orig.end) {
+                            changes.push_back(BatchEditEventsCommand::RowChange{row, orig, std::move(updated)});
+                        }
+                    }
+                    if (!changes.empty()) {
+                        const size_t count = changes.size();
+                        m_undoStack->push(new BatchEditEventsCommand(
+                            m_model,
+                            std::move(changes),
+                            QStringLiteral("Trim %1 Subtitle Clips").arg(count)
+                        ));
                     }
                 }
-                if (!changes.empty()) {
-                    const size_t count = changes.size();
-                    m_undoStack->push(new BatchEditEventsCommand(
+            } else if (m_dragRateStretchOnRelease) {
+                core::AssDocument before = m_model->document();
+                core::AssDocument after = before;
+                const auto res = core::rateStretchEvent(
+                    after,
+                    static_cast<size_t>(m_dragRow),
+                    core::AssTime(m_previewStartMs),
+                    core::AssTime(m_previewEndMs)
+                );
+                if (res.changed) {
+                    m_undoStack->push(new DocumentSnapshotCommand(
                         m_model,
-                        std::move(changes),
-                        QStringLiteral("Trim %1 Subtitle Clips").arg(count)
+                        std::move(before),
+                        std::move(after),
+                        QStringLiteral("Rate Stretch Subtitle Clip")
                     ));
                 }
             } else {
@@ -1456,6 +1515,7 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_dragMarkerIdx = -1;
         m_dragThresholdCrossed = false;
         m_dragDuplicateOnRelease = false;
+        m_dragRateStretchOnRelease = false;
         m_dragGroupOriginals.clear();
         m_dragGroupDeltaMs = 0;
         m_dragLayerDelta = 0;

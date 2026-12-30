@@ -1222,8 +1222,8 @@ private slots:
         MainWindow win;
         win.show();
 
-        // 1. DockEntry registry covers all 11 docks including standalone ToolsDock (hidden by default)
-        QCOMPARE(win.allDocks().size(), size_t{11});
+        // 1. DockEntry registry covers all 12 docks including standalone ToolsDock & HistoryDock (hidden by default)
+        QCOMPARE(win.allDocks().size(), size_t{12});
         QVERIFY(win.toolsPanel() != nullptr);
         auto* toolsDock = win.findChild<QDockWidget*>(QStringLiteral("ToolsDock"));
         QVERIFY(toolsDock != nullptr);
@@ -1373,6 +1373,114 @@ private slots:
                      QStringLiteral("/tmp/out.mp4"),
                      QStringLiteral("copy"))
                      .isEmpty());
+    }
+
+    void testWo05CommandPaletteShortcutGuardTagChipsAndHistoryPanel() {
+        MainWindow win;
+        win.resize(1360, 820);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. Command Palette fuzzy/initialism filtering & execution
+        QVERIFY(CommandPaletteDialog::fuzzyScore(QStringLiteral("sm"), QStringLiteral("Style Manager...")) > 0);
+        QVERIFY(CommandPaletteDialog::fuzzyScore(QStringLiteral("rzr"), QStringLiteral("Tool: Razor")) > 0);
+        QCOMPARE(CommandPaletteDialog::fuzzyScore(QStringLiteral("zzzz"), QStringLiteral("Style Manager...")), -1);
+
+        auto items = win.buildCommandPaletteItems();
+        QVERIFY(!items.empty());
+        CommandPaletteDialog palette(items, &win);
+        QVERIFY(palette.matchCount() > 20);
+        palette.setFilterText(QStringLiteral("Tool: Razor"));
+        QVERIFY(palette.matchCount() >= 1);
+        QVERIFY(palette.executeSelected());
+        QCOMPARE(win.activeTool(), AppTool::Razor);
+        win.setActiveTool(AppTool::Select);
+
+        // 2. Text-focus shortcut guard: Ctrl+D/I/K/J overridden when RawAssEditorPanel has focus
+        win.selectRow(0);
+        win.rawAssEditor()->focusTextEditor(false);
+        for (const int key : {Qt::Key_D, Qt::Key_I, Qt::Key_K, Qt::Key_J}) {
+            QKeyEvent overrideEv(QEvent::ShortcutOverride, key, Qt::ControlModifier);
+            QCoreApplication::sendEvent(win.rawAssEditor()->activeTextEdit(), &overrideEv);
+            QVERIFY2(overrideEv.isAccepted(), "Conflicting menu shortcut was not guarded during text focus");
+        }
+        // Global safe shortcuts (Undo, Save, Command Palette) remain unblocked
+        {
+            QKeyEvent cmdPalEv(QEvent::ShortcutOverride, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
+            QCoreApplication::sendEvent(win.rawAssEditor()->activeTextEdit(), &cmdPalEv);
+            QVERIFY(!cmdPalEv.isAccepted());
+
+            QKeyEvent f1Ev(QEvent::ShortcutOverride, Qt::Key_F1, Qt::NoModifier);
+            QCoreApplication::sendEvent(win.rawAssEditor()->activeTextEdit(), &f1Ev);
+            QVERIFY(!f1Ev.isAccepted());
+
+            QKeyEvent saveEv(QEvent::ShortcutOverride, Qt::Key_S, Qt::ControlModifier);
+            QCoreApplication::sendEvent(win.rawAssEditor()->activeTextEdit(), &saveEv);
+            QVERIFY(!saveEv.isAccepted());
+        }
+
+        // 3. AegisubClassic ToggleSnap binding (Alt+S / Shift+N) + status bar Keymap Profile chip
+        KeymapRegistry km;
+        km.setProfile(KeymapProfile::AegisubClassic);
+        QVERIFY(km.shortcutHint(ShortcutAction::ToggleSnap).contains(QStringLiteral("Alt+S")));
+        QVERIFY(km.shortcutHint(ShortcutAction::ToggleSnap).contains(QStringLiteral("Shift+N")));
+        QKeyEvent altS(QEvent::KeyPress, Qt::Key_S, Qt::AltModifier);
+        QKeyEvent shiftN(QEvent::KeyPress, Qt::Key_N, Qt::ShiftModifier);
+        QCOMPARE(km.resolve(&altS, false, false, false), std::optional<ShortcutAction>(ShortcutAction::ToggleSnap));
+        QCOMPARE(km.resolve(&shiftN, false, false, false), std::optional<ShortcutAction>(ShortcutAction::ToggleSnap));
+
+        QVERIFY(win.keymapProfileChip() != nullptr);
+        const KeymapProfile beforeProfile = win.keymapProfile();
+        win.keymapProfileChip()->click();
+        QVERIFY(win.keymapProfile() != beforeProfile);
+        win.keymapProfileChip()->click();
+        QCOMPARE(win.keymapProfile(), beforeProfile);
+
+        // 4. Interactive ASSA override tag chips rendering, removal (with Undo), and quick-insert
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("{\\an8\\pos(640,360)\\fad(200,200)}Hello Chips"));
+        const QStringList chips = win.rawAssEditor()->tagChipLabels();
+        QCOMPARE(chips.size(), 3);
+        QVERIFY(chips.contains(QStringLiteral("\\an8 ×")));
+        QVERIFY(chips.contains(QStringLiteral("\\pos(640,360) ×")));
+        QVERIFY(chips.contains(QStringLiteral("\\fad(200,200) ×")));
+
+        QVERIFY(win.rawAssEditor()->removeLeadingTag(QStringLiteral("an"), 0));
+        QVERIFY(!QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\an8")));
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\pos(640,360)")));
+        QCOMPARE(win.rawAssEditor()->tagChipLabels().size(), 2);
+
+        win.undoStack()->undo();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\an8")));
+        QCOMPARE(win.rawAssEditor()->tagChipLabels().size(), 3);
+
+        win.rawAssEditor()->insertQuickTag(QStringLiteral("blur"), QStringLiteral("1"));
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\blur1")));
+        QCOMPARE(win.rawAssEditor()->tagChipLabels().size(), 4);
+
+        // 5. History dock (QUndoView) registered, hidden by default, toggleable, and height <= 680 across all 5 workspaces
+        QVERIFY(win.historyDock() != nullptr);
+        QVERIFY(win.historyView() != nullptr);
+        for (const WorkspacePreset ws : {
+                 WorkspacePreset::Subtitling,
+                 WorkspacePreset::Typesetting,
+                 WorkspacePreset::AudioSync,
+                 WorkspacePreset::Lua,
+                 WorkspacePreset::Review}) {
+            win.setWorkspacePreset(ws, false);
+            QVERIFY(win.historyDock()->isHidden());
+            QVERIFY2(
+                win.minimumSizeHint().height() <= 680,
+                qPrintable(QStringLiteral("Workspace %1 minimumSizeHint().height() too tall: %2")
+                               .arg(workspacePresetName(ws))
+                               .arg(win.minimumSizeHint().height()))
+            );
+        }
+        win.setWorkspacePreset(WorkspacePreset::Subtitling, false);
+        win.historyDock()->toggleViewAction()->trigger();
+        QVERIFY(!win.historyDock()->isHidden());
+        win.historyDock()->toggleViewAction()->trigger();
+        QVERIFY(win.historyDock()->isHidden());
     }
 };
 

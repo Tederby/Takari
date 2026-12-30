@@ -42,6 +42,79 @@ int maxLineCplUtf8(std::string_view text) {
     return std::max(maxLen, cur);
 }
 
+bool isUtf8Continuation(unsigned char b) noexcept {
+    return (b & 0xC0u) == 0x80u;
+}
+
+size_t validatedUtf8SequenceLength(std::string_view utf8, size_t i) noexcept {
+    const unsigned char c0 = static_cast<unsigned char>(utf8[i]);
+    if (c0 < 0x80u) {
+        return 1;
+    }
+    if (c0 >= 0xC2u && c0 <= 0xDFu) {
+        if (i + 1 < utf8.size() && isUtf8Continuation(static_cast<unsigned char>(utf8[i + 1]))) {
+            return 2;
+        }
+        return 1;
+    }
+    if (c0 >= 0xE0u && c0 <= 0xEFu) {
+        if (i + 2 < utf8.size()) {
+            const unsigned char c1 = static_cast<unsigned char>(utf8[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(utf8[i + 2]);
+            if (isUtf8Continuation(c1) && isUtf8Continuation(c2) &&
+                !(c0 == 0xE0u && c1 < 0xA0u) &&
+                !(c0 == 0xEDu && c1 >= 0xA0u)) {
+                return 3;
+            }
+        }
+        return 1;
+    }
+    if (c0 >= 0xF0u && c0 <= 0xF4u) {
+        if (i + 3 < utf8.size()) {
+            const unsigned char c1 = static_cast<unsigned char>(utf8[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(utf8[i + 2]);
+            const unsigned char c3 = static_cast<unsigned char>(utf8[i + 3]);
+            if (isUtf8Continuation(c1) && isUtf8Continuation(c2) && isUtf8Continuation(c3) &&
+                !(c0 == 0xF0u && c1 < 0x90u) &&
+                !(c0 == 0xF4u && c1 >= 0x90u)) {
+                return 4;
+            }
+        }
+        return 1;
+    }
+    return 1;
+}
+
+size_t countVisibleCodepoints(std::string_view utf8) noexcept {
+    size_t count = 0;
+    for (size_t i = 0; i < utf8.size();) {
+        const auto ch = static_cast<unsigned char>(utf8[i]);
+        if (ch == '\\' && i + 1 < utf8.size() &&
+            (utf8[i + 1] == 'N' || utf8[i + 1] == 'n' || utf8[i + 1] == 'h')) {
+            i += 2;
+            continue;
+        }
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+            ++i;
+            continue;
+        }
+        i += validatedUtf8SequenceLength(utf8, i);
+        ++count;
+    }
+    return count;
+}
+
+bool isVectorDrawingEvent(std::string_view text) noexcept {
+    size_t pos = text.find("\\p");
+    while (pos != std::string_view::npos) {
+        if (pos + 2 < text.size() && text[pos + 2] >= '1' && text[pos + 2] <= '9') {
+            return true;
+        }
+        pos = text.find("\\p", pos + 2);
+    }
+    return false;
+}
+
 } // namespace
 
 QcThresholds qcThresholdsForProfile(QcProfile profile) noexcept {
@@ -94,7 +167,7 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
         const int64_t endMs = ev.end.milliseconds();
         const int64_t durMs = endMs - startMs;
         const auto rt = ev.richText();
-        const std::string visible = ev.visibleText();
+        const std::string visible = rt.plainText();
 
         if (rt.hasUnclosedBraces()) {
             pushIssue(QcIssue{
@@ -120,16 +193,6 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
             });
         }
 
-        auto isVectorDrawingEvent = [](std::string_view text) -> bool {
-            size_t pos = text.find("\\p");
-            while (pos != std::string_view::npos) {
-                if (pos + 2 < text.size() && text[pos + 2] >= '1' && text[pos + 2] <= '9') {
-                    return true;
-                }
-                pos = text.find("\\p", pos + 2);
-            }
-            return false;
-        };
         const bool isVectorDrawing = isVectorDrawingEvent(ev.text);
 
         if (!isVectorDrawing && visible.find_first_not_of(" \t") == std::string::npos) {
@@ -139,7 +202,8 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
                 "Line has no visible text (consider removing or marking as Comment)."
             });
         } else if (!isVectorDrawing && durMs > 0) {
-            const double cps = ev.charactersPerSecond();
+            const size_t visibleChars = countVisibleCodepoints(visible);
+            const double cps = static_cast<double>(visibleChars) / (static_cast<double>(durMs) / 1000.0);
             cpsSum += cps;
             ++cpsCount;
             report.peakCps = std::max(report.peakCps, cps);
@@ -259,7 +323,23 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
 
 QcAutoFixResult applySafeQcCleanups(AssDocument& doc, bool removeEmptyDialogue) {
     QcAutoFixResult res;
-    for (size_t i = doc.eventCount(); i-- > 0;) {
+    const size_t n = doc.eventCount();
+
+    // Pre-index sorted dialogue start times per layer so duration repairs run in O(log N) instead of O(N).
+    std::map<int, std::vector<int64_t>> layerStarts;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& ev = doc.eventAt(i);
+        if (ev.type == AssEventType::Dialogue) {
+            layerStarts[ev.layer].push_back(ev.start.milliseconds());
+        }
+    }
+    for (auto& [layer, starts] : layerStarts) {
+        (void)layer;
+        std::sort(starts.begin(), starts.end());
+    }
+
+    std::vector<size_t> toRemove;
+    for (size_t i = 0; i < n; ++i) {
         AssEvent ev = doc.eventAt(i);
         if (ev.type != AssEventType::Dialogue) {
             continue;
@@ -267,18 +347,18 @@ QcAutoFixResult applySafeQcCleanups(AssDocument& doc, bool removeEmptyDialogue) 
         bool modified = false;
 
         if (ev.end <= ev.start) {
+            const int64_t startMs = ev.start.milliseconds();
             int64_t nextSameLayerStart = std::numeric_limits<int64_t>::max();
-            for (size_t j = 0; j < doc.eventCount(); ++j) {
-                if (j == i) continue;
-                const auto& other = doc.eventAt(j);
-                if (other.type == AssEventType::Dialogue && other.layer == ev.layer &&
-                    other.start.milliseconds() > ev.start.milliseconds()) {
-                    nextSameLayerStart = std::min(nextSameLayerStart, other.start.milliseconds());
+            if (const auto layerIt = layerStarts.find(ev.layer); layerIt != layerStarts.end()) {
+                const auto& starts = layerIt->second;
+                const auto nextIt = std::upper_bound(starts.begin(), starts.end(), startMs);
+                if (nextIt != starts.end()) {
+                    nextSameLayerStart = *nextIt;
                 }
             }
-            const int64_t desiredEnd = ev.start.milliseconds() + 1000;
+            const int64_t desiredEnd = startMs + 1000;
             const int64_t safeEnd = (nextSameLayerStart < desiredEnd)
-                                        ? std::max(ev.start.milliseconds() + 10, nextSameLayerStart)
+                                        ? std::max(startMs + 10, nextSameLayerStart)
                                         : desiredEnd;
             ev.end = AssTime(safeEnd);
             modified = true;
@@ -326,20 +406,9 @@ QcAutoFixResult applySafeQcCleanups(AssDocument& doc, bool removeEmptyDialogue) 
             }
         }
 
-        auto isVectorDrawing = [](std::string_view text) -> bool {
-            size_t pos = text.find("\\p");
-            while (pos != std::string_view::npos) {
-                if (pos + 2 < text.size() && text[pos + 2] >= '1' && text[pos + 2] <= '9') {
-                    return true;
-                }
-                pos = text.find("\\p", pos + 2);
-            }
-            return false;
-        };
-
-        if (removeEmptyDialogue && ev.visibleText().find_first_not_of(" \t") == std::string::npos &&
-            !isVectorDrawing(ev.text)) {
-            doc.removeEvent(i);
+        if (removeEmptyDialogue && !isVectorDrawingEvent(ev.text) &&
+            ev.visibleText().find_first_not_of(" \t") == std::string::npos) {
+            toRemove.push_back(i);
             ++res.removedEmpty;
             continue;
         }
@@ -347,6 +416,10 @@ QcAutoFixResult applySafeQcCleanups(AssDocument& doc, bool removeEmptyDialogue) 
         if (modified) {
             doc.setEvent(i, std::move(ev));
         }
+    }
+
+    if (!toRemove.empty()) {
+        doc.removeEvents(toRemove);
     }
     return res;
 }

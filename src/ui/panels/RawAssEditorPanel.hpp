@@ -5,13 +5,16 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStringList>
 #include <QSyntaxHighlighter>
+#include <QToolButton>
 #include <QUndoStack>
 #include <QWidget>
 
@@ -104,6 +107,11 @@ public:
     [[nodiscard]] QCheckBox* commentCheck() const noexcept { return m_commentCheck; }
     [[nodiscard]] QLabel* cpsLabel() const noexcept { return m_cpsLabel; }
     [[nodiscard]] QLabel* validationLabel() const noexcept { return m_validationLabel; }
+    [[nodiscard]] QWidget* tagChipBar() const noexcept { return m_tagChipBar; }
+    [[nodiscard]] QToolButton* addTagButton() const noexcept { return m_addTagBtn; }
+    [[nodiscard]] QStringList tagChipLabels() const;
+    bool removeLeadingTag(const QString& tagName, int occurrenceIndex = 0);
+    void insertQuickTag(const QString& tagName, const QString& tagValue);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -122,6 +130,7 @@ private:
     void commitMetadataChange();
     void updateStatusIndicators(const core::AssEvent& ev);
     void updateContextStrip();
+    void rebuildTagChips(const core::AssEvent* ev);
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
@@ -146,6 +155,10 @@ private:
     QComboBox* m_styleCombo{nullptr};
     QLineEdit* m_actorEdit{nullptr};
     QLabel* m_contextStripLabel{nullptr};
+    QWidget* m_tagChipBar{nullptr};
+    QWidget* m_tagChipContainer{nullptr};
+    QHBoxLayout* m_tagChipLayout{nullptr};
+    QToolButton* m_addTagBtn{nullptr};
     FixedBadgeLabel* m_cpsLabel{nullptr};
     FixedBadgeLabel* m_cplLabel{nullptr};
     FixedBadgeLabel* m_validationLabel{nullptr};

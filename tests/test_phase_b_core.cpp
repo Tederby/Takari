@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 using namespace aegicut::core;
 
 TEST(AssDocumentStylesTest, CrudRenameDuplicateRemove) {
@@ -434,3 +436,51 @@ TEST(QcAndFormatOverhaulRegression, SubMillisecondParsingAndQcProfilesAndVectorE
     EXPECT_TRUE(sawNestedBOverlap);
     EXPECT_TRUE(sawShortGap);
 }
+
+TEST(QcAnalyzerTest, ApplySafeQcCleanupsFiveThousandLinesFastAndCorrect) {
+    AssDocument doc = AssDocument::createDefault();
+    doc.removeEvent(0);
+
+    constexpr size_t kTotalLines = 5000;
+    size_t expectedFixed = 0;
+    size_t expectedRemoved = 0;
+    for (size_t i = 0; i < kTotalLines; ++i) {
+        AssEvent ev;
+        ev.layer = static_cast<int>(i % 3);
+        const int64_t startMs = static_cast<int64_t>(i) * 500;
+        ev.start = AssTime(startMs);
+        if (i % 10 == 0) {
+            // Zero duration -> should be clamped/repaired using next same-layer start (startMs + 1500 -> +1000)
+            ev.end = AssTime(startMs);
+            ++expectedFixed;
+        } else {
+            ev.end = AssTime(startMs + 400);
+        }
+        if (i % 25 == 0) {
+            ev.text = "   ";
+            ++expectedRemoved;
+        } else if (i % 7 == 0) {
+            ev.text = "{\\an2}  Trim me  ";
+        } else {
+            ev.text = "Line content";
+        }
+        doc.insertEvent(doc.eventCount(), std::move(ev));
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto fix = applySafeQcCleanups(doc, true);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    EXPECT_EQ(fix.fixedDurations, expectedFixed);
+    EXPECT_EQ(fix.removedEmpty, expectedRemoved);
+    EXPECT_EQ(doc.eventCount(), kTotalLines - expectedRemoved);
+    EXPECT_GT(fix.trimmedSpaces, 0u);
+    EXPECT_LT(elapsedMs, 2000) << "applySafeQcCleanups took too long: " << elapsedMs << " ms";
+
+    // Remaining events must all have strictly positive duration
+    for (size_t i = 0; i < doc.eventCount(); ++i) {
+        EXPECT_GT(doc.eventAt(i).end.milliseconds(), doc.eventAt(i).start.milliseconds());
+    }
+}
+

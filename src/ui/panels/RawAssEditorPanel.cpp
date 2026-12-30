@@ -11,9 +11,11 @@
 #include <QEvent>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QPainter>
 #include <QPen>
 #include <QRegularExpression>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QTextBlock>
@@ -25,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <unordered_map>
 
 namespace aegicut::ui {
 
@@ -333,21 +336,96 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_contextStripLabel->setFixedHeight(22);
     m_contextStripLabel->setVisible(false);
 
+    // Compact horizontal ASSA override tag chip bar above text editor
+    m_tagChipBar = new QWidget(this);
+    m_tagChipBar->setObjectName(QStringLiteral("TagChipBar"));
+    m_tagChipBar->setFixedHeight(24);
+    m_tagChipBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto* chipBarLayout = new QHBoxLayout(m_tagChipBar);
+    chipBarLayout->setContentsMargins(0, 1, 0, 1);
+    chipBarLayout->setSpacing(3);
+
+    auto* chipScroll = new QScrollArea(m_tagChipBar);
+    chipScroll->setFrameShape(QFrame::NoFrame);
+    chipScroll->setWidgetResizable(true);
+    chipScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    chipScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    chipScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    chipScroll->setFixedHeight(22);
+    chipScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
+
+    m_tagChipContainer = new QWidget(chipScroll);
+    m_tagChipContainer->setStyleSheet(QStringLiteral("background: transparent;"));
+    m_tagChipLayout = new QHBoxLayout(m_tagChipContainer);
+    m_tagChipLayout->setContentsMargins(0, 0, 0, 0);
+    m_tagChipLayout->setSpacing(3);
+    m_tagChipLayout->addStretch();
+    chipScroll->setWidget(m_tagChipContainer);
+
+    m_addTagBtn = new QToolButton(m_tagChipBar);
+    m_addTagBtn->setText(QStringLiteral("+"));
+    m_addTagBtn->setToolTip(QStringLiteral("Quick-insert common ASS override tag"));
+    m_addTagBtn->setFixedSize(22, 20);
+    m_addTagBtn->setPopupMode(QToolButton::InstantPopup);
+    m_addTagBtn->setStyleSheet(QStringLiteral(
+        "QToolButton { background: #262b36; color: #b8c4d9; border: 1px solid #353c4c; border-radius: 3px; font-weight: bold; }"
+        "QToolButton:hover { background: #313847; color: #edf1f8; border-color: #4b556a; }"
+        "QToolButton::menu-indicator { image: none; width: 0px; }"
+    ));
+    auto* addTagMenu = new QMenu(m_addTagBtn);
+    addTagMenu->addAction(QStringLiteral("\\an8  (Top-Center Alignment)"), this, [this]() {
+        insertQuickTag(QStringLiteral("an"), QStringLiteral("8"));
+    });
+    addTagMenu->addAction(QStringLiteral("\\fad(200,200)  (Fade In/Out)"), this, [this]() {
+        insertQuickTag(QStringLiteral("fad"), QStringLiteral("(200,200)"));
+    });
+    addTagMenu->addAction(QStringLiteral("\\blur1  (Edge Blur)"), this, [this]() {
+        insertQuickTag(QStringLiteral("blur"), QStringLiteral("1"));
+    });
+    addTagMenu->addAction(QStringLiteral("\\i1  (Italic)"), this, [this]() {
+        insertQuickTag(QStringLiteral("i"), QStringLiteral("1"));
+    });
+    addTagMenu->addAction(QStringLiteral("\\b1  (Bold)"), this, [this]() {
+        insertQuickTag(QStringLiteral("b"), QStringLiteral("1"));
+    });
+    addTagMenu->addAction(QStringLiteral("\\pos(...)  (Center Position)"), this, [this]() {
+        int resX = 1920;
+        int resY = 1080;
+        if (m_model) {
+            if (const auto sx = m_model->document().scriptInfo("PlayResX")) {
+                bool ok = false;
+                const int parsed = QString::fromStdString(*sx).trimmed().toInt(&ok);
+                if (ok && parsed > 0) resX = parsed;
+            }
+            if (const auto sy = m_model->document().scriptInfo("PlayResY")) {
+                bool ok = false;
+                const int parsed = QString::fromStdString(*sy).trimmed().toInt(&ok);
+                if (ok && parsed > 0) resY = parsed;
+            }
+        }
+        insertQuickTag(QStringLiteral("pos"), QStringLiteral("(%1,%2)").arg(resX / 2).arg(resY / 2));
+    });
+    m_addTagBtn->setMenu(addTagMenu);
+
+    chipBarLayout->addWidget(chipScroll, 1);
+    chipBarLayout->addWidget(m_addTagBtn);
+
     root->addLayout(topBar);
     root->addLayout(metaBar);
     root->addWidget(m_contextStripLabel);
+    root->addWidget(m_tagChipBar);
 
     // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
     m_editorStack = new QStackedWidget(this);
 
     m_cleanTextEdit = new QPlainTextEdit(m_editorStack);
     m_cleanTextEdit->setPlaceholderText(QStringLiteral("Type subtitle dialogue... (Enter = \\N • Tab: Next Line • Ctrl+Enter: Commit & Next • Esc: Timeline)"));
-    m_cleanTextEdit->setMinimumHeight(56);
+    m_cleanTextEdit->setMinimumHeight(44);
     m_cleanTextEdit->setUndoRedoEnabled(false);
 
     m_textEdit = new QPlainTextEdit(m_editorStack);
     m_textEdit->setPlaceholderText(QStringLiteral("Raw ASS dialogue and {\\override} tags... (Tab: Next Line • Esc: Timeline)"));
-    m_textEdit->setMinimumHeight(56);
+    m_textEdit->setMinimumHeight(44);
     // Let application QUndoStack own Undo/Redo so Ctrl+Z / Ctrl+Shift+Z stay 100% consistent
     m_textEdit->setUndoRedoEnabled(false);
     m_highlighter = new AssSyntaxHighlighter(m_textEdit->document());
@@ -544,6 +622,7 @@ void RawAssEditorPanel::refreshFromModel() {
         if (m_durationLabel) m_durationLabel->setText(QStringLiteral("0.00s"));
         m_guardNotice.clear();
         updateContextStrip();
+        rebuildTagChips(nullptr);
         m_syncing = false;
         updateEditingPinState();
         return;
@@ -617,6 +696,7 @@ void RawAssEditorPanel::refreshFromModel() {
 
     updateStatusIndicators(*ev);
     updateContextStrip();
+    rebuildTagChips(ev);
     m_syncing = false;
 }
 
@@ -851,6 +931,7 @@ void RawAssEditorPanel::commitTextChange() {
     }
 
     updateStatusIndicators(updated);
+    rebuildTagChips(&updated);
     m_commitSource = ActiveCommitSource::RawEdit;
     m_undoStack->push(new EditEventCommand(
         m_model,
@@ -977,6 +1058,142 @@ void RawAssEditorPanel::updateStatusIndicators(const core::AssEvent& ev) {
     } else {
         m_validationLabel->setBadge(QStringLiteral("Tags OK"), BadgeLevel::Ok);
     }
+}
+
+QStringList RawAssEditorPanel::tagChipLabels() const {
+    QStringList labels;
+    if (!m_tagChipLayout) {
+        return labels;
+    }
+    for (int i = 0; i < m_tagChipLayout->count(); ++i) {
+        if (const auto* btn = qobject_cast<QPushButton*>(m_tagChipLayout->itemAt(i)->widget())) {
+            labels.push_back(btn->text());
+        }
+    }
+    return labels;
+}
+
+void RawAssEditorPanel::rebuildTagChips(const core::AssEvent* ev) {
+    if (!m_tagChipLayout || !m_tagChipContainer) {
+        return;
+    }
+    while (m_tagChipLayout->count() > 0) {
+        QLayoutItem* item = m_tagChipLayout->takeAt(0);
+        if (QWidget* w = item->widget()) {
+            w->deleteLater();
+        }
+        delete item;
+    }
+
+    if (ev) {
+        const auto rt = ev->richText();
+        const size_t leadCount = rt.leadingOverrideBlockCount();
+        std::unordered_map<std::string, int> nameOccurrence;
+        for (size_t s = 0; s < leadCount; ++s) {
+            const auto& seg = rt.segments()[s];
+            for (const auto& tag : seg.tags) {
+                if (tag.isComment || tag.name.empty()) {
+                    continue;
+                }
+                const int occIdx = nameOccurrence[tag.name]++;
+                const QString rawTag = QString::fromStdString(tag.serialize());
+                const QString tagName = QString::fromStdString(tag.name);
+
+                auto* chip = new QPushButton(QStringLiteral("%1 ×").arg(rawTag), m_tagChipContainer);
+                chip->setObjectName(QStringLiteral("assTagChip"));
+                chip->setFixedHeight(19);
+                chip->setCursor(Qt::PointingHandCursor);
+                chip->setToolTip(QStringLiteral("Click to remove %1").arg(rawTag));
+                chip->setStyleSheet(QStringLiteral(
+                    "QPushButton {"
+                    "  background: #232c3d;"
+                    "  color: #8cc2ff;"
+                    "  border: 1px solid #354764;"
+                    "  border-radius: 3px;"
+                    "  padding: 0px 6px;"
+                    "  font-size: 10px;"
+                    "}"
+                    "QPushButton:hover {"
+                    "  background: #3d242a;"
+                    "  color: #ff98a0;"
+                    "  border-color: #7c3b46;"
+                    "}"
+                ));
+                connect(chip, &QPushButton::clicked, this, [this, tagName, occIdx]() {
+                    removeLeadingTag(tagName, occIdx);
+                });
+                m_tagChipLayout->addWidget(chip);
+            }
+        }
+    }
+
+    m_tagChipLayout->addStretch();
+}
+
+bool RawAssEditorPanel::removeLeadingTag(const QString& tagName, int occurrenceIndex) {
+    if (!m_model || !m_undoStack) {
+        return false;
+    }
+    const auto* current = m_model->eventAt(m_activeRow);
+    if (!current || tagName.isEmpty() || occurrenceIndex < 0) {
+        return false;
+    }
+
+    auto rt = current->richText();
+    int seen = 0;
+    const bool changed = rt.transformLeadingTags(tagName.toStdString(), [&seen, occurrenceIndex](std::string_view cur) -> std::optional<std::string> {
+        if (seen++ == occurrenceIndex) {
+            return std::nullopt;
+        }
+        return std::string(cur);
+    });
+    if (!changed) {
+        return false;
+    }
+
+    core::AssEvent updated = *current;
+    updated.text = rt.serialize();
+    if (updated.text == current->text) {
+        return false;
+    }
+
+    m_undoStack->push(new EditEventCommand(
+        m_model,
+        m_activeRow,
+        *current,
+        updated,
+        QStringLiteral("Remove \\%1 Tag").arg(tagName),
+        EditMergeGroup::None
+    ));
+    return true;
+}
+
+void RawAssEditorPanel::insertQuickTag(const QString& tagName, const QString& tagValue) {
+    if (!m_model || !m_undoStack || tagName.isEmpty()) {
+        return;
+    }
+    const auto* current = m_model->eventAt(m_activeRow);
+    if (!current) {
+        return;
+    }
+
+    auto rt = current->richText();
+    rt.setTag(tagName.toStdString(), tagValue.toStdString());
+
+    core::AssEvent updated = *current;
+    updated.text = rt.serialize();
+    if (updated.text == current->text) {
+        return;
+    }
+
+    m_undoStack->push(new EditEventCommand(
+        m_model,
+        m_activeRow,
+        *current,
+        updated,
+        QStringLiteral("Insert \\%1 Tag").arg(tagName),
+        EditMergeGroup::None
+    ));
 }
 
 } // namespace aegicut::ui

@@ -2,8 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -14,12 +19,45 @@
 #endif
 #include <windows.h>
 #include <mmsystem.h>
+#elif defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
 #endif
 
 namespace aegicut::media {
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
+
+#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__))
+template <typename FnPtr>
+bool loadSymbol(void* lib, const char* name, FnPtr& out) noexcept {
+    if (!lib) {
+        out = nullptr;
+        return false;
+    }
+    void* sym = dlsym(lib, name);
+    if (!sym) {
+        out = nullptr;
+        return false;
+    }
+    std::memcpy(&out, &sym, sizeof(out));
+    return true;
+}
+
+// Minimal ABI definitions for libpulse-simple.so.0 (runtime dlopen, zero hard link dep).
+struct PaSampleSpec {
+    int format;
+    uint32_t rate;
+    uint8_t channels;
+};
+constexpr int kPaStreamPlayback = 1;
+constexpr int kPaSampleS16Le = 3;
+
+// Minimal ABI definitions for libasound.so.2 (runtime dlopen fallback).
+constexpr int kSndPcmStreamPlayback = 0;
+constexpr int kSndPcmFormatS16Le = 2;
+constexpr int kSndPcmAccessRwInterleaved = 3;
+#endif
 } // namespace
 
 struct AudioScrubEngine::PlatformState {
@@ -145,6 +183,326 @@ struct AudioScrubEngine::PlatformState {
     ~PlatformState() {
         close();
     }
+#elif defined(__unix__) || defined(__APPLE__)
+    enum class Backend {
+        None,
+        PulseSimple,
+        Alsa
+    };
+
+    struct QueuedJob {
+        int sampleRate{16000};
+        std::vector<int16_t> samples;
+        uint64_t generation{0};
+    };
+
+    using PaSimpleNewFn = void* (*)(
+        const char* server,
+        const char* name,
+        int dir,
+        const char* dev,
+        const char* streamName,
+        const PaSampleSpec* ss,
+        const void* map,
+        const void* attr,
+        int* error
+    );
+    using PaSimpleWriteFn = int (*)(void* s, const void* data, size_t bytes, int* error);
+    using PaSimpleFlushFn = int (*)(void* s, int* error);
+    using PaSimpleFreeFn = void (*)(void* s);
+
+    using SndPcmOpenFn = int (*)(void** pcm, const char* name, int stream, int mode);
+    using SndPcmSetParamsFn = int (*)(
+        void* pcm,
+        int format,
+        int access,
+        unsigned int channels,
+        unsigned int rate,
+        int softResample,
+        unsigned int latency
+    );
+    using SndPcmWriteiFn = long (*)(void* pcm, const void* buffer, unsigned long size);
+    using SndPcmRecoverFn = int (*)(void* pcm, int err, int silent);
+    using SndPcmDropFn = int (*)(void* pcm);
+    using SndPcmPrepareFn = int (*)(void* pcm);
+    using SndPcmCloseFn = int (*)(void* pcm);
+
+    void* pulseLib{nullptr};
+    PaSimpleNewFn paNew{nullptr};
+    PaSimpleWriteFn paWrite{nullptr};
+    PaSimpleFlushFn paFlush{nullptr};
+    PaSimpleFreeFn paFree{nullptr};
+    void* paHandle{nullptr};
+
+    void* alsaLib{nullptr};
+    SndPcmOpenFn sndOpen{nullptr};
+    SndPcmSetParamsFn sndSetParams{nullptr};
+    SndPcmWriteiFn sndWritei{nullptr};
+    SndPcmRecoverFn sndRecover{nullptr};
+    SndPcmDropFn sndDrop{nullptr};
+    SndPcmPrepareFn sndPrepare{nullptr};
+    SndPcmCloseFn sndClose{nullptr};
+    void* alsaHandle{nullptr};
+
+    Backend backend{Backend::None};
+    int openedSampleRate{0};
+    bool probeAttempted{false};
+    std::atomic<bool> audioAvailable{false};
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<QueuedJob> queue;
+    std::thread worker;
+    bool stopping{false};
+    uint64_t generation{0};
+
+    void loadLibrariesOnce() {
+        if (probeAttempted) {
+            return;
+        }
+        probeAttempted = true;
+
+#if defined(__APPLE__)
+        const char* pulseSoname = "libpulse-simple.dylib";
+#else
+        const char* pulseSoname = "libpulse-simple.so.0";
+#endif
+        pulseLib = dlopen(pulseSoname, RTLD_LAZY | RTLD_LOCAL);
+        if (pulseLib &&
+            (!loadSymbol(pulseLib, "pa_simple_new", paNew) ||
+             !loadSymbol(pulseLib, "pa_simple_write", paWrite) ||
+             !loadSymbol(pulseLib, "pa_simple_flush", paFlush) ||
+             !loadSymbol(pulseLib, "pa_simple_free", paFree))) {
+            dlclose(pulseLib);
+            pulseLib = nullptr;
+            paNew = nullptr;
+            paWrite = nullptr;
+            paFlush = nullptr;
+            paFree = nullptr;
+        }
+
+#if !defined(__APPLE__)
+        alsaLib = dlopen("libasound.so.2", RTLD_LAZY | RTLD_LOCAL);
+        if (alsaLib &&
+            (!loadSymbol(alsaLib, "snd_pcm_open", sndOpen) ||
+             !loadSymbol(alsaLib, "snd_pcm_set_params", sndSetParams) ||
+             !loadSymbol(alsaLib, "snd_pcm_writei", sndWritei) ||
+             !loadSymbol(alsaLib, "snd_pcm_recover", sndRecover) ||
+             !loadSymbol(alsaLib, "snd_pcm_drop", sndDrop) ||
+             !loadSymbol(alsaLib, "snd_pcm_prepare", sndPrepare) ||
+             !loadSymbol(alsaLib, "snd_pcm_close", sndClose))) {
+            dlclose(alsaLib);
+            alsaLib = nullptr;
+            sndOpen = nullptr;
+            sndSetParams = nullptr;
+            sndWritei = nullptr;
+            sndRecover = nullptr;
+            sndDrop = nullptr;
+            sndPrepare = nullptr;
+            sndClose = nullptr;
+        }
+#endif
+        audioAvailable.store(pulseLib != nullptr || alsaLib != nullptr, std::memory_order_relaxed);
+    }
+
+    void closeDeviceLocked() {
+        if (backend == Backend::PulseSimple && paHandle && paFree) {
+            paFree(paHandle);
+            paHandle = nullptr;
+        } else if (backend == Backend::Alsa && alsaHandle && sndClose) {
+            sndClose(alsaHandle);
+            alsaHandle = nullptr;
+        }
+        backend = Backend::None;
+        openedSampleRate = 0;
+    }
+
+    bool ensureOpenLocked(int sampleRate) {
+        const int sr = std::clamp(sampleRate, 8000, 96000);
+        if (backend != Backend::None && openedSampleRate == sr) {
+            return true;
+        }
+        closeDeviceLocked();
+        loadLibrariesOnce();
+
+        if (pulseLib && paNew) {
+            PaSampleSpec ss{};
+            ss.format = kPaSampleS16Le;
+            ss.rate = static_cast<uint32_t>(sr);
+            ss.channels = 1;
+            int err = 0;
+            void* handle = paNew(
+                nullptr,
+                "Takari",
+                kPaStreamPlayback,
+                nullptr,
+                "AudioScrub",
+                &ss,
+                nullptr,
+                nullptr,
+                &err
+            );
+            if (handle) {
+                paHandle = handle;
+                backend = Backend::PulseSimple;
+                openedSampleRate = sr;
+                audioAvailable.store(true, std::memory_order_relaxed);
+                return true;
+            }
+        }
+
+        if (alsaLib && sndOpen && sndSetParams) {
+            void* handle = nullptr;
+            if (sndOpen(&handle, "default", kSndPcmStreamPlayback, 0) >= 0 && handle) {
+                const int rc = sndSetParams(
+                    handle,
+                    kSndPcmFormatS16Le,
+                    kSndPcmAccessRwInterleaved,
+                    1u,
+                    static_cast<unsigned int>(sr),
+                    1,
+                    50000u
+                );
+                if (rc >= 0) {
+                    alsaHandle = handle;
+                    backend = Backend::Alsa;
+                    openedSampleRate = sr;
+                    audioAvailable.store(true, std::memory_order_relaxed);
+                    return true;
+                }
+                if (sndClose) {
+                    sndClose(handle);
+                }
+            }
+        }
+
+        audioAvailable.store(false, std::memory_order_relaxed);
+        return false;
+    }
+
+    void workerLoop() {
+        for (;;) {
+            QueuedJob job;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait(lock, [this]() { return stopping || !queue.empty(); });
+                if (stopping) {
+                    closeDeviceLocked();
+                    return;
+                }
+                job = std::move(queue.front());
+                queue.pop_front();
+                if (job.generation != generation) {
+                    continue;
+                }
+                if (!ensureOpenLocked(job.sampleRate)) {
+                    queue.clear();
+                    continue;
+                }
+            }
+
+            if (job.samples.empty()) {
+                continue;
+            }
+
+            std::lock_guard<std::mutex> ioLock(mutex);
+            if (stopping || job.generation != generation) {
+                continue;
+            }
+            if (backend == Backend::PulseSimple && paHandle && paWrite) {
+                int err = 0;
+                const size_t bytes = job.samples.size() * sizeof(int16_t);
+                (void)paWrite(paHandle, job.samples.data(), bytes, &err);
+            } else if (backend == Backend::Alsa && alsaHandle && sndWritei) {
+                size_t offset = 0;
+                while (offset < job.samples.size() && !stopping && job.generation == generation) {
+                    const unsigned long remaining = static_cast<unsigned long>(job.samples.size() - offset);
+                    long written = sndWritei(alsaHandle, job.samples.data() + offset, remaining);
+                    if (written < 0) {
+                        if (sndRecover) {
+                            written = static_cast<long>(sndRecover(alsaHandle, static_cast<int>(written), 1));
+                        }
+                        if (written < 0) {
+                            break;
+                        }
+                    } else {
+                        offset += static_cast<size_t>(written);
+                    }
+                }
+            }
+        }
+    }
+
+    void ensureWorkerStarted() {
+        if (!worker.joinable()) {
+            stopping = false;
+            worker = std::thread([this]() { workerLoop(); });
+        }
+    }
+
+    bool canAttemptOutput() {
+        loadLibrariesOnce();
+        return audioAvailable.load(std::memory_order_relaxed);
+    }
+
+    bool submitGrain(int sampleRate, std::vector<int16_t> grain, bool flushPending) {
+        if (grain.empty() || !canAttemptOutput()) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        ensureWorkerStarted();
+        if (flushPending || queue.size() >= 4u) {
+            ++generation;
+            queue.clear();
+        }
+        queue.push_back(QueuedJob{sampleRate, std::move(grain), generation});
+        cv.notify_one();
+        return true;
+    }
+
+    void resetPlayback() {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++generation;
+        queue.clear();
+        if (backend == Backend::PulseSimple && paHandle && paFlush) {
+            int err = 0;
+            (void)paFlush(paHandle, &err);
+        } else if (backend == Backend::Alsa && alsaHandle && sndDrop) {
+            (void)sndDrop(alsaHandle);
+            if (sndPrepare) {
+                (void)sndPrepare(alsaHandle);
+            }
+        }
+    }
+
+    void close() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+            ++generation;
+            queue.clear();
+        }
+        cv.notify_all();
+        if (worker.joinable()) {
+            worker.join();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            closeDeviceLocked();
+        }
+        if (pulseLib) {
+            dlclose(pulseLib);
+            pulseLib = nullptr;
+        }
+        if (alsaLib) {
+            dlclose(alsaLib);
+            alsaLib = nullptr;
+        }
+    }
+
+    ~PlatformState() {
+        close();
+    }
 #else
     void resetPlayback() {}
     void close() {}
@@ -190,6 +548,8 @@ bool AudioScrubEngine::hasPcmBuffer() const noexcept {
 bool AudioScrubEngine::hasNativeAudioOutput() const noexcept {
 #ifdef _WIN32
     return !m_offscreenMode;
+#elif defined(__unix__) || defined(__APPLE__)
+    return !m_offscreenMode && m_platform && m_platform->canAttemptOutput();
 #else
     return false;
 #endif
@@ -296,6 +656,11 @@ bool AudioScrubEngine::playSliceMs(int64_t startMs, int64_t endMs) {
         return m_platform->submitGrain(m_sampleRate, std::move(slice));
     }
     return false;
+#elif defined(__unix__) || defined(__APPLE__)
+    if (m_platform) {
+        return m_platform->submitGrain(m_sampleRate, std::move(slice), true);
+    }
+    return false;
 #else
     (void)slice;
     return false;
@@ -324,6 +689,14 @@ bool AudioScrubEngine::playGrainAtMs(int64_t timeMs, int grainDurationMs) {
 
 #ifdef _WIN32
     if (m_platform && m_platform->submitGrain(m_sampleRate, std::move(grain))) {
+        m_lastPlayedTimeMs = timeMs;
+        m_lastPlayAt = now;
+        m_hasPlayedOnce = true;
+        return true;
+    }
+    return false;
+#elif defined(__unix__) || defined(__APPLE__)
+    if (m_platform && m_platform->submitGrain(m_sampleRate, std::move(grain), false)) {
         m_lastPlayedTimeMs = timeMs;
         m_lastPlayAt = now;
         m_hasPlayedOnce = true;

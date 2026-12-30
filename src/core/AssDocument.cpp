@@ -7,6 +7,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <thread>
 
@@ -143,12 +144,9 @@ AssDocument AssDocument::parse(std::string_view content) {
     AssDocument doc;
 
     // Detect UTF-8 BOM
-    if (content.size() >= 3 &&
-        static_cast<unsigned char>(content[0]) == 0xEF &&
-        static_cast<unsigned char>(content[1]) == 0xBB &&
-        static_cast<unsigned char>(content[2]) == 0xBF) {
+    if (core::hasUtf8Bom(content)) {
         doc.m_hasUtf8Bom = true;
-        content.remove_prefix(3);
+        content = core::stripUtf8Bom(content);
     }
 
     // Detect line endings
@@ -162,6 +160,14 @@ AssDocument AssDocument::parse(std::string_view content) {
 
     AssSection* currentSection = nullptr;
     std::string currentHeaderLower;
+    std::shared_ptr<std::vector<std::string>> currentAttachments;
+
+    auto flushAttachments = [&]() {
+        if (currentSection && currentAttachments) {
+            currentSection->attachmentLines = std::move(currentAttachments);
+            currentAttachments.reset();
+        }
+    };
 
     size_t pos = 0;
     while (pos < content.size()) {
@@ -180,6 +186,7 @@ AssDocument AssDocument::parse(std::string_view content) {
 
         const std::string_view trimmed = trimAsciiWs(line);
         if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+            flushAttachments();
             AssSection sec;
             sec.header = std::string(line);
             doc.m_sections.push_back(std::move(sec));
@@ -189,12 +196,20 @@ AssDocument AssDocument::parse(std::string_view content) {
                 doc.m_isV4Plus = false;
             } else if (currentHeaderLower == "[v4+ styles]") {
                 doc.m_isV4Plus = true;
+            } else if (currentHeaderLower == "[fonts]" || currentHeaderLower == "[graphics]") {
+                currentAttachments = std::make_shared<std::vector<std::string>>();
             }
             continue;
         }
 
         if (currentSection == nullptr) {
             doc.m_preambleLines.emplace_back(line);
+            continue;
+        }
+
+        // [Fonts] and [Graphics]: store raw attachment payload out-of-band in immutable shared_ptr
+        if (currentAttachments) {
+            currentAttachments->emplace_back(line);
             continue;
         }
 
@@ -259,11 +274,12 @@ AssDocument AssDocument::parse(std::string_view content) {
             continue;
         }
 
-        // [Fonts], [Graphics], [Aegisub Extradata], or any unknown section: preserve raw losslessly
+        // [Aegisub Extradata] or any other unknown section: preserve raw losslessly
         sline.kind = SectionLineKind::Raw;
         currentSection->lines.push_back(std::move(sline));
     }
 
+    flushAttachments();
     return doc;
 }
 
@@ -282,6 +298,12 @@ std::string AssDocument::serializeSkippingEvents(
 
     for (const auto& sec : m_sections) {
         outLines.push_back(sec.header);
+        if (sec.attachmentLines) {
+            for (const auto& attachLine : *sec.attachmentLines) {
+                outLines.push_back(attachLine);
+            }
+            continue;
+        }
         const std::string headerLower = toLowerAscii(trimAsciiWs(sec.header));
         const bool isV4Plus = (headerLower != "[v4 styles]");
 
@@ -667,24 +689,61 @@ void AssDocument::insertEvent(size_t index, AssEvent event) {
 }
 
 void AssDocument::removeEvent(size_t index) {
-    if (index >= m_events.size()) {
+    removeEvents(std::span<const size_t>(&index, 1));
+}
+
+void AssDocument::removeEvents(std::span<const size_t> sortedIndices) {
+    if (sortedIndices.empty() || m_events.empty()) {
         return;
     }
-    m_events.erase(m_events.begin() + static_cast<std::ptrdiff_t>(index));
 
+    const size_t oldCount = m_events.size();
+    constexpr size_t kRemoved = std::numeric_limits<size_t>::max();
+    std::vector<size_t> remap(oldCount, 0);
+
+    // Mark removed indices in O(K) while ignoring out-of-range or duplicate entries.
+    size_t removedCount = 0;
+    for (const size_t idx : sortedIndices) {
+        if (idx < oldCount && remap[idx] != kRemoved) {
+            remap[idx] = kRemoved;
+            ++removedCount;
+        }
+    }
+    if (removedCount == 0) {
+        return;
+    }
+
+    // Single-pass compaction of m_events and index remap construction.
+    size_t writeEventIdx = 0;
+    for (size_t i = 0; i < oldCount; ++i) {
+        if (remap[i] == kRemoved) {
+            continue;
+        }
+        remap[i] = writeEventIdx;
+        if (writeEventIdx != i) {
+            m_events[writeEventIdx] = std::move(m_events[i]);
+        }
+        ++writeEventIdx;
+    }
+    m_events.resize(writeEventIdx);
+
+    // Single-pass compaction of [Events] section EventRef indices.
     if (auto* sec = findSection("[events]")) {
-        for (auto it = sec->lines.begin(); it != sec->lines.end();) {
-            if (it->kind == SectionLineKind::EventRef) {
-                if (it->refIndex == index) {
-                    it = sec->lines.erase(it);
+        size_t writeLineIdx = 0;
+        for (size_t i = 0; i < sec->lines.size(); ++i) {
+            SectionLine& line = sec->lines[i];
+            if (line.kind == SectionLineKind::EventRef) {
+                if (line.refIndex >= oldCount || remap[line.refIndex] == kRemoved) {
                     continue;
                 }
-                if (it->refIndex > index) {
-                    --it->refIndex;
-                }
+                line.refIndex = remap[line.refIndex];
             }
-            ++it;
+            if (writeLineIdx != i) {
+                sec->lines[writeLineIdx] = std::move(line);
+            }
+            ++writeLineIdx;
         }
+        sec->lines.resize(writeLineIdx);
     }
 }
 

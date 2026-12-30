@@ -84,10 +84,42 @@ bool isKaraokeTag(std::string_view name) noexcept {
 }
 
 KaraokeTagType parseTagType(std::string_view name) noexcept {
-    if (name == "kf" || name == "K") return KaraokeTagType::Kf;
+    if (name == "kf") return KaraokeTagType::Kf;
+    if (name == "K") return KaraokeTagType::KCap;
     if (name == "ko") return KaraokeTagType::Ko;
     if (name == "kt") return KaraokeTagType::Kt;
     return KaraokeTagType::K;
+}
+
+bool isByteInsideFuriganaToken(std::string_view token, size_t byteOffset) noexcept {
+    size_t pos = 0;
+    while (pos < token.size()) {
+        const size_t pipe = token.find('|', pos);
+        if (pipe == std::string_view::npos) {
+            return false;
+        }
+        size_t runStart = pipe;
+        while (runStart > 0) {
+            const unsigned char c = static_cast<unsigned char>(token[runStart - 1]);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                break;
+            }
+            --runStart;
+        }
+        size_t runEnd = pipe + 1;
+        while (runEnd < token.size()) {
+            const unsigned char c = static_cast<unsigned char>(token[runEnd]);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                break;
+            }
+            ++runEnd;
+        }
+        if (byteOffset > runStart && byteOffset < runEnd) {
+            return true;
+        }
+        pos = runEnd;
+    }
+    return false;
 }
 
 // Split a single contiguous ASCII Latin/Romaji word into syllables
@@ -166,6 +198,7 @@ std::string_view karaokeTagName(KaraokeTagType type) noexcept {
     switch (type) {
         case KaraokeTagType::K: return "k";
         case KaraokeTagType::Kf: return "kf";
+        case KaraokeTagType::KCap: return "K";
         case KaraokeTagType::Ko: return "ko";
         case KaraokeTagType::Kt: return "kt";
     }
@@ -447,34 +480,52 @@ std::vector<KaraokeSyllable> parseKaraokeSyllables(std::string_view rawAssText) 
     bool hasPendingTag = false;
     int pendingDur = 0;
     KaraokeTagType pendingType = KaraokeTagType::Kf;
+    int pendingStartOffsetCs = -1;
 
     for (const auto& seg : rt.segments()) {
         if (seg.isOverrideBlock) {
             for (const auto& tag : seg.tags) {
                 if (!tag.isComment && isKaraokeTag(tag.name)) {
+                    const int val = parseIntInvariant(tag.value).value_or(0);
+                    const KaraokeTagType kind = parseTagType(tag.name);
+                    if (kind == KaraokeTagType::Kt) {
+                        if (hasPendingTag) {
+                            syllables.push_back(KaraokeSyllable{"", pendingDur, pendingType, pendingStartOffsetCs});
+                            hasPendingTag = false;
+                        }
+                        pendingStartOffsetCs = std::max(0, val);
+                        continue;
+                    }
                     if (hasPendingTag) {
                         // Empty syllable before consecutive \k tag
-                        syllables.push_back(KaraokeSyllable{"", pendingDur, pendingType});
+                        syllables.push_back(KaraokeSyllable{"", pendingDur, pendingType, pendingStartOffsetCs});
+                        pendingStartOffsetCs = -1;
                     }
-                    pendingDur = parseIntInvariant(tag.value).value_or(0);
-                    pendingType = parseTagType(tag.name);
+                    pendingDur = val;
+                    pendingType = kind;
                     hasPendingTag = true;
                 }
             }
         } else {
             if (hasPendingTag) {
-                syllables.push_back(KaraokeSyllable{seg.text, pendingDur, pendingType});
+                syllables.push_back(KaraokeSyllable{seg.text, pendingDur, pendingType, pendingStartOffsetCs});
                 hasPendingTag = false;
+                pendingStartOffsetCs = -1;
+            } else if (pendingStartOffsetCs >= 0) {
+                syllables.push_back(KaraokeSyllable{seg.text, 0, KaraokeTagType::Kt, pendingStartOffsetCs});
+                pendingStartOffsetCs = -1;
             } else if (!syllables.empty()) {
                 syllables.back().text += seg.text;
             } else if (!seg.text.empty()) {
-                syllables.push_back(KaraokeSyllable{seg.text, 0, KaraokeTagType::Kf});
+                syllables.push_back(KaraokeSyllable{seg.text, 0, KaraokeTagType::Kf, -1});
             }
         }
     }
 
     if (hasPendingTag) {
-        syllables.push_back(KaraokeSyllable{"", pendingDur, pendingType});
+        syllables.push_back(KaraokeSyllable{"", pendingDur, pendingType, pendingStartOffsetCs});
+    } else if (pendingStartOffsetCs >= 0) {
+        syllables.push_back(KaraokeSyllable{"", 0, KaraokeTagType::Kt, pendingStartOffsetCs});
     }
 
     return syllables;
@@ -498,6 +549,149 @@ std::string stripKaraokeTags(std::string_view rawAssText) {
             out.push_back('{');
             out += kept;
             out.push_back('}');
+        }
+    }
+    return out;
+}
+
+size_t furiganaSafeSplitOffset(std::string_view token) noexcept {
+    if (token.empty()) {
+        return 0;
+    }
+    std::vector<size_t> offsets;
+    offsets.reserve(token.size());
+    size_t i = 0;
+    while (i < token.size()) {
+        offsets.push_back(i);
+        const unsigned char lead = static_cast<unsigned char>(token[i]);
+        size_t len = 1;
+        if ((lead & 0x80u) == 0x00u) len = 1;
+        else if ((lead & 0xE0u) == 0xC0u) len = 2;
+        else if ((lead & 0xF0u) == 0xE0u) len = 3;
+        else if ((lead & 0xF8u) == 0xF0u) len = 4;
+        size_t adv = 1;
+        while (adv < len && (i + adv) < token.size() &&
+               (static_cast<unsigned char>(token[i + adv]) & 0xC0u) == 0x80u) {
+            ++adv;
+        }
+        i += adv;
+    }
+    if (offsets.size() < 2) {
+        return 0;
+    }
+
+    const size_t midIdx = offsets.size() / 2;
+    const size_t midByte = offsets[midIdx];
+    if (!isByteInsideFuriganaToken(token, midByte)) {
+        return midByte;
+    }
+
+    // Midpoint lands inside a `kanji|reading` pair; look outward for the nearest safe boundary
+    for (size_t delta = 1; delta < offsets.size(); ++delta) {
+        if (midIdx >= delta && (midIdx - delta) > 0) {
+            const size_t leftByte = offsets[midIdx - delta];
+            if (!isByteInsideFuriganaToken(token, leftByte)) {
+                return leftByte;
+            }
+        }
+        if (midIdx + delta < offsets.size()) {
+            const size_t rightByte = offsets[midIdx + delta];
+            if (!isByteInsideFuriganaToken(token, rightByte)) {
+                return rightByte;
+            }
+        }
+    }
+    return 0;
+}
+
+std::vector<KaraokeSyllable> scaleKaraokeSyllablesToDuration(
+    const std::vector<KaraokeSyllable>& syllables,
+    int64_t newDurationMs
+) {
+    if (syllables.empty()) {
+        return {};
+    }
+
+    const size_t n = syllables.size();
+    const int64_t safeNewMs = std::max<int64_t>(10, newDurationMs);
+    const int64_t targetTotalCs = std::max<int64_t>(
+        static_cast<int64_t>(n),
+        (safeNewMs + 5) / 10
+    );
+
+    std::vector<double> weights(n, 1.0);
+    double oldTotalCs = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const double w = static_cast<double>(std::max(1, syllables[i].durationCs));
+        weights[i] = w;
+        oldTotalCs += w;
+    }
+    if (oldTotalCs <= 0.0) {
+        oldTotalCs = static_cast<double>(n);
+        std::fill(weights.begin(), weights.end(), 1.0);
+    }
+
+    struct RemainderEntry {
+        size_t index{0};
+        double remainder{0.0};
+    };
+
+    std::vector<int64_t> scaled(n, 1);
+    std::vector<RemainderEntry> remainders;
+    remainders.reserve(n);
+
+    int64_t sumScaled = 0;
+    const double scaleRatio = static_cast<double>(targetTotalCs) / oldTotalCs;
+    for (size_t i = 0; i < n; ++i) {
+        const double exact = weights[i] * scaleRatio;
+        const int64_t floored = std::max<int64_t>(1, static_cast<int64_t>(std::floor(exact)));
+        scaled[i] = floored;
+        sumScaled += floored;
+        remainders.push_back(RemainderEntry{i, exact - static_cast<double>(floored)});
+    }
+
+    if (sumScaled < targetTotalCs) {
+        int64_t remaining = targetTotalCs - sumScaled;
+        std::stable_sort(remainders.begin(), remainders.end(), [](const RemainderEntry& a, const RemainderEntry& b) {
+            return a.remainder > b.remainder;
+        });
+        size_t cursor = 0;
+        while (remaining > 0) {
+            scaled[remainders[cursor % n].index] += 1;
+            ++cursor;
+            --remaining;
+        }
+    } else if (sumScaled > targetTotalCs) {
+        int64_t excess = sumScaled - targetTotalCs;
+        std::stable_sort(remainders.begin(), remainders.end(), [](const RemainderEntry& a, const RemainderEntry& b) {
+            return a.remainder < b.remainder;
+        });
+        while (excess > 0) {
+            bool trimmedAny = false;
+            for (const auto& entry : remainders) {
+                if (excess == 0) {
+                    break;
+                }
+                if (scaled[entry.index] > 1) {
+                    scaled[entry.index] -= 1;
+                    --excess;
+                    trimmedAny = true;
+                }
+            }
+            if (!trimmedAny) {
+                break;
+            }
+        }
+    }
+
+    std::vector<KaraokeSyllable> out = syllables;
+    for (size_t i = 0; i < n; ++i) {
+        out[i].durationCs = static_cast<int>(scaled[i]);
+        if (out[i].startOffsetCs >= 0) {
+            out[i].startOffsetCs = static_cast<int>(std::max<int64_t>(
+                0,
+                std::llround(static_cast<double>(out[i].startOffsetCs) * scaleRatio)
+            ));
         }
     }
     return out;
@@ -564,9 +758,19 @@ std::string buildKaraokeAssText(
                 ++midIdx;
             }
         }
-        out.push_back('\\');
-        out += karaokeTagName(syl.tagType);
-        out += std::to_string(std::max(0, syl.durationCs));
+        if (syl.tagType == KaraokeTagType::Kt) {
+            out.push_back('\\');
+            out += karaokeTagName(KaraokeTagType::Kt);
+            out += std::to_string(std::max(0, syl.startOffsetCs >= 0 ? syl.startOffsetCs : syl.durationCs));
+        } else {
+            if (syl.startOffsetCs >= 0) {
+                out += "\\kt";
+                out += std::to_string(syl.startOffsetCs);
+            }
+            out.push_back('\\');
+            out += karaokeTagName(syl.tagType);
+            out += std::to_string(std::max(0, syl.durationCs));
+        }
         out.push_back('}');
 
         if (!preserveMid) {
@@ -615,6 +819,8 @@ void KaraokeTapSession::start(
 ) {
     m_originalRawAssText = std::move(originalRawAssText);
     m_syllables = std::move(syllables);
+    m_syllableTagTypes.assign(m_syllables.size(), tagType);
+    m_syllableStartOffsetsCs.assign(m_syllables.size(), -1);
     m_tapTimes.clear();
     m_lineStart = lineStart;
     m_lineEnd = lineEnd;
@@ -635,6 +841,8 @@ void KaraokeTapSession::loadTimedSyllables(
 ) {
     m_originalRawAssText = std::move(originalRawAssText);
     m_syllables.clear();
+    m_syllableTagTypes.clear();
+    m_syllableStartOffsetsCs.clear();
     m_tapTimes.clear();
     m_lineStart = lineStart;
     m_lineEnd = lineEnd;
@@ -647,13 +855,31 @@ void KaraokeTapSession::loadTimedSyllables(
     }
     m_tagType = timedSyllables.front().tagType;
     m_syllables.reserve(timedSyllables.size());
+    m_syllableTagTypes.reserve(timedSyllables.size());
+    m_syllableStartOffsetsCs.reserve(timedSyllables.size());
     m_tapTimes.reserve(timedSyllables.size() + 1);
 
-    int64_t cursorMs = lineStart.milliseconds();
+    const int64_t lineStartMs = lineStart.milliseconds();
+    int64_t cursorMs = lineStartMs;
     m_tapTimes.push_back(AssTime(cursorMs));
     for (const auto& s : timedSyllables) {
         m_syllables.push_back(s.text);
-        cursorMs += static_cast<int64_t>(std::max(1, s.durationCs)) * 10;
+        m_syllableTagTypes.push_back(s.tagType);
+        m_syllableStartOffsetsCs.push_back(s.startOffsetCs);
+
+        const int64_t absOffsetCs = (s.startOffsetCs >= 0)
+                                        ? s.startOffsetCs
+                                        : ((s.tagType == KaraokeTagType::Kt) ? s.durationCs : -1);
+        if (absOffsetCs >= 0) {
+            const int64_t absStartMs = std::max<int64_t>(0, lineStartMs + absOffsetCs * 10);
+            m_tapTimes.back() = AssTime(absStartMs);
+            cursorMs = absStartMs;
+            if (s.tagType != KaraokeTagType::Kt && s.durationCs > 0) {
+                cursorMs += static_cast<int64_t>(s.durationCs) * 10;
+            }
+        } else {
+            cursorMs += static_cast<int64_t>(std::max(1, s.durationCs)) * 10;
+        }
         m_tapTimes.push_back(AssTime(cursorMs));
     }
     m_active = true;
@@ -664,10 +890,17 @@ void KaraokeTapSession::reset() {
     m_anchoredStart = false;
     m_originalRawAssText.clear();
     m_syllables.clear();
+    m_syllableTagTypes.clear();
+    m_syllableStartOffsetsCs.clear();
     m_tapTimes.clear();
     m_lineStart = AssTime(0);
     m_lineEnd = AssTime(0);
     m_pendingHoldRelease.reset();
+}
+
+void KaraokeTapSession::setTagType(KaraokeTagType tagType) noexcept {
+    m_tagType = tagType;
+    std::fill(m_syllableTagTypes.begin(), m_syllableTagTypes.end(), tagType);
 }
 
 bool KaraokeTapSession::isComplete() const noexcept {
@@ -725,6 +958,12 @@ bool KaraokeTapSession::tap(AssTime playhead) {
             playhead.milliseconds() - relMs >= m_pendingHoldMinGapMs) {
             const size_t insertSylIdx = m_tapTimes.size();
             m_syllables.insert(m_syllables.begin() + static_cast<std::ptrdiff_t>(insertSylIdx), std::string{});
+            if (insertSylIdx <= m_syllableTagTypes.size()) {
+                m_syllableTagTypes.insert(m_syllableTagTypes.begin() + static_cast<std::ptrdiff_t>(insertSylIdx), m_tagType);
+            }
+            if (insertSylIdx <= m_syllableStartOffsetsCs.size()) {
+                m_syllableStartOffsetsCs.insert(m_syllableStartOffsetsCs.begin() + static_cast<std::ptrdiff_t>(insertSylIdx), -1);
+            }
             m_tapTimes.push_back(AssTime(relMs));
         }
     } else {
@@ -774,12 +1013,22 @@ bool KaraokeTapSession::splitSyllableAt(size_t syllableIndex, size_t byteOffset)
     if (byteOffset == 0 || byteOffset >= orig.size()) {
         return false;
     }
+    if (isByteInsideFuriganaToken(orig, byteOffset)) {
+        return false;
+    }
     m_pendingHoldRelease.reset();
     std::string left = orig.substr(0, byteOffset);
     std::string right = orig.substr(byteOffset);
 
     m_syllables[syllableIndex] = left;
     m_syllables.insert(m_syllables.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1), right);
+    if (syllableIndex < m_syllableTagTypes.size()) {
+        const KaraokeTagType kind = m_syllableTagTypes[syllableIndex];
+        m_syllableTagTypes.insert(m_syllableTagTypes.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1), kind);
+    }
+    if (syllableIndex < m_syllableStartOffsetsCs.size()) {
+        m_syllableStartOffsetsCs.insert(m_syllableStartOffsetsCs.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1), -1);
+    }
 
     // If this syllable already has both start and end boundaries, insert a proportional interior boundary
     if (syllableIndex + 1 < m_tapTimes.size()) {
@@ -814,6 +1063,12 @@ bool KaraokeTapSession::mergeSyllableWithNext(size_t syllableIndex) {
     m_pendingHoldRelease.reset();
     m_syllables[syllableIndex] += m_syllables[syllableIndex + 1];
     m_syllables.erase(m_syllables.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1));
+    if (syllableIndex + 1 < m_syllableTagTypes.size()) {
+        m_syllableTagTypes.erase(m_syllableTagTypes.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1));
+    }
+    if (syllableIndex + 1 < m_syllableStartOffsetsCs.size()) {
+        m_syllableStartOffsetsCs.erase(m_syllableStartOffsetsCs.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1));
+    }
 
     if (syllableIndex + 1 < m_tapTimes.size()) {
         m_tapTimes.erase(m_tapTimes.begin() + static_cast<std::ptrdiff_t>(syllableIndex + 1));
@@ -1006,7 +1261,11 @@ std::vector<KaraokeSyllable> KaraokeTapSession::buildSyllables() const {
             durCs = static_cast<int>(std::max<int64_t>(1, (shareMs + 5) / 10));
         }
 
-        out.push_back(KaraokeSyllable{m_syllables[i], durCs, m_tagType});
+        const KaraokeTagType sylTagType =
+            (i < m_syllableTagTypes.size()) ? m_syllableTagTypes[i] : m_tagType;
+        const int sylStartOffsetCs =
+            (i < m_syllableStartOffsetsCs.size()) ? m_syllableStartOffsetsCs[i] : -1;
+        out.push_back(KaraokeSyllable{m_syllables[i], durCs, sylTagType, sylStartOffsetCs});
     }
 
     // Enforce Aegisub centisecond rounding invariant when finalized:

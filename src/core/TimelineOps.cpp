@@ -1,5 +1,7 @@
 #include "core/TimelineOps.hpp"
 
+#include "core/KaraokeEngine.hpp"
+
 #include <algorithm>
 #include <map>
 #include <set>
@@ -399,6 +401,50 @@ TimelineOpResult rippleEditEdge(
 
     res.changed = true;
     res.activeRow = row;
+    return res;
+}
+
+TimelineOpResult rateStretchEvent(
+    AssDocument& doc,
+    size_t row,
+    AssTime newStart,
+    AssTime newEnd
+) {
+    TimelineOpResult res;
+    res.activeRow = row;
+    if (row >= doc.eventCount()) {
+        return res;
+    }
+
+    const AssEvent orig = doc.eventAt(row);
+    const int64_t clampedStart = std::max<int64_t>(0, newStart.milliseconds());
+    const int64_t clampedEnd = std::max<int64_t>(clampedStart + kMinClipDurationMs, newEnd.milliseconds());
+    if (clampedStart == orig.start.milliseconds() && clampedEnd == orig.end.milliseconds()) {
+        return res;
+    }
+
+    AssEvent updated = orig;
+    updated.start = AssTime(clampedStart);
+    updated.end = AssTime(clampedEnd);
+
+    const auto parsed = parseKaraokeSyllables(orig.text);
+    bool hasTimedTags = false;
+    for (const auto& s : parsed) {
+        if (s.durationCs > 0 || s.startOffsetCs >= 0) {
+            hasTimedTags = true;
+            break;
+        }
+    }
+    if (hasTimedTags && !parsed.empty()) {
+        const auto scaled = scaleKaraokeSyllablesToDuration(parsed, clampedEnd - clampedStart);
+        updated.text = buildKaraokeAssText(orig.text, scaled);
+        updated.dirty = true;
+    }
+
+    doc.setEvent(row, std::move(updated));
+    res.changed = true;
+    res.activeRow = row;
+    res.affectedRows = {row};
     return res;
 }
 

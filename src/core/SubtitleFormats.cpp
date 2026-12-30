@@ -127,13 +127,7 @@ std::optional<int64_t> parseSrtTimestamp(std::string_view sv) {
 }
 
 std::string stripBom(std::string_view content) {
-    if (content.size() >= 3 &&
-        static_cast<unsigned char>(content[0]) == 0xEF &&
-        static_cast<unsigned char>(content[1]) == 0xBB &&
-        static_cast<unsigned char>(content[2]) == 0xBF) {
-        content.remove_prefix(3);
-    }
-    return std::string(content);
+    return std::string(stripUtf8Bom(content));
 }
 
 std::vector<std::string> splitLinesCrLf(std::string_view content) {
@@ -312,13 +306,7 @@ AssDocument importFromSrt(std::string_view srtContent) {
         doc.removeEvent(0);
     }
 
-    // Strip UTF-8 BOM if present
-    if (srtContent.size() >= 3 &&
-        static_cast<unsigned char>(srtContent[0]) == 0xEF &&
-        static_cast<unsigned char>(srtContent[1]) == 0xBB &&
-        static_cast<unsigned char>(srtContent[2]) == 0xBF) {
-        srtContent.remove_prefix(3);
-    }
+    srtContent = stripUtf8Bom(srtContent);
 
     std::vector<std::string> lines;
     size_t pos = 0;
@@ -505,12 +493,7 @@ AssDocument importFromPlainText(std::string_view txtContent, int64_t clipDuratio
         doc.removeEvent(0);
     }
 
-    if (txtContent.size() >= 3 &&
-        static_cast<unsigned char>(txtContent[0]) == 0xEF &&
-        static_cast<unsigned char>(txtContent[1]) == 0xBB &&
-        static_cast<unsigned char>(txtContent[2]) == 0xBF) {
-        txtContent.remove_prefix(3);
-    }
+    txtContent = stripUtf8Bom(txtContent);
 
     const int64_t dur = std::max<int64_t>(500, clipDurationMs);
     const int64_t gap = std::max<int64_t>(0, gapMs);

@@ -29,6 +29,20 @@ std::string toLowerAscii(std::string_view sv) {
     return core::toLowerAscii(sv);
 }
 
+bool containsNullByte(std::string_view s) noexcept {
+    return s.find('\0') != std::string_view::npos;
+}
+
+bool isPathWithinDirectory(const std::filesystem::path& candidate, const std::filesystem::path& baseDir) {
+    std::error_code ec;
+    const auto baseCanon = std::filesystem::weakly_canonical(baseDir, ec);
+    if (ec) return false;
+    const auto candCanon = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) return false;
+    const auto rel = candCanon.lexically_relative(baseCanon);
+    return !rel.empty() && *rel.begin() != "..";
+}
+
 std::string readFileText(const std::filesystem::path& p, bool& ok) {
     ok = false;
     std::ifstream ifs(p, std::ios::binary);
@@ -36,11 +50,9 @@ std::string readFileText(const std::filesystem::path& p, bool& ok) {
     std::ostringstream oss;
     oss << ifs.rdbuf();
     std::string s = oss.str();
-    if (s.size() >= 3 &&
-        static_cast<unsigned char>(s[0]) == 0xEF &&
-        static_cast<unsigned char>(s[1]) == 0xBB &&
-        static_cast<unsigned char>(s[2]) == 0xBF) {
-        s.erase(0, 3);
+    const std::string_view stripped = core::stripUtf8Bom(s);
+    if (stripped.size() != s.size()) {
+        s.erase(0, s.size() - stripped.size());
     }
     ok = true;
     return s;
@@ -72,6 +84,43 @@ void LuaScriptRegistry::setSearchDirectories(
     m_autoloadDirs = std::move(autoloadDirs);
     m_userScriptDirs = std::move(userScriptDirs);
     m_includeDirs = std::move(includeDirs);
+}
+
+void LuaScriptRegistry::explicitlyAllowScript(std::string_view filePath) {
+    if (filePath.empty() || containsNullByte(filePath)) return;
+    std::error_code ec;
+    const auto canon = std::filesystem::weakly_canonical(utf8Path(filePath), ec);
+    const std::string key = ec ? std::string(filePath) : pathToUtf8(canon);
+    if (std::find(m_explicitlyAllowedPaths.begin(), m_explicitlyAllowedPaths.end(), key) ==
+        m_explicitlyAllowedPaths.end()) {
+        m_explicitlyAllowedPaths.push_back(key);
+    }
+}
+
+bool LuaScriptRegistry::isOriginAllowed(ScriptOrigin origin, std::string_view filePath) const {
+    if (origin != ScriptOrigin::DocumentLocal) {
+        return true;
+    }
+    switch (m_trustPolicy) {
+        case ScriptTrustPolicy::AllowAll:
+            return true;
+        case ScriptTrustPolicy::DenyDocumentLocal:
+            return false;
+        case ScriptTrustPolicy::PromptOrExplicitAllow: {
+            if (m_documentLocalTrusted) {
+                return true;
+            }
+            if (filePath.empty() || containsNullByte(filePath)) {
+                return false;
+            }
+            std::error_code ec;
+            const auto canon = std::filesystem::weakly_canonical(utf8Path(filePath), ec);
+            const std::string key = ec ? std::string(filePath) : pathToUtf8(canon);
+            return std::find(m_explicitlyAllowedPaths.begin(), m_explicitlyAllowedPaths.end(), key) !=
+                   m_explicitlyAllowedPaths.end();
+        }
+    }
+    return false;
 }
 
 void LuaScriptRegistry::rescanAll(AutomationHost* host) {
@@ -115,10 +164,12 @@ void LuaScriptRegistry::rescanAll(AutomationHost* host) {
 }
 
 void LuaScriptRegistry::scanDirectory(const std::string& dirPath, ScriptOrigin origin, AutomationHost* host) {
-    if (dirPath.empty()) return;
+    if (dirPath.empty() || containsNullByte(dirPath)) return;
     const auto p = utf8Path(dirPath);
     std::error_code ec;
     if (!std::filesystem::is_directory(p, ec)) return;
+    const auto baseCanon = std::filesystem::weakly_canonical(p, ec);
+    if (ec) return;
 
     std::vector<std::filesystem::path> luaFiles;
     std::filesystem::recursive_directory_iterator it(
@@ -134,9 +185,11 @@ void LuaScriptRegistry::scanDirectory(const std::string& dirPath, ScriptOrigin o
         }
         if (!it->is_regular_file(ec)) continue;
         const std::string ext = toLowerAscii(pathToUtf8(it->path().extension()));
-        if (ext == ".lua") {
-            luaFiles.push_back(it->path());
-        }
+        if (ext != ".lua") continue;
+        const std::string fileUtf8 = pathToUtf8(it->path());
+        if (containsNullByte(fileUtf8)) continue;
+        if (!isPathWithinDirectory(it->path(), baseCanon)) continue;
+        luaFiles.push_back(it->path());
     }
     std::sort(luaFiles.begin(), luaFiles.end());
 
@@ -150,7 +203,36 @@ const LoadedLuaScript* LuaScriptRegistry::loadOrReloadFile(
     ScriptOrigin origin,
     AutomationHost* host
 ) {
+    if (filePath.empty() || containsNullByte(filePath)) {
+        return nullptr;
+    }
+    if (!isOriginAllowed(origin, filePath)) {
+        return nullptr;
+    }
+
     const auto p = utf8Path(filePath);
+    // When search directories are configured for Autoload, block symlinks or '..' escapes outside them.
+    if (origin == ScriptOrigin::Autoload && (!m_autoloadDirs.empty() || !m_includeDirs.empty())) {
+        bool allowed = false;
+        for (const auto& dir : m_autoloadDirs) {
+            if (!dir.empty() && !containsNullByte(dir) && isPathWithinDirectory(p, utf8Path(dir))) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            for (const auto& dir : m_includeDirs) {
+                if (!dir.empty() && !containsNullByte(dir) && isPathWithinDirectory(p, utf8Path(dir))) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+        if (!allowed) {
+            return nullptr;
+        }
+    }
+
     bool readOk = false;
     std::string src = readFileText(p, readOk);
 

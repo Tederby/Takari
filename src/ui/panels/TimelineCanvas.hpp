@@ -355,6 +355,7 @@ private:
     QPoint m_dragStartPos;
     bool m_dragThresholdCrossed{false};
     bool m_dragDuplicateOnRelease{false};
+    bool m_dragRateStretchOnRelease{false};
     int64_t m_dragAnchorMs{0};
     core::AssEvent m_dragOriginalEvent;
     std::map<int, core::AssEvent> m_dragGroupOriginals;

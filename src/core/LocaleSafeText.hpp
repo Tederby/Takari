@@ -23,6 +23,20 @@ namespace aegicut::core {
     return s;
 }
 
+[[nodiscard]] inline bool hasUtf8Bom(std::string_view s) noexcept {
+    return s.size() >= 3 &&
+           static_cast<unsigned char>(s[0]) == 0xEF &&
+           static_cast<unsigned char>(s[1]) == 0xBB &&
+           static_cast<unsigned char>(s[2]) == 0xBF;
+}
+
+[[nodiscard]] inline std::string_view stripUtf8Bom(std::string_view s) noexcept {
+    if (hasUtf8Bom(s)) {
+        s.remove_prefix(3);
+    }
+    return s;
+}
+
 [[nodiscard]] inline char toLowerAsciiChar(unsigned char c) noexcept {
     if (c >= static_cast<unsigned char>('A') && c <= static_cast<unsigned char>('Z')) {
         return static_cast<char>(c - static_cast<unsigned char>('A') + static_cast<unsigned char>('a'));

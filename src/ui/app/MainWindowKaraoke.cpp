@@ -29,43 +29,6 @@ namespace aegicut::ui {
 
 namespace {
 
-// Returns the starting byte offset of each UTF-8 codepoint in `utf8`.
-std::vector<size_t> utf8CodepointOffsets(std::string_view utf8) {
-    std::vector<size_t> offsets;
-    offsets.reserve(utf8.size());
-    size_t i = 0;
-    while (i < utf8.size()) {
-        offsets.push_back(i);
-        const unsigned char lead = static_cast<unsigned char>(utf8[i]);
-        size_t len = 1;
-        if ((lead & 0x80u) == 0x00u) {
-            len = 1;
-        } else if ((lead & 0xE0u) == 0xC0u) {
-            len = 2;
-        } else if ((lead & 0xF0u) == 0xE0u) {
-            len = 3;
-        } else if ((lead & 0xF8u) == 0xF0u) {
-            len = 4;
-        }
-        size_t adv = 1;
-        while (adv < len && (i + adv) < utf8.size() &&
-               (static_cast<unsigned char>(utf8[i + adv]) & 0xC0u) == 0x80u) {
-            ++adv;
-        }
-        i += adv;
-    }
-    return offsets;
-}
-
-// Returns the byte offset at the UTF-8 codepoint midpoint (count / 2), or 0 if < 2 codepoints.
-size_t utf8CodepointMidpointByteOffset(std::string_view utf8) {
-    const auto offsets = utf8CodepointOffsets(utf8);
-    if (offsets.size() < 2) {
-        return 0;
-    }
-    return offsets[offsets.size() / 2];
-}
-
 void syncKaraokeHudWidgets(
     TimelinePanel* timeline,
     AudioSyncWorkbenchPanel* workbench,
@@ -584,8 +547,11 @@ void MainWindow::handleInlineSplitAtTime(int64_t timeMs) {
         const int64_t t0 = taps[i].milliseconds();
         const int64_t t1 = (i + 1 < taps.size()) ? taps[i + 1].milliseconds() : m_karaokeSession.effectiveEnd().milliseconds();
         if (timeMs >= t0 && timeMs < t1) {
-            if (utf8CodepointMidpointByteOffset(syls[i]) == 0) {
-                statusBar()->showMessage(QStringLiteral("Unit #%1 has fewer than 2 characters to split").arg(i + 1), 1800);
+            if (core::furiganaSafeSplitOffset(syls[i]) == 0) {
+                statusBar()->showMessage(
+                    QStringLiteral("Unit #%1 cannot be split (too short or single furigana token)").arg(i + 1),
+                    1800
+                );
                 return;
             }
             handleUnitSplitAtIndex(static_cast<int>(i));
@@ -610,9 +576,12 @@ void MainWindow::handleUnitSplitAtIndex(int unitIndex) {
         return;
     }
     const std::string& tok = m_karaokeSession.syllables()[idx];
-    const size_t mid = utf8CodepointMidpointByteOffset(tok);
+    const size_t mid = core::furiganaSafeSplitOffset(tok);
     if (mid == 0 || mid >= tok.size()) {
-        statusBar()->showMessage(QStringLiteral("Unit #%1 has fewer than 2 characters to split").arg(unitIndex + 1), 1800);
+        statusBar()->showMessage(
+            QStringLiteral("Unit #%1 cannot be split (too short or single furigana token)").arg(unitIndex + 1),
+            1800
+        );
         return;
     }
     if (m_karaokeSession.splitSyllableAt(idx, mid)) {
@@ -1225,7 +1194,16 @@ void MainWindow::applyKaraokeFx(bool allKaraokeLines, const core::KaraokeFxConfi
 
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
-    const auto res = core::generateKaraokeFx(after, targets, config);
+    core::TextMetricsCallback metricsCb;
+    if (m_libassMetrics && m_libassMetrics->isAvailable()) {
+        metricsCb = [metrics = m_libassMetrics](std::string_view text, const core::AssStyle& style) -> double {
+            if (const auto ext = metrics->measure(style, text)) {
+                return ext->width;
+            }
+            return 0.0;
+        };
+    }
+    const auto res = core::generateKaraokeFx(after, targets, config, metricsCb);
     if (!res.changed) {
         statusBar()->showMessage(QStringLiteral("No timed \\k/\\kf karaoke lines found to apply FX"), 3000);
         return;

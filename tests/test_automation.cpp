@@ -566,5 +566,95 @@ aegisub.register_macro("Sandbox Bytecode Test", "", test_sandbox)
     EXPECT_NE(runRes.errorMessage.find("binary chunk"), std::string::npos);
 }
 
+TEST(Automation4Test, Cve202692705NullByteSymlinkTrustPolicyAndOomGuard) {
+    namespace fs = std::filesystem;
+    const fs::path tempRoot = fs::temp_directory_path() / "takari_wo04_sec_test";
+    std::error_code ec;
+    fs::remove_all(tempRoot, ec);
+    const fs::path allowedDir = tempRoot / "autoload";
+    const fs::path outsideDir = tempRoot / "outside";
+    ASSERT_TRUE(fs::create_directories(allowedDir));
+    ASSERT_TRUE(fs::create_directories(outsideDir));
 
+    const fs::path insideScript = allowedDir / "safe.lua";
+    const fs::path outsideScript = outsideDir / "secret.lua";
+    {
+        std::ofstream ofs(insideScript);
+        ofs << "script_name = 'Safe Script'\naegisub.register_macro('Safe', '', function(subs) end)\n";
+    }
+    {
+        std::ofstream ofs(outsideScript);
+        ofs << "script_name = 'Outside Secret'\naegisub.register_macro('Secret', '', function(subs) end)\n";
+    }
+
+    // 1. Null-byte path rejection in LuaScriptRegistry and LuaStdLib include()/require()
+    LuaScriptRegistry reg;
+    reg.setSearchDirectories({allowedDir.string()}, {}, {allowedDir.string()});
+    std::string nullPath = allowedDir.string() + "/safe.lua";
+    nullPath.push_back('\0');
+    nullPath += ".txt";
+    EXPECT_EQ(reg.loadOrReloadFile(nullPath, ScriptOrigin::Autoload), nullptr);
+
+    AssDocument doc = AssDocument::createDefault();
+    LuaRunOptions runOpts;
+    runOpts.includePaths = {allowedDir.string()};
+
+    const std::string nullIncludeScript =
+        "local ok, err = pcall(function() include('safe.lua\\0.txt') end)\n"
+        "assert(not ok and tostring(err):find('null byte') ~= nil, 'include allowed NUL: ' .. tostring(err))\n"
+        "local ok2, err2 = pcall(function() require('safe\\0evil') end)\n"
+        "assert(not ok2 and tostring(err2):find('null byte') ~= nil, 'require allowed NUL: ' .. tostring(err2))\n";
+    const auto nullRes = runLuaScript(doc, {0}, 0, nullIncludeScript, runOpts);
+    ASSERT_TRUE(nullRes.ok) << nullRes.errorMessage;
+
+    // 2. Symlink and '..' traversal escape rejection in LuaScriptRegistry
+    const fs::path escapeLink = allowedDir / "escape_link.lua";
+    fs::create_symlink(outsideScript, escapeLink, ec);
+    if (!ec) {
+        reg.rescanAll();
+        EXPECT_EQ(reg.findByPath(escapeLink.string()), nullptr);
+        EXPECT_EQ(reg.loadOrReloadFile(escapeLink.string(), ScriptOrigin::Autoload), nullptr);
+    }
+    const std::string dotDotEscape = allowedDir.string() + "/../outside/secret.lua";
+    EXPECT_EQ(reg.loadOrReloadFile(dotDotEscape, ScriptOrigin::Autoload), nullptr);
+
+    const std::string includeEscapeScript =
+        "local ok, err = pcall(function() include('../outside/secret.lua') end)\n"
+        "assert(not ok, 'include allowed .. traversal')\n";
+    const auto escapeRes = runLuaScript(doc, {0}, 0, includeEscapeScript, runOpts);
+    ASSERT_TRUE(escapeRes.ok) << escapeRes.errorMessage;
+
+    // Valid autoload script inside allowedDir still loads cleanly
+    EXPECT_NE(reg.findByPath(insideScript.string()), nullptr);
+
+    // 3. ScriptTrustPolicy gating DocumentLocal
+    reg.setTrustPolicy(ScriptTrustPolicy::DenyDocumentLocal);
+    EXPECT_EQ(reg.loadOrReloadFile(outsideScript.string(), ScriptOrigin::DocumentLocal), nullptr);
+
+    reg.setTrustPolicy(ScriptTrustPolicy::PromptOrExplicitAllow);
+    EXPECT_EQ(reg.loadOrReloadFile(outsideScript.string(), ScriptOrigin::DocumentLocal), nullptr);
+    reg.explicitlyAllowScript(outsideScript.string());
+    EXPECT_NE(reg.loadOrReloadFile(outsideScript.string(), ScriptOrigin::DocumentLocal), nullptr);
+
+    reg.unloadScriptByPath(outsideScript.string());
+    reg.setTrustPolicy(ScriptTrustPolicy::AllowAll);
+    EXPECT_NE(reg.loadOrReloadFile(outsideScript.string(), ScriptOrigin::DocumentLocal), nullptr);
+
+    // 4. Bounded 256 MB lua_Alloc OOM guard (must return catchable Lua error instead of crashing)
+    const std::string oomScript = R"lua(
+local ok, err = pcall(function()
+    local chunks = {}
+    local mb = string.rep("A", 1024 * 1024)
+    for i = 1, 320 do
+        chunks[i] = mb .. tostring(i)
+    end
+end)
+assert(not ok, "allocator failed to enforce 256 MB cap")
+assert(tostring(err):find("not enough memory") ~= nil, "unexpected error: " .. tostring(err))
+)lua";
+    const auto oomRes = runLuaScript(doc, {0}, 0, oomScript);
+    ASSERT_TRUE(oomRes.ok) << oomRes.errorMessage;
+
+    fs::remove_all(tempRoot, ec);
+}
 

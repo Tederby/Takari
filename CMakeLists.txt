@@ -180,6 +180,7 @@ add_library(aegicut_ui STATIC
     src/ui/dialogs/VideoExportDialog.cpp
     src/ui/dialogs/LuaScriptsDialog.cpp
     src/ui/dialogs/AutomationManagerDialog.cpp
+    src/ui/dialogs/CommandPaletteDialog.cpp
     resources/resources.qrc
 )
 target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

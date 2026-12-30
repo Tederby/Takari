@@ -4,7 +4,9 @@
 #include "core/AssStyle.hpp"
 
 #include <functional>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +34,10 @@ struct AssSection {
     std::string header; // e.g. "[Script Info]"
     std::vector<std::string> formatFields;
     std::vector<SectionLine> lines;
+    // Out-of-band immutable storage for [Fonts] / [Graphics] attachment payloads (O(1) document copy).
+    std::shared_ptr<const std::vector<std::string>> attachmentLines;
+
+    [[nodiscard]] bool isAttachmentSection() const noexcept { return attachmentLines != nullptr; }
 };
 
 class AssDocument {
@@ -80,6 +86,7 @@ public:
     void setEvent(size_t index, AssEvent event);
     void insertEvent(size_t index, AssEvent event);
     void removeEvent(size_t index);
+    void removeEvents(std::span<const size_t> sortedIndices);
 
     // Sections (for inspection/tests)
     [[nodiscard]] const std::vector<AssSection>& sections() const noexcept { return m_sections; }

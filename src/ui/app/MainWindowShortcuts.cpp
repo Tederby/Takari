@@ -2,6 +2,7 @@
 
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QComboBox>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenuBar>
@@ -24,6 +25,9 @@ bool MainWindow::isTextInputFocused() const {
     }
     if (!fw) {
         return false;
+    }
+    if (const auto* cb = qobject_cast<QComboBox*>(fw); cb && cb->isEditable()) {
+        return true;
     }
     return qobject_cast<QPlainTextEdit*>(fw) != nullptr ||
            qobject_cast<QTextEdit*>(fw) != nullptr ||
@@ -85,13 +89,59 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         return QMainWindow::eventFilter(watched, event);
     }
 
-    // Intercept ShortcutOverride for Ctrl+Z during active Karaoke Tap Mode BEFORE undoAct fires
+    // Intercept ShortcutOverride:
+    //  1) Text-focus shortcut guard: prevent menu editing shortcuts (Ctrl+D/I/K/J/H/Left/Right/etc.)
+    //     from hijacking typing inside text widgets, while keeping Undo/Redo/Save/CommandPalette active.
+    //  2) Ctrl+Z during active Karaoke Tap Mode BEFORE undoAct fires.
     if (event->type() == QEvent::ShortcutOverride) {
         const auto* ke = static_cast<const QKeyEvent*>(event);
         const Qt::KeyboardModifiers mods = ke->modifiers();
+        const bool hasCtrl = (mods & Qt::ControlModifier) != 0;
+        const bool hasAlt = (mods & Qt::AltModifier) != 0;
+        const bool hasShift = (mods & Qt::ShiftModifier) != 0;
+
+        const bool targetIsText = qobject_cast<QPlainTextEdit*>(targetWidget) != nullptr ||
+                                  qobject_cast<QTextEdit*>(targetWidget) != nullptr ||
+                                  qobject_cast<QLineEdit*>(targetWidget) != nullptr ||
+                                  qobject_cast<QAbstractSpinBox*>(targetWidget) != nullptr ||
+                                  (qobject_cast<QComboBox*>(targetWidget) != nullptr &&
+                                   static_cast<QComboBox*>(targetWidget)->isEditable());
+        if (isTextInputFocused() || targetIsText) {
+            const int key = ke->key();
+            // Always allow Undo/Redo/Save/CommandPalette to proceed normally
+            const bool isAllowedGlobal =
+                (key == Qt::Key_F1) ||
+                (hasCtrl && hasShift && !hasAlt && key == Qt::Key_P) ||
+                (hasCtrl && !hasAlt && !hasShift && (key == Qt::Key_Z || key == Qt::Key_Y || key == Qt::Key_S)) ||
+                (hasCtrl && hasShift && !hasAlt && (key == Qt::Key_Z || key == Qt::Key_S));
+            if (!isAllowedGlobal && hasCtrl) {
+                switch (key) {
+                    case Qt::Key_D:
+                    case Qt::Key_I:
+                    case Qt::Key_K:
+                    case Qt::Key_J:
+                    case Qt::Key_H:
+                    case Qt::Key_Left:
+                    case Qt::Key_Right:
+                        event->accept();
+                        return true;
+                    case Qt::Key_A:
+                    case Qt::Key_T:
+                    case Qt::Key_M:
+                        if (hasShift || hasAlt) {
+                            event->accept();
+                            return true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
         if (!isTextInputFocused() &&
-            (mods & Qt::ControlModifier) != 0 &&
-            (mods & (Qt::AltModifier | Qt::ShiftModifier)) == 0 &&
+            hasCtrl &&
+            !hasAlt && !hasShift &&
             ke->key() == Qt::Key_Z &&
             m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
             const size_t minTaps = m_karaokeSession.isStartAnchored() ? 1u : 0u;
@@ -513,7 +563,19 @@ void MainWindow::setKeymapProfile(KeymapProfile profile) {
         const QSignalBlocker b(m_aegisubProfileAction);
         m_aegisubProfileAction->setChecked(profile == KeymapProfile::AegisubClassic);
     }
+    if (m_keymapProfileChip) {
+        m_keymapProfileChip->setText(
+            profile == KeymapProfile::AegisubClassic
+                ? QStringLiteral("Keymap: AegisubClassic")
+                : QStringLiteral("Keymap: PremiereNLE")
+        );
+        m_keymapProfileChip->setToolTip(
+            QStringLiteral("Active profile: %1 — click to switch profile")
+                .arg(m_keymap.profileDisplayName())
+        );
+    }
     updateMenuShortcutHints();
+    updateToolTooltips();
     statusBar()->showMessage(QStringLiteral("Keymap Profile: %1").arg(m_keymap.profileDisplayName()), 2500);
 }
 

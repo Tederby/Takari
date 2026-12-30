@@ -8,8 +8,9 @@
 namespace aegicut::media {
 
 // Low-latency PCM audio grain scrubber backed by decoded mono int16 PCM.
-// Uses native Win32 waveOut (winmm) on Windows so scrubbing works instantaneously
-// in both directions (mouse drag, Left/Right frame step) without conflicting with libmpv seeks.
+// Uses native Win32 waveOut (winmm) on Windows and runtime-loaded PulseAudio (libpulse-simple)
+// / ALSA (libasound) on Linux/POSIX via an async worker thread so scrubbing works instantaneously
+// in both directions without conflicting with libmpv seeks or requiring extra link dependencies.
 class AudioScrubEngine {
 public:
     AudioScrubEngine();
@@ -30,7 +31,7 @@ public:
     bool playGrainAtMs(int64_t timeMs, int grainDurationMs = 70);
 
     // Plays an exact bounded PCM slice [startMs .. endMs] (up to 15s) instantaneously from RAM.
-    // Returns true when queued on native audio hardware (false on offscreen / non-Win32 fallback).
+    // Returns true when queued on native audio hardware (false on offscreen / headless fallback).
     bool playSliceMs(int64_t startMs, int64_t endMs);
     void stop();
 
