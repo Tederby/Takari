@@ -21,6 +21,12 @@ namespace aegicut::ui {
 
 class KeymapRegistry;
 
+enum class QuantizationMode {
+    Centisecond10ms = 0,
+    VideoFrame = 1,
+    Keyframe = 2,
+};
+
 class TimelinePanel : public QWidget {
     Q_OBJECT
 
@@ -45,6 +51,9 @@ public:
 
     void setSnappingEnabled(bool enabled);
     void toggleSnapping();
+    void setQuantizationMode(QuantizationMode mode);
+    [[nodiscard]] QuantizationMode quantizationMode() const noexcept { return m_quantizationMode; }
+    [[nodiscard]] QPushButton* quantizationModeButton() const noexcept { return m_quantModeBtn; }
     void setSelectionFollowsPlayhead(bool enabled);
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept;
     void setFollowTargetLayer(int assLayer);
@@ -115,6 +124,7 @@ signals:
     void clipRippleDeleteRequested();
     void clipToggleCommentRequested();
     void clipAssignStyleRequested(const QString& styleName);
+    void quantizationModeChanged(aegicut::ui::QuantizationMode mode);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -141,6 +151,8 @@ private:
 
     // Top Header Controls
     QPushButton* m_snapBtn{nullptr};
+    QPushButton* m_quantModeBtn{nullptr};
+    QuantizationMode m_quantizationMode{QuantizationMode::Centisecond10ms};
     QPushButton* m_followPlayheadBtn{nullptr};
     QPushButton* m_audioModeBtn{nullptr};
     QPushButton* m_audioScrubBtn{nullptr};

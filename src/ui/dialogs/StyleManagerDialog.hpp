@@ -15,6 +15,8 @@
 #include <QWidget>
 
 #include <array>
+#include <map>
+#include <vector>
 
 namespace aegicut::ui {
 
@@ -42,8 +44,26 @@ public:
     [[nodiscard]] bool hasChanges() const noexcept { return m_changed; }
     [[nodiscard]] QString selectedStyleName() const;
 
+    // Dual-pane Global Style Storage API (persisted in QSettings under "styles/storage")
+    [[nodiscard]] QComboBox* storageSelector() const noexcept { return m_storageCombo; }
+    [[nodiscard]] QListWidget* storageStyleList() const noexcept { return m_storageList; }
+    [[nodiscard]] QListWidget* scriptStyleList() const noexcept { return m_styleList; }
+    [[nodiscard]] QPushButton* copyToScriptButton() const noexcept { return m_copyToScriptBtn; }
+    [[nodiscard]] QPushButton* copyToStorageButton() const noexcept { return m_copyToStorageBtn; }
+    [[nodiscard]] QPushButton* importAssButton() const noexcept { return m_importAssBtn; }
+
+    void addStorageCatalog(const QString& name);
+    void deleteStorageCatalog(const QString& name);
+    bool copyStorageStyleToScript(int storageIndex);
+    bool copyScriptStyleToStorage(int scriptIndex);
+    bool importStylesFromAssFile(const QString& filePath);
+    void reloadStorage();
+    void saveStorage() const;
+
 private:
     void rebuildStyleList(int selectRow);
+    void rebuildStorageCombo(const QString& selectName = QString());
+    void rebuildStorageList(int selectRow = 0);
     void loadStyleIntoEditor(int index);
     void commitEditorToCurrentStyle();
     void pickStyleColor(int channel);
@@ -52,6 +72,15 @@ private:
     int m_currentIndex{-1};
     bool m_syncing{false};
     bool m_changed{false};
+
+    // Global Style Storage catalogs: catalogName -> styles
+    std::map<QString, std::vector<core::AssStyle>> m_storages;
+    QString m_activeStorageName{QStringLiteral("Default")};
+    QComboBox* m_storageCombo{nullptr};
+    QListWidget* m_storageList{nullptr};
+    QPushButton* m_copyToScriptBtn{nullptr};
+    QPushButton* m_copyToStorageBtn{nullptr};
+    QPushButton* m_importAssBtn{nullptr};
 
     QListWidget* m_styleList{nullptr};
     StylePreviewCanvas* m_preview{nullptr};

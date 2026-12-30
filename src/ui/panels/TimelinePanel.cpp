@@ -179,6 +179,12 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_snapBtn->setIcon(QIcon(QStringLiteral(":/icons/snap.svg")));
     m_snapBtn->setToolTip(QStringLiteral("<b>Magnetic Snapping</b> (S)<br>Snap clips to playhead, keyframes, markers, and edges."));
 
+    m_quantModeBtn = new QPushButton(QStringLiteral("10ms CS"), this);
+    m_quantModeBtn->setObjectName(QStringLiteral("timelineQuantModeBtn"));
+    m_quantModeBtn->setProperty("compact", true);
+    m_quantModeBtn->setFixedHeight(24);
+    m_quantModeBtn->setToolTip(QStringLiteral("<b>Quantization Mode</b><br>Click to cycle: 10ms CS → Frame → Keyframe"));
+
     m_followPlayheadBtn = new QPushButton(QStringLiteral("Follow"), this);
     m_followPlayheadBtn->setCheckable(true);
     m_followPlayheadBtn->setChecked(false);
@@ -261,6 +267,7 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     headerBar->addWidget(m_toolStrip);
     headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(m_snapBtn);
+    headerBar->addWidget(m_quantModeBtn);
     headerBar->addWidget(m_followPlayheadBtn);
     headerBar->addWidget(makeHeaderDivider(this));
     headerBar->addWidget(editToolBtn);
@@ -282,6 +289,19 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     rootLayout->addWidget(m_zoomScrollBar);
 
     connect(m_snapBtn, &QPushButton::toggled, this, [this](bool checked) { m_canvas->setSnappingEnabled(checked); });
+    connect(m_quantModeBtn, &QPushButton::clicked, this, [this]() {
+        switch (m_quantizationMode) {
+            case QuantizationMode::Centisecond10ms:
+                setQuantizationMode(QuantizationMode::VideoFrame);
+                break;
+            case QuantizationMode::VideoFrame:
+                setQuantizationMode(QuantizationMode::Keyframe);
+                break;
+            case QuantizationMode::Keyframe:
+                setQuantizationMode(QuantizationMode::Centisecond10ms);
+                break;
+        }
+    });
     connect(m_followPlayheadBtn, &QPushButton::toggled, this, &TimelinePanel::selectionFollowsPlayheadToggled);
     connect(m_audioModeBtn, &QPushButton::toggled, this, [this](bool checked) {
         m_canvas->setAudioDisplayMode(checked ? AudioDisplayMode::Spectrogram : AudioDisplayMode::Waveform);
@@ -512,6 +532,30 @@ void TimelinePanel::toggleSnapping() {
     if (m_canvas) {
         setSnappingEnabled(!m_canvas->isSnappingEnabled());
     }
+}
+
+void TimelinePanel::setQuantizationMode(QuantizationMode mode) {
+    if (m_quantizationMode == mode && m_quantModeBtn) {
+        return;
+    }
+    m_quantizationMode = mode;
+    if (m_quantModeBtn) {
+        switch (mode) {
+            case QuantizationMode::Centisecond10ms:
+                m_quantModeBtn->setText(QStringLiteral("10ms CS"));
+                m_quantModeBtn->setToolTip(QStringLiteral("<b>Quantization: 10ms Centisecond</b><br>Click to cycle: 10ms CS → Frame → Keyframe"));
+                break;
+            case QuantizationMode::VideoFrame:
+                m_quantModeBtn->setText(QStringLiteral("Frame"));
+                m_quantModeBtn->setToolTip(QStringLiteral("<b>Quantization: Video Frame</b><br>Click to cycle: 10ms CS → Frame → Keyframe"));
+                break;
+            case QuantizationMode::Keyframe:
+                m_quantModeBtn->setText(QStringLiteral("Keyframe"));
+                m_quantModeBtn->setToolTip(QStringLiteral("<b>Quantization: Keyframe</b><br>Click to cycle: 10ms CS → Frame → Keyframe"));
+                break;
+        }
+    }
+    emit quantizationModeChanged(mode);
 }
 
 void TimelinePanel::setSelectionFollowsPlayhead(bool enabled) {

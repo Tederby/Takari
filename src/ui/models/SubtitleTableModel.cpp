@@ -7,12 +7,39 @@
 #include <QFont>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <map>
 
 namespace aegicut::ui {
 
 namespace {
+
+double computeWpm(const core::AssEvent& ev) noexcept {
+    const int64_t durMs = ev.durationMs();
+    if (durMs <= 0 || ev.type != core::AssEventType::Dialogue) {
+        return 0.0;
+    }
+    const std::string vis = ev.visibleText();
+    size_t words = 0;
+    bool inWord = false;
+    for (size_t i = 0; i < vis.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(vis[i]);
+        if (c == '\\' && i + 1 < vis.size() && (vis[i + 1] == 'N' || vis[i + 1] == 'n' || vis[i + 1] == 'h')) {
+            inWord = false;
+            ++i;
+            continue;
+        }
+        if (std::isspace(c)) {
+            inWord = false;
+        } else if (!inWord) {
+            inWord = true;
+            ++words;
+        }
+    }
+    return (static_cast<double>(words) * 60000.0) / static_cast<double>(durMs);
+}
 
 QString formatGridTextForDisplay(const core::AssEvent& ev, GridTagDisplayMode mode) {
     if (mode == GridTagDisplayMode::Raw) {
@@ -66,6 +93,7 @@ const SubtitleTableModel::RowDisplayCache& SubtitleTableModel::rowCache(int row)
         c.cleanText = formatGridTextForDisplay(ev, GridTagDisplayMode::Clean);
         c.iconText = formatGridTextForDisplay(ev, GridTagDisplayMode::Icon);
         c.cps = ev.charactersPerSecond();
+        c.wpm = computeWpm(ev);
         c.invalidTiming = (ev.type == core::AssEventType::Dialogue && ev.durationMs() <= 0);
         c.unclosedBrace = ev.richText().hasUnclosedBraces();
         c.valid = true;
@@ -77,12 +105,104 @@ void SubtitleTableModel::invalidateRowCache(int row) {
     if (row >= 0 && static_cast<size_t>(row) < m_rowCache.size()) {
         m_rowCache[static_cast<size_t>(row)].valid = false;
     }
+    m_overlapCacheValid = false;
+}
+
+void SubtitleTableModel::ensureOverlapCache() const {
+    const size_t n = m_document.eventCount();
+    if (m_overlapCacheValid && m_overlapRows.size() == n) {
+        return;
+    }
+    m_overlapRows.assign(n, false);
+    std::map<int, std::vector<size_t>> byLayer;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& ev = m_document.eventAt(i);
+        if (ev.type == core::AssEventType::Dialogue && ev.end.milliseconds() > ev.start.milliseconds()) {
+            byLayer[ev.layer].push_back(i);
+        }
+    }
+    for (auto& [layer, indices] : byLayer) {
+        (void)layer;
+        if (indices.size() < 2) continue;
+        std::sort(indices.begin(), indices.end(), [this](size_t a, size_t b) {
+            return m_document.eventAt(a).start.milliseconds() < m_document.eventAt(b).start.milliseconds();
+        });
+        size_t maxEndIdx = indices[0];
+        int64_t maxEndMs = m_document.eventAt(maxEndIdx).end.milliseconds();
+        for (size_t k = 1; k < indices.size(); ++k) {
+            const size_t curIdx = indices[k];
+            const auto& cur = m_document.eventAt(curIdx);
+            if (cur.start.milliseconds() < maxEndMs) {
+                m_overlapRows[curIdx] = true;
+                m_overlapRows[maxEndIdx] = true;
+            }
+            if (cur.end.milliseconds() > maxEndMs) {
+                maxEndMs = cur.end.milliseconds();
+                maxEndIdx = curIdx;
+            }
+        }
+    }
+    m_overlapCacheValid = true;
+}
+
+bool SubtitleTableModel::isRowOverlapping(int row) const {
+    if (row < 0 || static_cast<size_t>(row) >= m_document.eventCount()) {
+        return false;
+    }
+    ensureOverlapCache();
+    return m_overlapRows[static_cast<size_t>(row)];
+}
+
+double SubtitleTableModel::rowWpm(int row) const {
+    if (row < 0 || static_cast<size_t>(row) >= m_document.eventCount()) {
+        return 0.0;
+    }
+    return rowCache(row).wpm;
+}
+
+void SubtitleTableModel::setReferenceDocument(std::shared_ptr<const core::AssDocument> refDoc) {
+    m_refDoc = std::move(refDoc);
+    if (m_translatorMode && rowCount() > 0) {
+        emit dataChanged(index(0, ColOriginal), index(rowCount() - 1, ColOriginal), {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole});
+    }
+}
+
+void SubtitleTableModel::setTranslatorMode(bool enabled) {
+    if (m_translatorMode == enabled) {
+        return;
+    }
+    if (enabled) {
+        beginInsertColumns(QModelIndex(), ColOriginal, ColOriginal);
+        m_translatorMode = true;
+        endInsertColumns();
+    } else {
+        beginRemoveColumns(QModelIndex(), ColOriginal, ColOriginal);
+        m_translatorMode = false;
+        endRemoveColumns();
+    }
+    emit translatorModeChanged(m_translatorMode);
+}
+
+void SubtitleTableModel::setEditOriginalEnabled(bool enabled) {
+    m_editOriginalEnabled = enabled;
+}
+
+void SubtitleTableModel::setPlayheadMs(int64_t ms) {
+    if (m_playheadMs == ms) {
+        return;
+    }
+    m_playheadMs = ms;
+    if (rowCount() > 0) {
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+    }
 }
 
 void SubtitleTableModel::setDocument(core::AssDocument document) {
     beginResetModel();
     m_document = std::move(document);
     m_rowCache.clear();
+    m_overlapRows.clear();
+    m_overlapCacheValid = false;
     endResetModel();
     emit documentReset();
 }
@@ -98,7 +218,7 @@ int SubtitleTableModel::columnCount(const QModelIndex& parent) const {
     if (parent.isValid()) {
         return 0;
     }
-    return ColCount;
+    return m_translatorMode ? ColCount : ColOriginal;
 }
 
 QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
@@ -136,8 +256,34 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
                 return (m_tagDisplayMode == GridTagDisplayMode::Clean)
                            ? rowCache(index.row()).cleanText
                            : rowCache(index.row()).iconText;
+            case ColOriginal: {
+                if (!m_refDoc || static_cast<size_t>(index.row()) >= m_refDoc->eventCount()) {
+                    return QString();
+                }
+                const auto& refEv = m_refDoc->eventAt(static_cast<size_t>(index.row()));
+                if (role == Qt::EditRole || m_tagDisplayMode == GridTagDisplayMode::Raw) {
+                    return QString::fromStdString(refEv.text);
+                }
+                return formatGridTextForDisplay(refEv, m_tagDisplayMode);
+            }
             default:
                 return {};
+        }
+    }
+
+    if (role == Qt::ToolTipRole) {
+        const auto& rc = rowCache(index.row());
+        if (index.column() == ColCps || index.column() == ColText) {
+            QString tip = QStringLiteral("CPS: %1 • WPM: %2")
+                              .arg(rc.cps, 0, 'f', 1)
+                              .arg(rc.wpm, 0, 'f', 0);
+            if (rc.wpm > kWpmWarnThreshold) {
+                tip += QStringLiteral("\n⚠ High WPM (>%1 WPM)").arg(static_cast<int>(kWpmWarnThreshold));
+            }
+            if (isRowOverlapping(index.row())) {
+                tip += QStringLiteral("\n⚠ Same-layer overlap detected");
+            }
+            return tip;
         }
     }
 
@@ -160,12 +306,15 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
         if (ev.type == core::AssEventType::Comment) {
             return QBrush(QColor(130, 140, 165));
         }
+        if (index.column() == ColOriginal) {
+            return QBrush(QColor(172, 184, 208));
+        }
         if (index.column() == ColCps) {
-            const double cps = rowCache(index.row()).cps;
-            if (cps > kCpsErrorThreshold) {
+            const auto& rc = rowCache(index.row());
+            if (rc.cps > kCpsErrorThreshold || rc.wpm > kWpmWarnThreshold) {
                 return QBrush(QColor(235, 95, 95));
             }
-            if (cps > kCpsWarnThreshold) {
+            if (rc.cps > kCpsWarnThreshold) {
                 return QBrush(QColor(235, 185, 85));
             }
             return QBrush(QColor(115, 200, 130));
@@ -176,6 +325,13 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
         const auto& rc = rowCache(index.row());
         if (rc.invalidTiming || rc.unclosedBrace) {
             return QBrush(QColor(110, 34, 42, 65));
+        }
+        if (isRowOverlapping(index.row())) {
+            return QBrush(QColor(150, 92, 24, 52));
+        }
+        if (m_playheadMs >= 0 && ev.type == core::AssEventType::Dialogue &&
+            m_playheadMs >= ev.start.milliseconds() && m_playheadMs < ev.end.milliseconds()) {
+            return QBrush(QColor(59, 142, 234, 42));
         }
     }
 
@@ -202,6 +358,8 @@ Qt::ItemFlags SubtitleTableModel::flags(const QModelIndex& index) const {
         case ColActor:
         case ColText:
             return base | Qt::ItemIsEditable;
+        case ColOriginal:
+            return m_editOriginalEnabled ? (base | Qt::ItemIsEditable) : base;
         default:
             return base;
     }
@@ -214,6 +372,27 @@ bool SubtitleTableModel::setData(const QModelIndex& index, const QVariant& value
     }
 
     const int row = index.row();
+    if (index.column() == ColOriginal) {
+        if (!m_editOriginalEnabled || !m_refDoc || static_cast<size_t>(row) >= m_refDoc->eventCount()) {
+            return false;
+        }
+        auto nextRef = std::make_shared<core::AssDocument>(*m_refDoc);
+        core::AssEvent refEv = nextRef->eventAt(static_cast<size_t>(row));
+        QString raw = value.toString();
+        raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
+        raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+        raw.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
+        const std::string newText = raw.toStdString();
+        if (refEv.text == newText) {
+            return false;
+        }
+        refEv.text = newText;
+        nextRef->setEvent(static_cast<size_t>(row), refEv);
+        m_refDoc = std::move(nextRef);
+        emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+        return true;
+    }
+
     const core::AssEvent before = m_document.eventAt(static_cast<size_t>(row));
     core::AssEvent after = before;
     const QString textVal = value.toString().trimmed();
@@ -330,6 +509,7 @@ QVariant SubtitleTableModel::headerData(int section, Qt::Orientation orientation
             case ColActor: return QStringLiteral("Actor");
             case ColCps: return QStringLiteral("CPS");
             case ColText: return QStringLiteral("Text");
+            case ColOriginal: return QStringLiteral("Original");
             default: return {};
         }
     }
@@ -349,7 +529,7 @@ void SubtitleTableModel::replaceEvent(int row, const core::AssEvent& event) {
     }
     m_document.setEvent(static_cast<size_t>(row), event);
     invalidateRowCache(row);
-    emit dataChanged(index(row, 0), index(row, ColCount - 1));
+    emit dataChanged(index(row, 0), index(row, columnCount() - 1));
     emit eventModified(row);
 }
 
@@ -365,6 +545,7 @@ void SubtitleTableModel::insertEvent(int row, const core::AssEvent& event) {
     } else if (!m_rowCache.empty()) {
         m_rowCache.clear();
     }
+    m_overlapCacheValid = false;
     endInsertRows();
     emit eventModified(clamped);
 }
@@ -380,6 +561,7 @@ void SubtitleTableModel::removeEvent(int row) {
     } else if (!m_rowCache.empty()) {
         m_rowCache.clear();
     }
+    m_overlapCacheValid = false;
     endRemoveRows();
 }
 

@@ -3,6 +3,7 @@
 
 #include "core/AssTime.hpp"
 
+#include <QClipboard>
 #include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
@@ -26,6 +27,50 @@
 namespace aegicut::ui {
 
 namespace {
+
+class MonitorGuidesOverlay final : public QWidget {
+public:
+    explicit MonitorGuidesOverlay(QWidget* parent = nullptr)
+        : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setVisible(false);
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter p(this);
+        const int w = width();
+        const int h = height();
+        if (w <= 0 || h <= 0) return;
+
+        // Rule-of-thirds and center crosshair guides
+        QPen guidePen(QColor(0, 210, 255, 110), 1.0, Qt::DashLine);
+        p.setPen(guidePen);
+        p.drawLine(w / 2, 0, w / 2, h);
+        p.drawLine(0, h / 2, w, h / 2);
+
+        QPen thirdPen(QColor(255, 255, 255, 55), 1.0, Qt::DotLine);
+        p.setPen(thirdPen);
+        p.drawLine(w / 3, 0, w / 3, h);
+        p.drawLine((w * 2) / 3, 0, (w * 2) / 3, h);
+        p.drawLine(0, h / 3, w, h / 3);
+        p.drawLine(0, (h * 2) / 3, w, (h * 2) / 3);
+
+        // Edge tick rulers
+        p.setPen(QColor(220, 228, 240, 140));
+        constexpr int kMajor = 20;
+        for (int i = 1; i < kMajor; ++i) {
+            const int x = (w * i) / kMajor;
+            const int tickH = (i % 5 == 0) ? 10 : 5;
+            p.drawLine(x, 0, x, tickH);
+            const int y = (h * i) / kMajor;
+            const int tickW = (i % 5 == 0) ? 10 : 5;
+            p.drawLine(0, y, tickW, y);
+        }
+    }
+};
 
 constexpr int kVisualRailWidth = 30;
 constexpr int kVisualRailBtnSize = 24;
@@ -276,8 +321,16 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
     m_visualToolsToggleBtn->setToolTip(QStringLiteral("Toggle Visual Typesetting Tool Rail (P, Y, R, Shift+C, E, H)"));
     connect(m_visualToolsToggleBtn, &QPushButton::toggled, this, &ProgramMonitorPanel::setVisualToolRailExpanded);
 
+    m_guidesBtn = new QPushButton(QStringLiteral("Guides"), this);
+    m_guidesBtn->setCheckable(true);
+    m_guidesBtn->setChecked(false);
+    m_guidesBtn->setProperty("compact", true);
+    m_guidesBtn->setToolTip(QStringLiteral("Toggle edge rulers, rule-of-thirds, and center crosshair guides"));
+    connect(m_guidesBtn, &QPushButton::toggled, this, &ProgramMonitorPanel::setGuidesVisible);
+
     topBar->addWidget(m_resolutionBadge, 1);
     topBar->addWidget(m_visualToolsToggleBtn);
+    topBar->addWidget(m_guidesBtn);
     topBar->addWidget(safeBtn);
 
     // Compact contextual options strip shown only when an on-video Visual Tool with sub-options is active
@@ -412,9 +465,13 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
         return QImage();
     });
 
+    m_guidesOverlay = new MonitorGuidesOverlay(m_viewportFrame);
+
     frameLayout->addWidget(m_viewportStack, 0, 0);
     frameLayout->addWidget(m_visualOverlay, 0, 0);
+    frameLayout->addWidget(m_guidesOverlay, 0, 0);
     m_visualOverlay->raise();
+    m_guidesOverlay->raise();
 
     // Frameless 30px-wide collapsible vertical rail for Visual Typesetting tools (left edge of viewport)
     m_visualToolRail = new QWidget(this);
@@ -1290,6 +1347,23 @@ bool ProgramMonitorPanel::eventFilter(QObject* watched, QEvent* event) {
     if (isViewportEventTarget(watched)) {
         if (event->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(event);
+            if (me->button() == Qt::RightButton && !m_panningViewport) {
+                const QPointF localPos = m_viewportFrame
+                    ? m_viewportFrame->mapFromGlobal(me->globalPosition())
+                    : me->position();
+                QMenu menu(this);
+                auto* copyCoordsAct = menu.addAction(QStringLiteral("Copy Video Coords (\\pos(x,y))"));
+                auto* toggleGuidesAct = menu.addAction(QStringLiteral("Toggle Rulers && Center Guides"));
+                toggleGuidesAct->setCheckable(true);
+                toggleGuidesAct->setChecked(m_guidesVisible);
+                QAction* chosen = menu.exec(me->globalPosition().toPoint());
+                if (chosen == copyCoordsAct) {
+                    copyVideoCoordsAt(localPos);
+                } else if (chosen == toggleGuidesAct) {
+                    setGuidesVisible(!m_guidesVisible);
+                }
+                return true;
+            }
             const bool isPanTrigger =
                 (me->button() == Qt::MiddleButton) ||
                 (me->button() == Qt::LeftButton && m_handPanActive);
@@ -1336,6 +1410,44 @@ bool ProgramMonitorPanel::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void ProgramMonitorPanel::setGuidesVisible(bool visible) {
+    m_guidesVisible = visible;
+    if (m_guidesOverlay) {
+        m_guidesOverlay->setVisible(visible);
+        if (visible) {
+            m_guidesOverlay->raise();
+            m_guidesOverlay->update();
+        }
+    }
+    if (m_guidesBtn) {
+        const QSignalBlocker b(m_guidesBtn);
+        m_guidesBtn->setChecked(visible);
+    }
+}
+
+void ProgramMonitorPanel::copyVideoCoordsAt(const QPointF& widgetPos) {
+    const double vw = static_cast<double>(std::max(1, m_viewportFrame ? m_viewportFrame->width() : 1));
+    const double vh = static_cast<double>(std::max(1, m_viewportFrame ? m_viewportFrame->height() : 1));
+    double scaledW = 1.0;
+    double scaledH = 1.0;
+    double maxPanX = 0.0;
+    double maxPanY = 0.0;
+    computeScaledVideoMetrics(scaledW, scaledH, maxPanX, maxPanY);
+
+    const double left = (vw - scaledW) * 0.5 + m_panX * scaledW;
+    const double top = (vh - scaledH) * 0.5 + m_panY * scaledH;
+    const double normX = std::clamp((widgetPos.x() - left) / std::max(1.0, scaledW), 0.0, 1.0);
+    const double normY = std::clamp((widgetPos.y() - top) / std::max(1.0, scaledH), 0.0, 1.0);
+
+    const int vx = static_cast<int>(std::lround(normX * static_cast<double>(std::max(1, m_videoWidth))));
+    const int vy = static_cast<int>(std::lround(normY * static_cast<double>(std::max(1, m_videoHeight))));
+    const QString tag = QStringLiteral("\\pos(%1,%2)").arg(vx).arg(vy);
+    if (auto* cb = QGuiApplication::clipboard()) {
+        cb->setText(tag);
+    }
+    QToolTip::showText(QCursor::pos(), QStringLiteral("Copied %1").arg(tag), this);
 }
 
 void ProgramMonitorPanel::setPlaybackSpeed(double speed) {

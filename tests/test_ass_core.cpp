@@ -4,10 +4,14 @@
 #include "core/AssStyle.hpp"
 #include "core/AssTime.hpp"
 #include "core/AudioSyncAnalyzer.hpp"
+#include "core/BatchReplace.hpp"
+#include "core/CommandRegistry.hpp"
+#include "core/ExportFilterPipeline.hpp"
 #include "core/KeyframeEngine.hpp"
 #include "core/LocaleSafeText.hpp"
 #include "core/OverrideTag.hpp"
 #include "core/ResampleEngine.hpp"
+#include "core/SubtitleDiff.hpp"
 #include "core/SubtitleFormats.hpp"
 
 #include <gtest/gtest.h>
@@ -731,4 +735,198 @@ TEST(LocaleSafeTextTest, Utf8BomHelpers) {
     EXPECT_FALSE(hasUtf8Bom(""));
     EXPECT_EQ(stripUtf8Bom(""), "");
 }
+
+TEST(CommandRegistryTest, RegisterAndJsonKeymapRoundTrip) {
+    CommandRegistry reg;
+    EXPECT_TRUE(reg.registerCommand({
+        "edit/line/split",
+        "Split Line",
+        "Edit",
+        "Ctrl+K",
+        "",
+        true
+    }));
+    EXPECT_TRUE(reg.registerCommand({
+        "subtitle/select/lines",
+        "Select Lines",
+        "Subtitle",
+        "Ctrl+Shift+L",
+        "",
+        true
+    }));
+    EXPECT_TRUE(reg.registerCommand({
+        "export/filter/run",
+        "Run Export Filters",
+        "Export",
+        "Ctrl+E",
+        "Ctrl+Alt+E",
+        false
+    }));
+    EXPECT_EQ(reg.size(), 3u);
+
+    const auto* splitCmd = reg.findCommand("edit/line/split");
+    ASSERT_NE(splitCmd, nullptr);
+    EXPECT_EQ(splitCmd->activeShortcut, "Ctrl+K");
+    EXPECT_TRUE(reg.setShortcut("edit/line/split", "Ctrl+Shift+\"K\""));
+
+    const std::string json = reg.exportKeymapJson();
+    EXPECT_NE(json.find("edit/line/split"), std::string::npos);
+
+    reg.resetShortcuts();
+    EXPECT_EQ(reg.findCommand("edit/line/split")->activeShortcut, "Ctrl+K");
+
+    std::string err;
+    ASSERT_TRUE(reg.importKeymapJson(json, &err)) << err;
+    EXPECT_EQ(reg.findCommand("edit/line/split")->activeShortcut, "Ctrl+Shift+\"K\"");
+    EXPECT_EQ(reg.findCommand("export/filter/run")->activeShortcut, "Ctrl+Alt+E");
+}
+
+TEST(SubtitleDiffTest, DetectsUnchangedAddedRemovedModified) {
+    const std::string baseAss =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Line A\n"
+        "Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Line B\n"
+        "Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,Line C\n";
+
+    const std::string targetAss =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Line A\n"
+        "Dialogue: 0,0:00:02.25,0:00:04.50,Default,,0,0,0,,Line B\n"
+        "Dialogue: 0,0:00:06.00,0:00:08.00,Default,,0,0,0,,Line D\n"
+        "Dialogue: 0,0:00:08.00,0:00:10.00,Default,,0,0,0,,Line E\n";
+
+    const auto base = AssDocument::parse(baseAss);
+    const auto target = AssDocument::parse(targetAss);
+    const auto entries = diffDocuments(base, target);
+    const auto summary = summarizeDiff(entries);
+
+    EXPECT_EQ(summary.unchangedCount, 1u);
+    EXPECT_EQ(summary.modifiedCount, 2u);
+    EXPECT_EQ(summary.addedCount, 1u);
+    EXPECT_EQ(summary.removedCount, 0u);
+
+    // Verify timing delta on modified "Line B"
+    bool foundTimingDelta = false;
+    for (const auto& e : entries) {
+        if (e.kind == DiffKind::Modified && e.baseText == "Line B" && e.targetText == "Line B") {
+            EXPECT_EQ(e.startDeltaMs, 250);
+            EXPECT_EQ(e.endDeltaMs, 500);
+            EXPECT_TRUE(e.timingChanged);
+            EXPECT_FALSE(e.textChanged);
+            foundTimingDelta = true;
+        }
+    }
+    EXPECT_TRUE(foundTimingDelta);
+}
+
+TEST(BatchReplaceTest, MultiGroupRegexAndDryRun) {
+    const std::string ass =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello   world!\n"
+        "Comment: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Hello   note\n";
+
+    auto doc = AssDocument::parse(ass);
+
+    std::vector<BatchReplaceGroup> groups;
+    BatchReplaceGroup g1;
+    g1.name = "Normalize spaces";
+    g1.scope = ReplaceScope::DialogueOnly;
+    g1.rules.push_back({"\\s{2,}", " ", true, false, true, "Collapse spaces"});
+    g1.rules.push_back({"world", "Takari", false, false, true, "Brand swap"});
+    groups.push_back(g1);
+
+    const auto preview = previewBatchReplace(doc, groups);
+    EXPECT_TRUE(preview.error.empty());
+    EXPECT_EQ(preview.modifiedLines, 1u);
+    EXPECT_EQ(preview.totalReplacements, 2u);
+    // Dry-run must not mutate original doc
+    EXPECT_EQ(doc.eventAt(0).text, "Hello   world!");
+
+    const auto applied = applyBatchReplace(doc, groups);
+    EXPECT_TRUE(applied.error.empty());
+    EXPECT_EQ(applied.modifiedLines, 1u);
+    EXPECT_EQ(doc.eventAt(0).text, "Hello Takari!");
+    EXPECT_EQ(doc.eventAt(1).text, "Hello   note");
+}
+
+TEST(BatchReplaceTest, StripNamedTagsPreservesPos) {
+    const std::string input = "{\\an5\\pos(960,540)\\blur4\\c&H0000FF&\\move(1,2,3,4)}Title{\\blur2}End";
+    const std::string strippedKeepPos = stripNamedTags(input, {"blur", "c", "pos", "move"}, true);
+    EXPECT_EQ(strippedKeepPos, "{\\an5\\pos(960,540)\\move(1,2,3,4)}TitleEnd");
+
+    const std::string strippedDropPos = stripNamedTags(input, {"blur", "c", "pos", "move"}, false);
+    EXPECT_EQ(strippedDropPos, "{\\an5}TitleEnd");
+}
+
+TEST(ExportFilterPipelineTest, AllFiltersComposeNonDestructively) {
+    const std::string ass =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "Title: Pipeline Test\n"
+        "Last Style Storage: Default\n"
+        "Audio File: test.wav\n"
+        "Video File: test.mkv\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n"
+        "Style: Unused,Comic Sans MS,40,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hidden comment\n"
+        "Dialogue: 2,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hidden layer\n"
+        "Dialogue: 0,0:00:10.00,0:00:12.00,MissingStyle,,0,0,0,,{}{\\b1\\b1}Hello\n";
+
+    const auto input = AssDocument::parse(ass);
+
+    ExportFilterOptions opts;
+    opts.visibleOnly = true;
+    opts.hiddenLayers = {2};
+    opts.cleanTags = true;
+    opts.cleanScriptInfo = true;
+    opts.fixStyles = true;
+    opts.pruneUnusedStyles = true;
+    opts.transformFramerate = true;
+    opts.sourceFps = 25.0;
+    opts.targetFps = 50.0;
+
+    const auto res = runExportFilterPipeline(input, opts);
+
+    // Input must remain untouched
+    EXPECT_EQ(input.eventCount(), 3u);
+    EXPECT_EQ(input.styles().size(), 2u);
+
+    // Output assertions
+    EXPECT_EQ(res.stats.droppedEvents, 2u);
+    EXPECT_EQ(res.stats.cleanedTagLines, 1u);
+    EXPECT_EQ(res.stats.removedScriptInfoKeys, 3u);
+    EXPECT_EQ(res.stats.remappedStyles, 1u);
+    EXPECT_EQ(res.stats.prunedStyles, 1u);
+    EXPECT_EQ(res.stats.retimedEvents, 1u);
+
+    ASSERT_EQ(res.document.eventCount(), 1u);
+    EXPECT_EQ(res.document.eventAt(0).style, "Default");
+    EXPECT_EQ(res.document.eventAt(0).text, "{\\b1}Hello");
+    EXPECT_EQ(res.document.eventAt(0).start.milliseconds(), 5000);
+    EXPECT_EQ(res.document.eventAt(0).end.milliseconds(), 6000);
+    EXPECT_EQ(res.document.styles().size(), 1u);
+    EXPECT_FALSE(res.document.scriptInfo("Last Style Storage").has_value());
+    EXPECT_FALSE(res.document.scriptInfo("Audio File").has_value());
+    EXPECT_FALSE(res.document.scriptInfo("Video File").has_value());
+    EXPECT_EQ(res.document.scriptInfo("Title"), "Pipeline Test");
+}
+
 

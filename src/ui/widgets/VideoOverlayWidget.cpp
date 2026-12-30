@@ -7,12 +7,15 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QPolygonF>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <numbers>
+#include <sstream>
 
 namespace aegicut::ui {
 
@@ -21,11 +24,24 @@ namespace {
 constexpr double kHandleRadius = 7.0;
 constexpr double kScaleArmPx = 92.0;
 constexpr double kRotRingRadius = 74.0;
+constexpr double kRot3DArmPx = 76.0;
 
 double distSq(const QPointF& a, const QPointF& b) noexcept {
     const double dx = a.x() - b.x();
     const double dy = a.y() - b.y();
     return dx * dx + dy * dy;
+}
+
+double pointToSegmentDist(const QPointF& p, const QPointF& a, const QPointF& b) noexcept {
+    const double vx = b.x() - a.x();
+    const double vy = b.y() - a.y();
+    const double lenSq = vx * vx + vy * vy;
+    if (lenSq <= 1e-6) {
+        return std::sqrt(distSq(p, a));
+    }
+    const double t = std::clamp(((p.x() - a.x()) * vx + (p.y() - a.y()) * vy) / lenSq, 0.0, 1.0);
+    const QPointF proj(a.x() + t * vx, a.y() + t * vy);
+    return std::sqrt(distSq(p, proj));
 }
 
 core::AssColor toAssColor(const QColor& c) noexcept {
@@ -35,6 +51,61 @@ core::AssColor toAssColor(const QColor& c) noexcept {
     out.b = static_cast<uint8_t>(std::clamp(c.blue(), 0, 255));
     out.a = 0;
     return out;
+}
+
+bool parseVectorDrawing(std::string_view rawVal, std::vector<VideoOverlayWidget::VectorClipNode>& outNodes) {
+    outNodes.clear();
+    if (rawVal.empty()) {
+        return false;
+    }
+    std::string inner(rawVal);
+    if (inner.front() == '(' && inner.back() == ')') {
+        inner = inner.substr(1, inner.size() - 2);
+    }
+    // Skip optional scale prefix like "1,m ..." or "2, m ..."
+    if (const size_t comma = inner.find(','); comma != std::string::npos) {
+        const std::string after = inner.substr(comma + 1);
+        if (after.find('m') != std::string::npos || after.find('M') != std::string::npos) {
+            inner = after;
+        }
+    }
+    // Must contain drawing move command 'm'
+    if (inner.find('m') == std::string::npos && inner.find('M') == std::string::npos) {
+        return false;
+    }
+    std::istringstream iss(inner);
+    std::string tok;
+    char curCmd = 'm';
+    while (iss >> tok) {
+        if (tok.size() == 1 && (tok[0] == 'm' || tok[0] == 'M' || tok[0] == 'l' || tok[0] == 'L' || tok[0] == 'b' || tok[0] == 'B' || tok[0] == 'n' || tok[0] == 's' || tok[0] == 'p' || tok[0] == 'c')) {
+            curCmd = static_cast<char>(std::tolower(static_cast<unsigned char>(tok[0])));
+            continue;
+        }
+        char* endPtr = nullptr;
+        const double x = std::strtod(tok.c_str(), &endPtr);
+        if (endPtr == tok.c_str()) {
+            continue;
+        }
+        std::string tokY;
+        if (!(iss >> tokY)) {
+            break;
+        }
+        char* endPtrY = nullptr;
+        const double y = std::strtod(tokY.c_str(), &endPtrY);
+        if (endPtrY == tokY.c_str()) {
+            break;
+        }
+        const char storedCmd = (curCmd == 'b') ? 'b' : ((curCmd == 'm') ? 'm' : 'l');
+        outNodes.push_back(VideoOverlayWidget::VectorClipNode{storedCmd, x, y});
+        if (curCmd == 'm') {
+            curCmd = 'l';
+        }
+    }
+    return !outNodes.empty();
+}
+
+QString formatCoord(double v) {
+    return QString::number(std::llround(v));
 }
 
 } // namespace
@@ -82,6 +153,9 @@ void VideoOverlayWidget::setSelectedRows(const std::vector<int>& rows, int prima
     if (m_activeRow < 0 && !m_selectedRows.empty()) {
         m_activeRow = m_selectedRows.front();
     }
+    if (m_mode == VisualToolMode::VectorClip) {
+        loadVectorClipFromActiveLine();
+    }
     update();
 }
 
@@ -100,9 +174,21 @@ void VideoOverlayWidget::setToolMode(VisualToolMode mode) {
     m_dragOriginals.clear();
     m_dragOrigAnchors.clear();
     m_cachedEyedropperFrame = QImage();
+    if (m_mode == VisualToolMode::VectorClip) {
+        loadVectorClipFromActiveLine();
+    }
     updateMouseTransparency();
     setCursor(m_handPanOverride ? Qt::OpenHandCursor
                                 : (m_mode == VisualToolMode::Off ? Qt::ArrowCursor : Qt::CrossCursor));
+    update();
+}
+
+void VideoOverlayWidget::setVectorClipSubTool(VectorClipSubTool subTool) {
+    if (m_vectorClipSubTool == subTool) {
+        return;
+    }
+    m_vectorClipSubTool = subTool;
+    emit vectorClipSubToolChanged(subTool);
     update();
 }
 
@@ -188,6 +274,37 @@ QColor VideoOverlayWidget::samplePixelAt(const QPoint& pos) {
     return m_pixelSampler ? m_pixelSampler(pos) : QColor();
 }
 
+int VideoOverlayWidget::hitTestVectorNode(const QPointF& pos) const {
+    const double hitSq = (kHandleRadius + 6.0) * (kHandleRadius + 6.0);
+    for (int i = static_cast<int>(m_vectorNodes.size()) - 1; i >= 0; --i) {
+        const auto& n = m_vectorNodes[static_cast<size_t>(i)];
+        if (distSq(pos, scriptToWidget(n.x, n.y)) <= hitSq) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int VideoOverlayWidget::hitTestVectorSegment(const QPointF& pos, double maxDistPx) const {
+    if (m_vectorNodes.size() < 2) {
+        return -1;
+    }
+    double bestDist = maxDistPx;
+    int bestIdx = -1;
+    const size_t n = m_vectorNodes.size();
+    for (size_t i = 0; i < n; ++i) {
+        const size_t next = (i + 1) % n;
+        const QPointF a = scriptToWidget(m_vectorNodes[i].x, m_vectorNodes[i].y);
+        const QPointF b = scriptToWidget(m_vectorNodes[next].x, m_vectorNodes[next].y);
+        const double d = pointToSegmentDist(pos, a, b);
+        if (d < bestDist) {
+            bestDist = d;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    return bestIdx;
+}
+
 VideoOverlayWidget::DragHandle VideoOverlayWidget::hitTestHandle(const QPointF& pos, const core::AssEvent& ev) const {
     const auto rt = ev.richText();
     const auto* st = m_model ? m_model->document().findStyle(ev.style) : nullptr;
@@ -234,6 +351,18 @@ VideoOverlayWidget::DragHandle VideoOverlayWidget::hitTestHandle(const QPointF& 
         }
         return DragHandle::None;
     }
+    if (m_mode == VisualToolMode::Rotate3D) {
+        const QPointF pivotS = resolvePivotScript(ev, origAnchor);
+        const QPointF pivotW = scriptToWidget(pivotS.x(), pivotS.y());
+        const QPointF hx(pivotW.x() + kRot3DArmPx, pivotW.y());
+        const QPointF hy(pivotW.x(), pivotW.y() - kRot3DArmPx);
+        if (distSq(pos, pivotW) <= hitSq) return DragHandle::Rotate3DBoth;
+        if (distSq(pos, hx) <= hitSq) return DragHandle::Rotate3DY;
+        if (distSq(pos, hy) <= hitSq) return DragHandle::Rotate3DX;
+        const double dist = std::sqrt(distSq(pos, pivotW));
+        if (dist <= kRot3DArmPx + 14.0) return DragHandle::Rotate3DBoth;
+        return DragHandle::None;
+    }
     if (m_mode == VisualToolMode::RectClip) {
         const auto clip = rt.rectClip();
         const double x1 = clip ? clip->x1 : (static_cast<double>(m_playResX) * 0.15);
@@ -247,6 +376,15 @@ VideoOverlayWidget::DragHandle VideoOverlayWidget::hitTestHandle(const QPointF& 
         if (distSq(pos, cRect.bottomRight()) <= hitSq) return DragHandle::ClipBR;
         return videoRect().contains(pos) ? DragHandle::ClipNewRect : DragHandle::None;
     }
+    if (m_mode == VisualToolMode::VectorClip) {
+        if (m_vectorClipSubTool == VectorClipSubTool::Freehand) {
+            return videoRect().contains(pos) ? DragHandle::VectorFreehand : DragHandle::None;
+        }
+        if (hitTestVectorNode(pos) >= 0) {
+            return DragHandle::VectorNode;
+        }
+        return videoRect().contains(pos) ? DragHandle::VectorNode : DragHandle::None;
+    }
     return DragHandle::None;
 }
 
@@ -256,11 +394,16 @@ Qt::CursorShape VideoOverlayWidget::cursorForHandle(DragHandle h) const noexcept
         case DragHandle::MoveStart:
         case DragHandle::MoveEnd:
         case DragHandle::OriginPivot:
+        case DragHandle::VectorNode:
             return Qt::OpenHandCursor;
         case DragHandle::ScaleX:
+        case DragHandle::Rotate3DY:
             return Qt::SizeHorCursor;
         case DragHandle::ScaleY:
+        case DragHandle::Rotate3DX:
             return Qt::SizeVerCursor;
+        case DragHandle::Rotate3DBoth:
+            return Qt::SizeAllCursor;
         case DragHandle::ScaleUniform:
         case DragHandle::ClipTR:
         case DragHandle::ClipBL:
@@ -271,6 +414,7 @@ Qt::CursorShape VideoOverlayWidget::cursorForHandle(DragHandle h) const noexcept
         case DragHandle::RotateRing:
             return Qt::PointingHandCursor;
         case DragHandle::ClipNewRect:
+        case DragHandle::VectorFreehand:
             return Qt::CrossCursor;
         case DragHandle::None:
         default:
@@ -511,6 +655,129 @@ void VideoOverlayWidget::nudgeActivePosition(double dxScript, double dyScript) {
     update();
 }
 
+void VideoOverlayWidget::setVectorClipInverse(bool inverse) {
+    if (m_vectorClipInverse == inverse) {
+        return;
+    }
+    m_vectorClipInverse = inverse;
+    if (!m_vectorNodes.empty()) {
+        applyVectorClipToActiveLine(QStringLiteral("Toggle Vector \\clip / \\iclip"));
+    }
+    update();
+}
+
+void VideoOverlayWidget::setVectorClipNodes(std::vector<VectorClipNode> nodes) {
+    m_vectorNodes = std::move(nodes);
+    if (!m_vectorNodes.empty()) {
+        m_vectorNodes[0].cmd = 'm';
+    }
+    update();
+}
+
+bool VideoOverlayWidget::loadVectorClipFromActiveLine() {
+    m_vectorNodes.clear();
+    if (!m_model || m_activeRow < 0) {
+        return false;
+    }
+    const auto* ev = m_model->eventAt(m_activeRow);
+    if (!ev) {
+        return false;
+    }
+    const auto rt = ev->richText();
+    if (const auto iclip = rt.findTagValue("iclip")) {
+        if (parseVectorDrawing(*iclip, m_vectorNodes)) {
+            m_vectorClipInverse = true;
+            return true;
+        }
+    }
+    if (const auto clip = rt.findTagValue("clip")) {
+        if (parseVectorDrawing(*clip, m_vectorNodes)) {
+            m_vectorClipInverse = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+QString VideoOverlayWidget::serializeVectorClip() const {
+    if (m_vectorNodes.empty()) {
+        return {};
+    }
+    QString body;
+    char prevCmd = 0;
+    size_t i = 0;
+    while (i < m_vectorNodes.size()) {
+        const auto& n = m_vectorNodes[i];
+        const char cmd = (i == 0) ? 'm' : n.cmd;
+        if (cmd == 'b' && i + 2 < m_vectorNodes.size()) {
+            if (!body.isEmpty()) body += QLatin1Char(' ');
+            body += QStringLiteral("b %1 %2 %3 %4 %5 %6")
+                        .arg(formatCoord(m_vectorNodes[i].x),
+                             formatCoord(m_vectorNodes[i].y),
+                             formatCoord(m_vectorNodes[i + 1].x),
+                             formatCoord(m_vectorNodes[i + 1].y),
+                             formatCoord(m_vectorNodes[i + 2].x),
+                             formatCoord(m_vectorNodes[i + 2].y));
+            prevCmd = 'b';
+            i += 3;
+            continue;
+        }
+        const char outCmd = (cmd == 'b') ? 'l' : cmd;
+        if (!body.isEmpty()) body += QLatin1Char(' ');
+        if (outCmd != prevCmd || outCmd == 'm') {
+            body += QLatin1Char(outCmd);
+            body += QLatin1Char(' ');
+            prevCmd = outCmd;
+        }
+        body += QStringLiteral("%1 %2").arg(formatCoord(n.x), formatCoord(n.y));
+        ++i;
+    }
+    return QStringLiteral("%1(%2)").arg(m_vectorClipInverse ? QStringLiteral("\\iclip") : QStringLiteral("\\clip"), body);
+}
+
+void VideoOverlayWidget::writeVectorClipToEvent(core::AssEvent& ev) const {
+    auto rt = ev.richText();
+    rt.removeTag("clip");
+    rt.removeTag("iclip");
+    if (!m_vectorNodes.empty()) {
+        const QString serialized = serializeVectorClip();
+        // serialized starts with "\clip(" or "\iclip("
+        const qsizetype parenIdx = serialized.indexOf(QLatin1Char('('));
+        if (parenIdx > 0) {
+            const QString tagName = serialized.mid(1, parenIdx - 1);
+            const QString tagVal = serialized.mid(parenIdx);
+            rt.setTag(tagName.toStdString(), tagVal.toStdString());
+        }
+    }
+    ev.text = rt.serialize();
+}
+
+void VideoOverlayWidget::applyVectorClipToActiveLine(const QString& description) {
+    if (!m_model || m_activeRow < 0) {
+        return;
+    }
+    const auto* cur = m_model->eventAt(m_activeRow);
+    if (!cur) {
+        return;
+    }
+    core::AssEvent updated = *cur;
+    writeVectorClipToEvent(updated);
+    if (updated.text == cur->text) {
+        return;
+    }
+    if (m_undoStack) {
+        m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, description));
+    } else {
+        m_model->replaceEvent(m_activeRow, updated);
+    }
+    update();
+}
+
+void VideoOverlayWidget::clearVectorClipNodes() {
+    m_vectorNodes.clear();
+    applyVectorClipToActiveLine(QStringLiteral("Clear Vector Clip"));
+}
+
 void VideoOverlayWidget::paintEvent(QPaintEvent* /*event*/) {
     if (m_mode == VisualToolMode::Off && !m_showSafeMargins) {
         return;
@@ -655,9 +922,100 @@ void VideoOverlayWidget::paintEvent(QPaintEvent* /*event*/) {
         drawHandleSquare(cRect.topRight(), borderCol, QColor(18, 22, 30));
         drawHandleSquare(cRect.bottomLeft(), borderCol, QColor(18, 22, 30));
         drawHandleSquare(cRect.bottomRight(), borderCol, QColor(18, 22, 30));
+    } else if (m_mode == VisualToolMode::Rotate3D && ev) {
+        const auto rt = ev->richText();
+        const double rx = rt.rotationX().value_or(0.0);
+        const double ry = rt.rotationY().value_or(0.0);
+        const QPointF anchorS = resolveAnchorScript(*ev);
+        const QPointF pivotS = resolvePivotScript(*ev, anchorS);
+        const QPointF pivotW = scriptToWidget(pivotS.x(), pivotS.y());
+
+        const QPointF hx(pivotW.x() + kRot3DArmPx, pivotW.y());
+        const QPointF hy(pivotW.x(), pivotW.y() - kRot3DArmPx);
+
+        p.setPen(QPen(QColor(255, 178, 36, 95), 1.2, Qt::DotLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(pivotW, kRot3DArmPx, kRot3DArmPx);
+
+        // Y-axis yaw (\fry) arm (horizontal drag)
+        p.setPen(QPen(QColor(240, 110, 120, 220), 1.8));
+        p.drawLine(pivotW, hx);
+        drawHandleSquare(hx, QColor(240, 110, 120), QColor(42, 20, 24));
+
+        // X-axis pitch (\frx) arm (vertical drag)
+        p.setPen(QPen(QColor(118, 218, 162, 220), 1.8));
+        p.drawLine(pivotW, hy);
+        drawHandleSquare(hy, QColor(118, 218, 162), QColor(20, 42, 32));
+
+        // Center 3D handle
+        p.setPen(QPen(QColor(255, 255, 255), 1.4));
+        p.setBrush(QColor(59, 142, 234, 220));
+        p.drawEllipse(pivotW, 6.0, 6.0);
+
+        // Angle readout near gizmo
+        QFont gf = font();
+        gf.setPointSizeF(8.0);
+        p.setFont(gf);
+        const QString lbl = QStringLiteral("\\frx%1  \\fry%2").arg(rx, 0, 'f', 1).arg(ry, 0, 'f', 1);
+        p.setPen(QColor(232, 236, 244));
+        p.drawText(QPointF(pivotW.x() + 12.0, pivotW.y() + 18.0), lbl);
+    } else if (m_mode == VisualToolMode::VectorClip && ev) {
+        const QColor borderCol = m_vectorClipInverse ? QColor(240, 110, 120) : QColor(88, 196, 255);
+        if (!m_vectorNodes.empty()) {
+            QPainterPath clipPath;
+            size_t i = 0;
+            while (i < m_vectorNodes.size()) {
+                const auto& n = m_vectorNodes[i];
+                const QPointF wp = scriptToWidget(n.x, n.y);
+                if (i == 0 || n.cmd == 'm') {
+                    clipPath.moveTo(wp);
+                    ++i;
+                } else if (n.cmd == 'b' && i + 2 < m_vectorNodes.size()) {
+                    const QPointF c1 = scriptToWidget(m_vectorNodes[i].x, m_vectorNodes[i].y);
+                    const QPointF c2 = scriptToWidget(m_vectorNodes[i + 1].x, m_vectorNodes[i + 1].y);
+                    const QPointF end = scriptToWidget(m_vectorNodes[i + 2].x, m_vectorNodes[i + 2].y);
+                    clipPath.cubicTo(c1, c2, end);
+                    p.setPen(QPen(QColor(255, 178, 36, 120), 1.0, Qt::DashLine));
+                    p.drawLine(c1, c2);
+                    p.drawLine(c2, end);
+                    i += 3;
+                } else {
+                    clipPath.lineTo(wp);
+                    ++i;
+                }
+            }
+            if (m_vectorNodes.size() >= 3) {
+                clipPath.closeSubpath();
+            }
+
+            QPainterPath maskPath;
+            if (m_vectorClipInverse) {
+                maskPath = clipPath;
+            } else {
+                maskPath.addRect(vr);
+                maskPath = maskPath.subtracted(clipPath);
+            }
+            p.fillPath(maskPath, QColor(0, 0, 0, 110));
+
+            p.setPen(QPen(borderCol, 1.6));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(clipPath);
+
+            for (size_t idx = 0; idx < m_vectorNodes.size(); ++idx) {
+                const auto& n = m_vectorNodes[idx];
+                const QPointF wp = scriptToWidget(n.x, n.y);
+                if (n.cmd == 'b') {
+                    p.setPen(QPen(QColor(255, 178, 36), 1.4));
+                    p.setBrush(QColor(24, 26, 34, 220));
+                    p.drawEllipse(wp, 4.0, 4.0);
+                } else {
+                    drawHandleSquare(wp, idx == 0 ? QColor(118, 218, 162) : borderCol, QColor(18, 22, 30));
+                }
+            }
+        }
     }
 
-    // Compact live coordinate / eyedropper HUD near cursor
+    // Compact live coordinate / eyedropper / 3D / vector HUD near cursor
     if (m_hoverInside) {
         const QPointF sp = widgetToScript(m_hoverPos);
         QString hud;
@@ -665,6 +1023,28 @@ void VideoOverlayWidget::paintEvent(QPaintEvent* /*event*/) {
             hud = m_lastSampledColor.isValid()
                       ? QStringLiteral("Pick %1  (%2, %3)").arg(m_lastSampledColor.name().toUpper()).arg(std::lround(sp.x())).arg(std::lround(sp.y()))
                       : QStringLiteral("Click video to sample (%1, %2)").arg(std::lround(sp.x())).arg(std::lround(sp.y()));
+        } else if (m_mode == VisualToolMode::Rotate3D && ev) {
+            const auto rt = ev->richText();
+            hud = QStringLiteral("\\frx%1  \\fry%2")
+                      .arg(rt.rotationX().value_or(0.0), 0, 'f', 1)
+                      .arg(rt.rotationY().value_or(0.0), 0, 'f', 1);
+        } else if (m_mode == VisualToolMode::VectorClip) {
+            const char* subName = "Drag";
+            switch (m_vectorClipSubTool) {
+                case VectorClipSubTool::Drag: subName = "Drag"; break;
+                case VectorClipSubTool::Line: subName = "Line"; break;
+                case VectorClipSubTool::Bicubic: subName = "Bicubic"; break;
+                case VectorClipSubTool::Convert: subName = "Convert"; break;
+                case VectorClipSubTool::Split: subName = "Split"; break;
+                case VectorClipSubTool::Remove: subName = "Remove"; break;
+                case VectorClipSubTool::Freehand: subName = "Freehand"; break;
+                case VectorClipSubTool::Smooth: subName = "Smooth"; break;
+            }
+            hud = QStringLiteral("Vec[%1] %2, %3 (%4 pts)")
+                      .arg(QString::fromLatin1(subName))
+                      .arg(std::lround(sp.x()))
+                      .arg(std::lround(sp.y()))
+                      .arg(static_cast<int>(m_vectorNodes.size()));
         } else {
             hud = QStringLiteral("%1, %2").arg(std::lround(sp.x())).arg(std::lround(sp.y()));
         }
@@ -774,7 +1154,8 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
     m_dragOrigAnchors.clear();
     const bool multiEligible = (hit == DragHandle::PosMain ||
                                 hit == DragHandle::ScaleX || hit == DragHandle::ScaleY || hit == DragHandle::ScaleUniform ||
-                                hit == DragHandle::RotateRing);
+                                hit == DragHandle::RotateRing ||
+                                hit == DragHandle::Rotate3DX || hit == DragHandle::Rotate3DY || hit == DragHandle::Rotate3DBoth);
     if (multiEligible && !m_selectedRows.empty()) {
         for (const int r : m_selectedRows) {
             if (const auto* sev = m_model->eventAt(r)) {
@@ -800,6 +1181,9 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
             const QPointF pivotW = scriptToWidget(pivotS.x(), pivotS.y());
             m_dragStartAngleDeg = std::atan2(pos.y() - pivotW.y(), pos.x() - pivotW.x()) * 180.0 / std::numbers::pi_v<double>;
         }
+    } else if (m_mode == VisualToolMode::Rotate3D) {
+        m_origRotX = rt.rotationX().value_or(0.0);
+        m_origRotY = rt.rotationY().value_or(0.0);
     } else if (m_mode == VisualToolMode::RectClip) {
         const auto clip = rt.rectClip();
         m_origClip = clip.value_or(core::AssRectClip{
@@ -809,10 +1193,135 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
             static_cast<double>(m_playResY) * 0.85,
             false
         });
+    } else if (m_mode == VisualToolMode::VectorClip) {
+        m_dragOrigVectorNodes = m_vectorNodes;
+        m_dragVectorNodeIndex = -1;
+        const QPointF sp = m_dragStartScript;
+        switch (m_vectorClipSubTool) {
+            case VectorClipSubTool::Drag: {
+                m_dragVectorNodeIndex = hitTestVectorNode(pos);
+                break;
+            }
+            case VectorClipSubTool::Line: {
+                m_vectorNodes.push_back(VectorClipNode{m_vectorNodes.empty() ? 'm' : 'l', sp.x(), sp.y()});
+                m_dragVectorNodeIndex = static_cast<int>(m_vectorNodes.size()) - 1;
+                core::AssEvent up = *ev;
+                writeVectorClipToEvent(up);
+                std::map<int, core::AssEvent> batch;
+                batch.emplace(m_activeRow, std::move(up));
+                applyLiveBatchMutation(batch);
+                break;
+            }
+            case VectorClipSubTool::Bicubic: {
+                if (m_vectorNodes.empty()) {
+                    m_vectorNodes.push_back(VectorClipNode{'m', sp.x(), sp.y()});
+                } else {
+                    const auto& prev = m_vectorNodes.back();
+                    const double dx = sp.x() - prev.x;
+                    const double dy = sp.y() - prev.y;
+                    m_vectorNodes.push_back(VectorClipNode{'b', prev.x + dx * 0.33, prev.y + dy * 0.33});
+                    m_vectorNodes.push_back(VectorClipNode{'b', prev.x + dx * 0.66, prev.y + dy * 0.66});
+                    m_vectorNodes.push_back(VectorClipNode{'b', sp.x(), sp.y()});
+                }
+                m_dragVectorNodeIndex = static_cast<int>(m_vectorNodes.size()) - 1;
+                core::AssEvent up = *ev;
+                writeVectorClipToEvent(up);
+                std::map<int, core::AssEvent> batch;
+                batch.emplace(m_activeRow, std::move(up));
+                applyLiveBatchMutation(batch);
+                break;
+            }
+            case VectorClipSubTool::Convert: {
+                const int idx = hitTestVectorNode(pos);
+                if (idx > 0 && static_cast<size_t>(idx) < m_vectorNodes.size()) {
+                    auto& node = m_vectorNodes[static_cast<size_t>(idx)];
+                    if (node.cmd == 'l') {
+                        const auto& prev = m_vectorNodes[static_cast<size_t>(idx - 1)];
+                        const double dx = node.x - prev.x;
+                        const double dy = node.y - prev.y;
+                        node.cmd = 'b';
+                        m_vectorNodes.insert(
+                            m_vectorNodes.begin() + idx,
+                            {
+                                VectorClipNode{'b', prev.x + dx * 0.33, prev.y + dy * 0.33},
+                                VectorClipNode{'b', prev.x + dx * 0.66, prev.y + dy * 0.66}
+                            }
+                        );
+                    } else if (node.cmd == 'b') {
+                        node.cmd = 'l';
+                    }
+                    core::AssEvent up = *ev;
+                    writeVectorClipToEvent(up);
+                    std::map<int, core::AssEvent> batch;
+                    batch.emplace(m_activeRow, std::move(up));
+                    applyLiveBatchMutation(batch);
+                }
+                break;
+            }
+            case VectorClipSubTool::Split: {
+                const int segIdx = hitTestVectorSegment(pos, 18.0);
+                if (segIdx >= 0 && static_cast<size_t>(segIdx) < m_vectorNodes.size()) {
+                    const size_t nextIdx = (static_cast<size_t>(segIdx) + 1) % m_vectorNodes.size();
+                    const double mx = (m_vectorNodes[static_cast<size_t>(segIdx)].x + m_vectorNodes[nextIdx].x) * 0.5;
+                    const double my = (m_vectorNodes[static_cast<size_t>(segIdx)].y + m_vectorNodes[nextIdx].y) * 0.5;
+                    m_vectorNodes.insert(m_vectorNodes.begin() + segIdx + 1, VectorClipNode{'l', mx, my});
+                    m_dragVectorNodeIndex = segIdx + 1;
+                    core::AssEvent up = *ev;
+                    writeVectorClipToEvent(up);
+                    std::map<int, core::AssEvent> batch;
+                    batch.emplace(m_activeRow, std::move(up));
+                    applyLiveBatchMutation(batch);
+                }
+                break;
+            }
+            case VectorClipSubTool::Remove: {
+                const int idx = hitTestVectorNode(pos);
+                if (idx >= 0 && static_cast<size_t>(idx) < m_vectorNodes.size()) {
+                    m_vectorNodes.erase(m_vectorNodes.begin() + idx);
+                    if (!m_vectorNodes.empty()) {
+                        m_vectorNodes[0].cmd = 'm';
+                    }
+                    core::AssEvent up = *ev;
+                    writeVectorClipToEvent(up);
+                    std::map<int, core::AssEvent> batch;
+                    batch.emplace(m_activeRow, std::move(up));
+                    applyLiveBatchMutation(batch);
+                }
+                break;
+            }
+            case VectorClipSubTool::Freehand: {
+                m_vectorNodes.push_back(VectorClipNode{m_vectorNodes.empty() ? 'm' : 'l', sp.x(), sp.y()});
+                m_dragHandle = DragHandle::VectorFreehand;
+                core::AssEvent up = *ev;
+                writeVectorClipToEvent(up);
+                std::map<int, core::AssEvent> batch;
+                batch.emplace(m_activeRow, std::move(up));
+                applyLiveBatchMutation(batch);
+                break;
+            }
+            case VectorClipSubTool::Smooth: {
+                const int idx = hitTestVectorNode(pos);
+                if (idx >= 0 && m_vectorNodes.size() >= 3) {
+                    const size_t n = m_vectorNodes.size();
+                    const size_t cur = static_cast<size_t>(idx);
+                    const size_t prev = (cur + n - 1) % n;
+                    const size_t next = (cur + 1) % n;
+                    m_vectorNodes[cur].x = (m_vectorNodes[prev].x + m_vectorNodes[cur].x + m_vectorNodes[next].x) / 3.0;
+                    m_vectorNodes[cur].y = (m_vectorNodes[prev].y + m_vectorNodes[cur].y + m_vectorNodes[next].y) / 3.0;
+                    core::AssEvent up = *ev;
+                    writeVectorClipToEvent(up);
+                    std::map<int, core::AssEvent> batch;
+                    batch.emplace(m_activeRow, std::move(up));
+                    applyLiveBatchMutation(batch);
+                }
+                break;
+            }
+        }
     }
 
     setFocus(Qt::MouseFocusReason);
-    if (hit == DragHandle::PosMain || hit == DragHandle::MoveStart || hit == DragHandle::MoveEnd || hit == DragHandle::OriginPivot) {
+    if (hit == DragHandle::PosMain || hit == DragHandle::MoveStart || hit == DragHandle::MoveEnd ||
+        hit == DragHandle::OriginPivot || (hit == DragHandle::VectorNode && m_dragVectorNodeIndex >= 0)) {
         setCursor(Qt::ClosedHandCursor);
     }
     event->accept();
@@ -969,6 +1478,39 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             break;
         }
+        case DragHandle::Rotate3DX:
+        case DragHandle::Rotate3DY:
+        case DragHandle::Rotate3DBoth: {
+            const double dxPx = pos.x() - m_dragStartWidget.x();
+            const double dyPx = m_dragStartWidget.y() - pos.y();
+            double nextRx = m_origRotX;
+            double nextRy = m_origRotY;
+            if (m_dragHandle == DragHandle::Rotate3DX || m_dragHandle == DragHandle::Rotate3DBoth) {
+                nextRx = m_origRotX + dyPx * 0.6;
+                while (nextRx > 180.0) nextRx -= 360.0;
+                while (nextRx < -180.0) nextRx += 360.0;
+                if (ctrlHeld || shiftHeld) nextRx = std::round(nextRx / 15.0) * 15.0;
+            }
+            if (m_dragHandle == DragHandle::Rotate3DY || m_dragHandle == DragHandle::Rotate3DBoth) {
+                nextRy = m_origRotY + dxPx * 0.6;
+                while (nextRy > 180.0) nextRy -= 360.0;
+                while (nextRy < -180.0) nextRy += 360.0;
+                if (ctrlHeld || shiftHeld) nextRy = std::round(nextRy / 15.0) * 15.0;
+            }
+            for (const auto& [row, origEv] : m_dragOriginals) {
+                core::AssEvent up = origEv;
+                auto rt = up.richText();
+                if (m_dragHandle == DragHandle::Rotate3DX || m_dragHandle == DragHandle::Rotate3DBoth) {
+                    rt.setRotationX(nextRx);
+                }
+                if (m_dragHandle == DragHandle::Rotate3DY || m_dragHandle == DragHandle::Rotate3DBoth) {
+                    rt.setRotationY(nextRy);
+                }
+                up.text = rt.serialize();
+                updatedBatch.emplace(row, std::move(up));
+            }
+            break;
+        }
         case DragHandle::ClipTL:
         case DragHandle::ClipTR:
         case DragHandle::ClipBL:
@@ -988,6 +1530,29 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
                 rt.setRectClip(m_dragStartScript.x(), m_dragStartScript.y(), curScript.x(), curScript.y(), m_origClip.inverse);
             up.text = rt.serialize();
             updatedBatch.emplace(m_activeRow, std::move(up));
+            break;
+        }
+        case DragHandle::VectorNode: {
+            if (m_dragVectorNodeIndex >= 0 && static_cast<size_t>(m_dragVectorNodeIndex) < m_vectorNodes.size()) {
+                m_vectorNodes[static_cast<size_t>(m_dragVectorNodeIndex)].x = curScript.x();
+                m_vectorNodes[static_cast<size_t>(m_dragVectorNodeIndex)].y = curScript.y();
+                core::AssEvent up = m_dragOriginal;
+                writeVectorClipToEvent(up);
+                updatedBatch.emplace(m_activeRow, std::move(up));
+            }
+            break;
+        }
+        case DragHandle::VectorFreehand: {
+            if (!m_vectorNodes.empty()) {
+                const auto& last = m_vectorNodes.back();
+                const QPointF lastW = scriptToWidget(last.x, last.y);
+                if (distSq(pos, lastW) >= 36.0) {
+                    m_vectorNodes.push_back(VectorClipNode{'l', curScript.x(), curScript.y()});
+                    core::AssEvent up = m_dragOriginal;
+                    writeVectorClipToEvent(up);
+                    updatedBatch.emplace(m_activeRow, std::move(up));
+                }
+            }
             break;
         }
         case DragHandle::None:
@@ -1010,16 +1575,22 @@ void VideoOverlayWidget::mouseReleaseEvent(QMouseEvent* event) {
             case DragHandle::ScaleY:
             case DragHandle::ScaleUniform:  desc = QStringLiteral("Scale Subtitle on Video"); break;
             case DragHandle::RotateRing:    desc = QStringLiteral("Rotate Subtitle on Video"); break;
+            case DragHandle::Rotate3DX:
+            case DragHandle::Rotate3DY:
+            case DragHandle::Rotate3DBoth:  desc = QStringLiteral("3D Rotate Subtitle (\\frx/\\fry)"); break;
             case DragHandle::OriginPivot:   desc = QStringLiteral("Move Rotation Origin"); break;
             case DragHandle::ClipTL:
             case DragHandle::ClipTR:
             case DragHandle::ClipBL:
             case DragHandle::ClipBR:
             case DragHandle::ClipNewRect:   desc = QStringLiteral("Edit Rectangular Clip"); break;
+            case DragHandle::VectorNode:
+            case DragHandle::VectorFreehand: desc = QStringLiteral("Edit Vector Clip (\\clip(m ...))"); break;
             case DragHandle::None:
             default: break;
         }
         m_dragHandle = DragHandle::None;
+        m_dragVectorNodeIndex = -1;
         m_dragThresholdCrossed = false;
         commitDragUndo(desc);
         const core::AssEvent* curEv = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;

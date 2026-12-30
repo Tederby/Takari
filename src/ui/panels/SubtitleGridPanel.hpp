@@ -31,6 +31,10 @@ public:
 
     void setSearchText(const QString& text);
     void setStyleFilter(const QString& styleName);
+    void setLayerFilter(int layer);
+    [[nodiscard]] int layerFilter() const noexcept { return m_layerFilter; }
+    void setActorFilter(const QString& actor);
+    [[nodiscard]] const QString& actorFilter() const noexcept { return m_actorFilter; }
     void setFilterKind(GridFilterKind kind);
     void setPinnedSourceRow(int sourceRow);
     [[nodiscard]] int pinnedSourceRow() const noexcept { return m_pinnedSourceRow; }
@@ -47,6 +51,8 @@ private:
     SubtitleTableModel* m_source{nullptr};
     QString m_searchText;
     QString m_styleFilter;
+    QString m_actorFilter;
+    int m_layerFilter{-1};
     GridFilterKind m_kind{GridFilterKind::All};
     int m_pinnedSourceRow{-1};
 };
@@ -61,7 +67,10 @@ public:
     [[nodiscard]] SubtitleFilterProxyModel* proxyModel() const noexcept { return m_proxy; }
     [[nodiscard]] QLineEdit* searchEdit() const noexcept { return m_searchEdit; }
     [[nodiscard]] QComboBox* styleFilterCombo() const noexcept { return m_styleFilter; }
+    [[nodiscard]] QComboBox* layerFilterCombo() const noexcept { return m_layerFilter; }
+    [[nodiscard]] QComboBox* actorFilterCombo() const noexcept { return m_actorFilter; }
     [[nodiscard]] QComboBox* kindFilterCombo() const noexcept { return m_kindFilter; }
+    [[nodiscard]] QToolButton* translatorModeButton() const noexcept { return m_translatorBtn; }
 
     [[nodiscard]] int currentSourceRow() const;
     [[nodiscard]] std::vector<int> selectedSourceRows() const;
@@ -71,8 +80,13 @@ public:
     void focusSearchBox();
     void clearFilters();
     void refreshStyleOptions();
+    void refreshLayerAndActorOptions();
     void setPinnedSourceRow(int sourceRow);
     [[nodiscard]] int pinnedSourceRow() const noexcept;
+
+    void setTranslatorMode(bool enabled);
+    [[nodiscard]] bool isTranslatorMode() const noexcept;
+    bool loadReferenceAssFile(const QString& filePath);
 
 signals:
     void activeSourceRowChanged(int sourceRow);
@@ -101,8 +115,11 @@ private:
     QLineEdit* m_searchEdit{nullptr};
     QTimer* m_searchDebounceTimer{nullptr};
     QComboBox* m_styleFilter{nullptr};
+    QComboBox* m_layerFilter{nullptr};
+    QComboBox* m_actorFilter{nullptr};
     QComboBox* m_kindFilter{nullptr};
     QToolButton* m_tagModeBtn{nullptr};
+    QToolButton* m_translatorBtn{nullptr};
     QLabel* m_countLabel{nullptr};
     QTableView* m_tableView{nullptr};
     bool m_syncing{false};

@@ -2,14 +2,18 @@
 
 #include <QColorDialog>
 #include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
@@ -112,7 +116,7 @@ void StylePreviewCanvas::paintEvent(QPaintEvent* /*event*/) {
 StyleManagerDialog::StyleManagerDialog(core::AssDocument document, QWidget* parent)
     : QDialog(parent), m_doc(std::move(document)) {
     setWindowTitle(QStringLiteral("Style Manager — [V4+ Styles]"));
-    resize(780, 520);
+    resize(980, 540);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);
@@ -121,13 +125,65 @@ StyleManagerDialog::StyleManagerDialog(core::AssDocument document, QWidget* pare
     auto* body = new QHBoxLayout();
     body->setSpacing(10);
 
-    // Left: Style List & CRUD buttons
+    // Far-left: Global Style Storage (persisted via QSettings under styles/storage)
+    auto* storageCol = new QVBoxLayout();
+    storageCol->setSpacing(5);
+    auto* storageLbl = new QLabel(QStringLiteral("GLOBAL STYLE STORAGE"), this);
+    storageLbl->setProperty("sectionHeader", true);
+
+    auto* storageSelRow = new QHBoxLayout();
+    storageSelRow->setSpacing(4);
+    m_storageCombo = new QComboBox(this);
+    m_storageCombo->setMinimumWidth(110);
+    auto* newStorageBtn = new QPushButton(QStringLiteral("+"), this);
+    newStorageBtn->setProperty("compact", true);
+    newStorageBtn->setFixedWidth(24);
+    newStorageBtn->setToolTip(QStringLiteral("Create a new style storage catalog"));
+    auto* delStorageBtn = new QPushButton(QStringLiteral("−"), this);
+    delStorageBtn->setProperty("compact", true);
+    delStorageBtn->setFixedWidth(24);
+    delStorageBtn->setToolTip(QStringLiteral("Delete the selected style storage catalog"));
+    storageSelRow->addWidget(m_storageCombo, 1);
+    storageSelRow->addWidget(newStorageBtn);
+    storageSelRow->addWidget(delStorageBtn);
+
+    m_storageList = new QListWidget(this);
+    m_storageList->setFixedWidth(180);
+
+    auto* storageDelBtn = new QPushButton(QStringLiteral("Delete from Storage"), this);
+    storageDelBtn->setProperty("compact", true);
+
+    storageCol->addWidget(storageLbl);
+    storageCol->addLayout(storageSelRow);
+    storageCol->addWidget(m_storageList, 1);
+    storageCol->addWidget(storageDelBtn);
+
+    // Center transfer column
+    auto* xferCol = new QVBoxLayout();
+    xferCol->setSpacing(6);
+    xferCol->addStretch();
+    m_copyToScriptBtn = new QPushButton(QStringLiteral("Copy to Script →"), this);
+    m_copyToScriptBtn->setProperty("compact", true);
+    m_copyToScriptBtn->setToolTip(QStringLiteral("Copy selected storage style into the current script"));
+    m_copyToStorageBtn = new QPushButton(QStringLiteral("← Copy to Storage"), this);
+    m_copyToStorageBtn->setProperty("compact", true);
+    m_copyToStorageBtn->setToolTip(QStringLiteral("Save selected script style into global storage"));
+    m_importAssBtn = new QPushButton(QStringLiteral("Import from .ass..."), this);
+    m_importAssBtn->setProperty("compact", true);
+    m_importAssBtn->setToolTip(QStringLiteral("Import [V4+ Styles] from another .ass subtitle file"));
+    xferCol->addWidget(m_copyToScriptBtn);
+    xferCol->addWidget(m_copyToStorageBtn);
+    xferCol->addSpacing(8);
+    xferCol->addWidget(m_importAssBtn);
+    xferCol->addStretch();
+
+    // Middle: Current Script Styles & CRUD buttons
     auto* leftCol = new QVBoxLayout();
     leftCol->setSpacing(5);
-    auto* listLbl = new QLabel(QStringLiteral("SCRIPT STYLES"), this);
+    auto* listLbl = new QLabel(QStringLiteral("CURRENT SCRIPT STYLES"), this);
     listLbl->setProperty("sectionHeader", true);
     m_styleList = new QListWidget(this);
-    m_styleList->setFixedWidth(185);
+    m_styleList->setFixedWidth(180);
 
     auto* listBtnRow = new QGridLayout();
     listBtnRow->setSpacing(4);
@@ -279,6 +335,8 @@ StyleManagerDialog::StyleManagerDialog(core::AssDocument document, QWidget* pare
     rightCol->addLayout(form);
     rightCol->addStretch();
 
+    body->addLayout(storageCol);
+    body->addLayout(xferCol);
     body->addLayout(leftCol);
     body->addLayout(rightCol, 1);
     root->addLayout(body, 1);
@@ -342,6 +400,57 @@ StyleManagerDialog::StyleManagerDialog(core::AssDocument document, QWidget* pare
     connect(m_outlineColorBtn, &QPushButton::clicked, this, [this]() { pickStyleColor(3); });
     connect(m_backColorBtn, &QPushButton::clicked, this, [this]() { pickStyleColor(4); });
 
+    connect(m_storageCombo, &QComboBox::currentTextChanged, this, [this](const QString& text) {
+        if (!text.isEmpty() && m_storages.contains(text)) {
+            m_activeStorageName = text;
+            rebuildStorageList(0);
+        }
+    });
+    connect(newStorageBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, QStringLiteral("New Style Storage"), QStringLiteral("Storage name:"), QLineEdit::Normal, QString(), &ok
+        ).trimmed();
+        if (ok && !name.isEmpty()) {
+            addStorageCatalog(name);
+        }
+    });
+    connect(delStorageBtn, &QPushButton::clicked, this, [this]() {
+        if (m_storages.size() > 1) {
+            deleteStorageCatalog(m_activeStorageName);
+        }
+    });
+    connect(storageDelBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_storageList->currentRow();
+        auto it = m_storages.find(m_activeStorageName);
+        if (it == m_storages.end() || row < 0 || static_cast<size_t>(row) >= it->second.size()) {
+            return;
+        }
+        it->second.erase(it->second.begin() + row);
+        saveStorage();
+        rebuildStorageList(std::max(0, row - 1));
+    });
+    connect(m_copyToScriptBtn, &QPushButton::clicked, this, [this]() {
+        copyStorageStyleToScript(m_storageList->currentRow());
+    });
+    connect(m_copyToStorageBtn, &QPushButton::clicked, this, [this]() {
+        copyScriptStyleToStorage(m_styleList->currentRow());
+    });
+    connect(m_importAssBtn, &QPushButton::clicked, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("Import Styles from .ass"),
+            QString(),
+            QStringLiteral("ASS Subtitles (*.ass *.ssa);;All Files (*)")
+        );
+        if (!path.isEmpty()) {
+            if (!importStylesFromAssFile(path)) {
+                QMessageBox::warning(this, QStringLiteral("Import Styles"), QStringLiteral("No valid styles could be imported from:\n%1").arg(path));
+            }
+        }
+    });
+
+    reloadStorage();
     rebuildStyleList(0);
 }
 
@@ -350,6 +459,194 @@ QString StyleManagerDialog::selectedStyleName() const {
         return QString::fromStdString(m_doc.styles()[static_cast<size_t>(m_currentIndex)].name);
     }
     return {};
+}
+
+void StyleManagerDialog::reloadStorage() {
+    m_storages.clear();
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("styles/storage"));
+    const QStringList groups = settings.childKeys();
+    const auto fmt = core::AssStyle::defaultV4PlusFormat();
+    for (const QString& key : groups) {
+        const QStringList rawLines = settings.value(key).toStringList();
+        std::vector<core::AssStyle> list;
+        list.reserve(static_cast<size_t>(rawLines.size()));
+        for (const QString& line : rawLines) {
+            if (!line.trimmed().isEmpty()) {
+                list.push_back(core::AssStyle::parseLine(line.toStdString(), fmt, true));
+            }
+        }
+        m_storages[key] = std::move(list);
+    }
+    settings.endGroup();
+
+    if (m_storages.empty()) {
+        m_storages[QStringLiteral("Default")] = {};
+    }
+    if (!m_storages.contains(m_activeStorageName)) {
+        m_activeStorageName = m_storages.begin()->first;
+    }
+    rebuildStorageCombo(m_activeStorageName);
+    rebuildStorageList(0);
+}
+
+void StyleManagerDialog::saveStorage() const {
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("styles/storage"));
+    settings.remove(QString());
+    const auto fmt = core::AssStyle::defaultV4PlusFormat();
+    for (const auto& [name, styles] : m_storages) {
+        QStringList rawLines;
+        rawLines.reserve(static_cast<qsizetype>(styles.size()));
+        for (const auto& st : styles) {
+            rawLines.push_back(QString::fromStdString(st.serialize(fmt, true)));
+        }
+        settings.setValue(name, rawLines);
+    }
+    settings.endGroup();
+    settings.sync();
+}
+
+void StyleManagerDialog::rebuildStorageCombo(const QString& selectName) {
+    if (!m_storageCombo) {
+        return;
+    }
+    const QSignalBlocker b(m_storageCombo);
+    m_storageCombo->clear();
+    int targetIdx = 0;
+    int idx = 0;
+    for (const auto& [name, _] : m_storages) {
+        m_storageCombo->addItem(name);
+        if (name == selectName) {
+            targetIdx = idx;
+        }
+        ++idx;
+    }
+    if (m_storageCombo->count() > 0) {
+        m_storageCombo->setCurrentIndex(targetIdx);
+        m_activeStorageName = m_storageCombo->currentText();
+    }
+}
+
+void StyleManagerDialog::rebuildStorageList(int selectRow) {
+    if (!m_storageList) {
+        return;
+    }
+    const QSignalBlocker b(m_storageList);
+    m_storageList->clear();
+    const auto it = m_storages.find(m_activeStorageName);
+    if (it == m_storages.end()) {
+        return;
+    }
+    for (const auto& st : it->second) {
+        m_storageList->addItem(QString::fromStdString(st.name));
+    }
+    if (m_storageList->count() > 0) {
+        m_storageList->setCurrentRow(std::clamp(selectRow, 0, m_storageList->count() - 1));
+    }
+}
+
+void StyleManagerDialog::addStorageCatalog(const QString& name) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+    if (!m_storages.contains(trimmed)) {
+        m_storages[trimmed] = {};
+        saveStorage();
+    }
+    m_activeStorageName = trimmed;
+    rebuildStorageCombo(trimmed);
+    rebuildStorageList(0);
+}
+
+void StyleManagerDialog::deleteStorageCatalog(const QString& name) {
+    if (m_storages.size() <= 1 || !m_storages.contains(name)) {
+        return;
+    }
+    m_storages.erase(name);
+    m_activeStorageName = m_storages.begin()->first;
+    saveStorage();
+    rebuildStorageCombo(m_activeStorageName);
+    rebuildStorageList(0);
+}
+
+bool StyleManagerDialog::copyStorageStyleToScript(int storageIndex) {
+    const auto it = m_storages.find(m_activeStorageName);
+    if (it == m_storages.end() || storageIndex < 0 || static_cast<size_t>(storageIndex) >= it->second.size()) {
+        return false;
+    }
+    core::AssStyle st = it->second[static_cast<size_t>(storageIndex)];
+    st.dirty = true;
+    int existingIdx = -1;
+    for (size_t i = 0; i < m_doc.styles().size(); ++i) {
+        if (m_doc.styles()[i].name == st.name) {
+            existingIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (existingIdx >= 0) {
+        m_doc.setStyle(static_cast<size_t>(existingIdx), st);
+        rebuildStyleList(existingIdx);
+    } else {
+        m_doc.addStyle(std::move(st));
+        rebuildStyleList(static_cast<int>(m_doc.styles().size()) - 1);
+    }
+    m_changed = true;
+    return true;
+}
+
+bool StyleManagerDialog::copyScriptStyleToStorage(int scriptIndex) {
+    if (scriptIndex < 0 || static_cast<size_t>(scriptIndex) >= m_doc.styles().size()) {
+        return false;
+    }
+    auto& list = m_storages[m_activeStorageName];
+    const core::AssStyle st = m_doc.styles()[static_cast<size_t>(scriptIndex)];
+    int existingIdx = -1;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (list[i].name == st.name) {
+            existingIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (existingIdx >= 0) {
+        list[static_cast<size_t>(existingIdx)] = st;
+        saveStorage();
+        rebuildStorageList(existingIdx);
+    } else {
+        list.push_back(st);
+        saveStorage();
+        rebuildStorageList(static_cast<int>(list.size()) - 1);
+    }
+    return true;
+}
+
+bool StyleManagerDialog::importStylesFromAssFile(const QString& filePath) {
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return false;
+    }
+    const QByteArray bytes = f.readAll();
+    const core::AssDocument imported = core::AssDocument::parse(std::string_view(bytes.constData(), static_cast<size_t>(bytes.size())));
+    if (imported.styles().empty()) {
+        return false;
+    }
+    for (const auto& st : imported.styles()) {
+        bool replaced = false;
+        for (size_t i = 0; i < m_doc.styles().size(); ++i) {
+            if (m_doc.styles()[i].name == st.name) {
+                m_doc.setStyle(i, st);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            m_doc.addStyle(st);
+        }
+    }
+    m_changed = true;
+    rebuildStyleList(std::max(0, static_cast<int>(m_doc.styles().size()) - 1));
+    return true;
 }
 
 void StyleManagerDialog::rebuildStyleList(int selectRow) {

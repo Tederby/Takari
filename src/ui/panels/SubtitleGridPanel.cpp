@@ -3,6 +3,8 @@
 
 #include <QAbstractItemView>
 #include <QActionGroup>
+#include <QFile>
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelection>
@@ -13,6 +15,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
 #include <set>
 
 namespace aegicut::ui {
@@ -42,6 +45,22 @@ void SubtitleFilterProxyModel::setStyleFilter(const QString& styleName) {
     invalidateFilter();
 }
 
+void SubtitleFilterProxyModel::setLayerFilter(int layer) {
+    if (m_layerFilter == layer) {
+        return;
+    }
+    m_layerFilter = layer;
+    invalidateFilter();
+}
+
+void SubtitleFilterProxyModel::setActorFilter(const QString& actor) {
+    if (m_actorFilter == actor) {
+        return;
+    }
+    m_actorFilter = actor;
+    invalidateFilter();
+}
+
 void SubtitleFilterProxyModel::setFilterKind(GridFilterKind kind) {
     if (m_kind == kind) {
         return;
@@ -63,7 +82,8 @@ void SubtitleFilterProxyModel::setPinnedSourceRow(int sourceRow) {
 }
 
 bool SubtitleFilterProxyModel::isFilterActive() const noexcept {
-    return !m_searchText.isEmpty() || !m_styleFilter.isEmpty() || m_kind != GridFilterKind::All;
+    return !m_searchText.isEmpty() || !m_styleFilter.isEmpty() || !m_actorFilter.isEmpty() ||
+           m_layerFilter >= 0 || m_kind != GridFilterKind::All;
 }
 
 int SubtitleFilterProxyModel::mapProxyToSourceRow(int proxyRow) const {
@@ -107,6 +127,16 @@ bool SubtitleFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex
         case GridFilterKind::All:
         default:
             break;
+    }
+
+    if (m_layerFilter >= 0 && ev->layer != m_layerFilter) {
+        return false;
+    }
+
+    if (!m_actorFilter.isEmpty()) {
+        if (QString::fromStdString(ev->actor) != m_actorFilter) {
+            return false;
+        }
     }
 
     if (!m_styleFilter.isEmpty()) {
@@ -168,6 +198,32 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     m_styleFilter->setToolTip(QStringLiteral("Filter rows by ASS Style"));
     installWheelScrollGuard(m_styleFilter);
 
+    m_layerFilter = new QComboBox(filterBar);
+    m_layerFilter->setFixedHeight(22);
+    m_layerFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_layerFilter->setMinimumContentsLength(3);
+    m_layerFilter->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_layerFilter->setMinimumWidth(54);
+    m_layerFilter->setMaximumWidth(86);
+    if (auto* view = m_layerFilter->view()) {
+        view->setMinimumWidth(110);
+    }
+    m_layerFilter->setToolTip(QStringLiteral("Filter rows by ASS Layer"));
+    installWheelScrollGuard(m_layerFilter);
+
+    m_actorFilter = new QComboBox(filterBar);
+    m_actorFilter->setFixedHeight(22);
+    m_actorFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_actorFilter->setMinimumContentsLength(4);
+    m_actorFilter->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_actorFilter->setMinimumWidth(62);
+    m_actorFilter->setMaximumWidth(112);
+    if (auto* view = m_actorFilter->view()) {
+        view->setMinimumWidth(140);
+    }
+    m_actorFilter->setToolTip(QStringLiteral("Filter rows by Actor / Speaker"));
+    installWheelScrollGuard(m_actorFilter);
+
     m_kindFilter = new QComboBox(filterBar);
     m_kindFilter->setFixedHeight(22);
     m_kindFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -217,6 +273,40 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     addTagModeAction(QStringLiteral("Raw ASS Markup"), QStringLiteral("Raw ▾"), GridTagDisplayMode::Raw, false);
     m_tagModeBtn->setMenu(tagModeMenu);
 
+    m_translatorBtn = new QToolButton(filterBar);
+    m_translatorBtn->setProperty("compact", true);
+    m_translatorBtn->setCheckable(true);
+    m_translatorBtn->setFixedHeight(22);
+    m_translatorBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    m_translatorBtn->setText(QStringLiteral("TL"));
+    m_translatorBtn->setToolTip(QStringLiteral("Toggle Translator Side-by-Side Mode (Original reference column) — click arrow to load reference .ass"));
+    auto* tlMenu = new QMenu(m_translatorBtn);
+    tlMenu->addAction(QStringLiteral("Load Reference .ass..."), this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("Load Reference .ass for Translator Mode"),
+            QString(),
+            QStringLiteral("ASS Subtitles (*.ass *.ssa);;All Files (*)")
+        );
+        if (!path.isEmpty()) {
+            loadReferenceAssFile(path);
+        }
+    });
+    auto* editOrigAct = tlMenu->addAction(QStringLiteral("Allow Editing Original"));
+    editOrigAct->setCheckable(true);
+    editOrigAct->setChecked(false);
+    connect(editOrigAct, &QAction::toggled, this, [this](bool checked) {
+        if (m_model) {
+            m_model->setEditOriginalEnabled(checked);
+        }
+    });
+    m_translatorBtn->setMenu(tlMenu);
+    connect(m_translatorBtn, &QToolButton::toggled, this, [this](bool checked) {
+        if (m_model) {
+            m_model->setTranslatorMode(checked);
+        }
+    });
+
     m_countLabel = new QLabel(QStringLiteral("0 lines"), filterBar);
     m_countLabel->setObjectName(QStringLiteral("subtleLabel"));
     m_countLabel->setMinimumWidth(38);
@@ -225,8 +315,11 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
 
     barLayout->addWidget(m_searchEdit, 1);
     barLayout->addWidget(m_styleFilter);
+    barLayout->addWidget(m_layerFilter);
+    barLayout->addWidget(m_actorFilter);
     barLayout->addWidget(m_kindFilter);
     barLayout->addWidget(m_tagModeBtn);
+    barLayout->addWidget(m_translatorBtn);
     barLayout->addWidget(m_countLabel);
 
     m_proxy = new SubtitleFilterProxyModel(m_model, this);
@@ -257,6 +350,7 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     root->addWidget(m_tableView, 1);
 
     refreshStyleOptions();
+    refreshLayerAndActorOptions();
     updateCountLabel();
 
     m_searchDebounceTimer = new QTimer(this);
@@ -278,6 +372,16 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     connect(m_styleFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         const QString style = (idx <= 0) ? QString() : m_styleFilter->itemData(idx).toString();
         m_proxy->setStyleFilter(style);
+        updateCountLabel();
+    });
+    connect(m_layerFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const int layer = (idx <= 0) ? -1 : m_layerFilter->itemData(idx).toInt();
+        m_proxy->setLayerFilter(layer);
+        updateCountLabel();
+    });
+    connect(m_actorFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const QString actor = (idx <= 0) ? QString() : m_actorFilter->itemData(idx).toString();
+        m_proxy->setActorFilter(actor);
         updateCountLabel();
     });
     connect(m_kindFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
@@ -310,9 +414,16 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
     }
 
     if (m_model) {
+        connect(m_model, &SubtitleTableModel::translatorModeChanged, this, [this](bool enabled) {
+            if (m_translatorBtn) {
+                const QSignalBlocker b(m_translatorBtn);
+                m_translatorBtn->setChecked(enabled);
+            }
+        });
         connect(m_model, &SubtitleTableModel::documentReset, this, [this]() {
             m_proxy->setPinnedSourceRow(-1);
             refreshStyleOptions();
+            refreshLayerAndActorOptions();
             updateCountLabel();
         });
         connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() { updateCountLabel(); });
@@ -412,12 +523,18 @@ void SubtitleGridPanel::focusSearchBox() {
 void SubtitleGridPanel::clearFilters() {
     const QSignalBlocker b1(m_searchEdit);
     const QSignalBlocker b2(m_styleFilter);
-    const QSignalBlocker b3(m_kindFilter);
+    const QSignalBlocker b3(m_layerFilter);
+    const QSignalBlocker b4(m_actorFilter);
+    const QSignalBlocker b5(m_kindFilter);
     m_searchEdit->clear();
     m_styleFilter->setCurrentIndex(0);
+    if (m_layerFilter) m_layerFilter->setCurrentIndex(0);
+    if (m_actorFilter) m_actorFilter->setCurrentIndex(0);
     m_kindFilter->setCurrentIndex(0);
     m_proxy->setSearchText(QString());
     m_proxy->setStyleFilter(QString());
+    m_proxy->setLayerFilter(-1);
+    m_proxy->setActorFilter(QString());
     m_proxy->setFilterKind(GridFilterKind::All);
     updateCountLabel();
 }
@@ -451,6 +568,87 @@ void SubtitleGridPanel::refreshStyleOptions() {
     if (!prev.isEmpty() && restoreIdx == 0 && m_proxy) {
         m_proxy->setStyleFilter(QString());
     }
+}
+
+void SubtitleGridPanel::refreshLayerAndActorOptions() {
+    if (!m_model) {
+        return;
+    }
+    if (m_layerFilter) {
+        const int prevLayer = m_layerFilter->currentIndex() > 0 ? m_layerFilter->currentData().toInt() : -1;
+        const QSignalBlocker b(m_layerFilter);
+        m_layerFilter->clear();
+        m_layerFilter->addItem(QStringLiteral("All L"), -1);
+        std::set<int> layers;
+        for (const auto& ev : m_model->document().events()) {
+            layers.insert(ev.layer);
+        }
+        int restoreIdx = 0;
+        for (const int l : layers) {
+            m_layerFilter->addItem(QStringLiteral("L%1").arg(l), l);
+            if (prevLayer >= 0 && l == prevLayer) {
+                restoreIdx = m_layerFilter->count() - 1;
+            }
+        }
+        m_layerFilter->setCurrentIndex(restoreIdx);
+        if (prevLayer >= 0 && restoreIdx == 0 && m_proxy) {
+            m_proxy->setLayerFilter(-1);
+        }
+    }
+    if (m_actorFilter) {
+        const QString prevActor = m_actorFilter->currentIndex() > 0 ? m_actorFilter->currentData().toString() : QString();
+        const QSignalBlocker b(m_actorFilter);
+        m_actorFilter->clear();
+        m_actorFilter->addItem(QStringLiteral("All Actors"), QString());
+        std::set<QString> actors;
+        for (const auto& ev : m_model->document().events()) {
+            if (!ev.actor.empty()) {
+                actors.insert(QString::fromStdString(ev.actor));
+            }
+        }
+        int restoreIdx = 0;
+        for (const QString& a : actors) {
+            m_actorFilter->addItem(a, a);
+            if (!prevActor.isEmpty() && a == prevActor) {
+                restoreIdx = m_actorFilter->count() - 1;
+            }
+        }
+        m_actorFilter->setCurrentIndex(restoreIdx);
+        if (!prevActor.isEmpty() && restoreIdx == 0 && m_proxy) {
+            m_proxy->setActorFilter(QString());
+        }
+    }
+}
+
+void SubtitleGridPanel::setTranslatorMode(bool enabled) {
+    if (m_translatorBtn) {
+        const QSignalBlocker b(m_translatorBtn);
+        m_translatorBtn->setChecked(enabled);
+    }
+    if (m_model) {
+        m_model->setTranslatorMode(enabled);
+    }
+}
+
+bool SubtitleGridPanel::isTranslatorMode() const noexcept {
+    return m_model && m_model->isTranslatorMode();
+}
+
+bool SubtitleGridPanel::loadReferenceAssFile(const QString& filePath) {
+    if (!m_model) {
+        return false;
+    }
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return false;
+    }
+    const QByteArray bytes = f.readAll();
+    auto refDoc = std::make_shared<core::AssDocument>(
+        core::AssDocument::parse(std::string_view(bytes.constData(), static_cast<size_t>(bytes.size())))
+    );
+    m_model->setReferenceDocument(std::move(refDoc));
+    setTranslatorMode(true);
+    return true;
 }
 
 void SubtitleGridPanel::setPinnedSourceRow(int sourceRow) {

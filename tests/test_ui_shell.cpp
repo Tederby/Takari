@@ -3,8 +3,12 @@
 #include "core/AssDocument.hpp"
 #include "core/FrameTimeIndex.hpp"
 #include "ui/app/MainWindow.hpp"
+#include "ui/dialogs/StyleManagerDialog.hpp"
 #include "ui/dialogs/VideoExportDialog.hpp"
 
+#include <QFile>
+#include <QSettings>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -1481,6 +1485,259 @@ private slots:
         QVERIFY(!win.historyDock()->isHidden());
         win.historyDock()->toggleViewAction()->trigger();
         QVERIFY(win.historyDock()->isHidden());
+    }
+
+    void testWorkOrder08Features() {
+        MainWindow win;
+        win.resize(1366, 800);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. VectorClip 8 sub-tools enum, \clip(m ...) / \iclip(m ...) serialization & undo, and Rotate3D mode
+        auto* overlay = win.programMonitor()->visualOverlay();
+        QVERIFY(overlay != nullptr);
+        win.selectRow(0);
+        win.rawAssEditor()->textEdit()->setPlainText(QStringLiteral("Vector test line"));
+
+        overlay->setToolMode(VisualToolMode::VectorClip);
+        QCOMPARE(overlay->toolMode(), VisualToolMode::VectorClip);
+
+        const std::array<VectorClipSubTool, 8> allSubTools{{
+            VectorClipSubTool::Drag,
+            VectorClipSubTool::Line,
+            VectorClipSubTool::Bicubic,
+            VectorClipSubTool::Convert,
+            VectorClipSubTool::Split,
+            VectorClipSubTool::Remove,
+            VectorClipSubTool::Freehand,
+            VectorClipSubTool::Smooth,
+        }};
+        QSignalSpy subToolSpy(overlay, &VideoOverlayWidget::vectorClipSubToolChanged);
+        for (const VectorClipSubTool st : allSubTools) {
+            overlay->setVectorClipSubTool(st);
+            QCOMPARE(overlay->vectorClipSubTool(), st);
+        }
+        QVERIFY(subToolSpy.count() >= 7);
+
+        overlay->setVectorClipInverse(false);
+        overlay->setVectorClipNodes({
+            {'m', 10.0, 20.0},
+            {'l', 110.0, 20.0},
+            {'l', 110.0, 80.0},
+        });
+        QCOMPARE(overlay->serializeVectorClip(), QStringLiteral("\\clip(m 10 20 l 110 20 110 80)"));
+        overlay->applyVectorClipToActiveLine(QStringLiteral("Apply Vector Clip"));
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\clip(m 10 20 l 110 20 110 80)")));
+
+        overlay->setVectorClipInverse(true);
+        overlay->applyVectorClipToActiveLine(QStringLiteral("Apply Inverse Vector Clip"));
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\iclip(m 10 20 l 110 20 110 80)")));
+
+        win.undoStack()->undo();
+        QVERIFY(QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("\\clip(m 10 20")));
+        win.undoStack()->undo();
+        QVERIFY(!QString::fromStdString(win.model()->eventAt(0)->text).contains(QStringLiteral("clip(")));
+
+        overlay->setToolMode(VisualToolMode::Rotate3D);
+        QCOMPARE(overlay->toolMode(), VisualToolMode::Rotate3D);
+        overlay->setToolMode(VisualToolMode::Off);
+
+        // 2. StyleManagerDialog dual-pane Global Style Storage <-> Script copy & .ass import
+        {
+            const QString catalogName = QStringLiteral("WO08TestCatalog");
+            AssDocument doc = win.model()->document();
+            StyleManagerDialog dlg(doc);
+            QVERIFY(dlg.storageSelector() != nullptr);
+            QVERIFY(dlg.storageStyleList() != nullptr);
+            QVERIFY(dlg.scriptStyleList() != nullptr);
+            QVERIFY(dlg.copyToScriptButton() != nullptr);
+            QVERIFY(dlg.copyToStorageButton() != nullptr);
+            QVERIFY(dlg.importAssButton() != nullptr);
+
+            dlg.addStorageCatalog(catalogName);
+            QCOMPARE(dlg.storageSelector()->currentText(), catalogName);
+            QVERIFY(dlg.copyScriptStyleToStorage(0));
+            QCOMPARE(dlg.storageStyleList()->count(), 1);
+
+            const int scriptBefore = dlg.scriptStyleList()->count();
+            QVERIFY(dlg.copyStorageStyleToScript(0));
+            QVERIFY(dlg.scriptStyleList()->count() >= scriptBefore);
+
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString assPath = tempDir.filePath(QStringLiteral("styles_import.ass"));
+            QFile f(assPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write("[V4+ Styles]\n"
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                    "Style: ImportedWO08,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n");
+            f.close();
+            QVERIFY(dlg.importStylesFromAssFile(assPath));
+            bool foundImported = false;
+            for (const auto& s : dlg.resultDocument().styles()) {
+                if (s.name == "ImportedWO08") {
+                    foundImported = true;
+                    break;
+                }
+            }
+            QVERIFY(foundImported);
+
+            // Clean up test catalog from QSettings
+            dlg.deleteStorageCatalog(catalogName);
+        }
+
+        // 3. QcReviewPanel 1-click Fix using core::fixSingleIssue + WPM summary badge
+        {
+            AssDocument qcDoc = AssDocument::createDefault();
+            if (!qcDoc.events().empty()) {
+                qcDoc.removeEvent(0);
+            }
+            AssEvent e1;
+            e1.start = AssTime(1000);
+            e1.end = AssTime(4000);
+            e1.layer = 0;
+            e1.style = "Default";
+            e1.text = "  Leading and trailing spaces  ";
+            qcDoc.insertEvent(qcDoc.events().size(), e1);
+
+            AssEvent e2;
+            e2.start = AssTime(3500);
+            e2.end = AssTime(6000);
+            e2.layer = 0;
+            e2.style = "Default";
+            e2.text = "Overlapping dialogue line";
+            qcDoc.insertEvent(qcDoc.events().size(), e2);
+
+            win.model()->setDocument(std::move(qcDoc));
+            auto* qcPanel = win.qcPanel();
+            qcPanel->setUndoStack(win.undoStack());
+            qcPanel->refreshAudit();
+
+            QVERIFY(qcPanel->summaryLabel() != nullptr);
+            QVERIFY(qcPanel->summaryLabel()->text().contains(QStringLiteral("WPM")));
+            QVERIFY(qcPanel->fixSelectedButton() != nullptr);
+
+            const auto& issues = qcPanel->lastReport().issues;
+            int fixIdx = -1;
+            for (size_t i = 0; i < issues.size(); ++i) {
+                if (issues[i].category == QcCategory::OuterWhitespace) {
+                    fixIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+            QVERIFY(fixIdx >= 0);
+            QVERIFY(QcAuditorPanel::isAutoFixableCategory(QcCategory::OuterWhitespace));
+            QVERIFY(qcPanel->fixIssueAt(static_cast<size_t>(fixIdx)));
+            QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("Leading and trailing spaces"));
+
+            // Undo restores whitespace cleanly
+            win.undoStack()->undo();
+            QCOMPARE(QString::fromStdString(win.model()->eventAt(0)->text), QStringLiteral("  Leading and trailing spaces  "));
+        }
+
+        // 4. SubtitleTableModel & SubtitleGridPanel: Layer/Actor filters, overlap tinting, playhead tinting, WPM & Translator Mode
+        {
+            AssDocument d = AssDocument::createDefault();
+            if (!d.events().empty()) {
+                d.removeEvent(0);
+            }
+            AssEvent a;
+            a.layer = 0;
+            a.actor = "Alice";
+            a.start = AssTime(0);
+            a.end = AssTime(2000);
+            a.style = "Default";
+            a.text = "One two three four five six seven eight";
+            d.insertEvent(d.events().size(), a);
+
+            AssEvent b;
+            b.layer = 1;
+            b.actor = "Bob";
+            b.start = AssTime(1000);
+            b.end = AssTime(4000);
+            b.style = "Default";
+            b.text = "Second actor line";
+            d.insertEvent(d.events().size(), b);
+
+            AssEvent c;
+            c.layer = 0;
+            c.actor = "Alice";
+            c.start = AssTime(1500);
+            c.end = AssTime(3000);
+            c.style = "Default";
+            c.text = "Overlaps Alice line";
+            d.insertEvent(d.events().size(), c);
+
+            win.model()->setDocument(std::move(d));
+            win.model()->setPlayheadMs(500);
+            QVERIFY(win.model()->isRowOverlapping(0));
+            QVERIFY(!win.model()->isRowOverlapping(1));
+            QVERIFY(win.model()->isRowOverlapping(2));
+            QVERIFY(win.model()->rowWpm(0) > 180.0);
+            QVERIFY(win.model()->data(win.model()->index(0, SubtitleTableModel::ColCps), Qt::ToolTipRole).toString().contains(QStringLiteral("WPM")));
+
+            auto refDoc = std::make_shared<AssDocument>(AssDocument::createDefault());
+            if (!refDoc->events().empty()) {
+                refDoc->removeEvent(0);
+            }
+            AssEvent r0;
+            r0.start = AssTime(0);
+            r0.end = AssTime(2000);
+            r0.text = "Original EN 1";
+            refDoc->insertEvent(refDoc->events().size(), r0);
+            win.model()->setReferenceDocument(refDoc);
+
+            QCOMPARE(win.model()->columnCount(), static_cast<int>(SubtitleTableModel::ColOriginal));
+            win.gridPanel()->setTranslatorMode(true);
+            QVERIFY(win.gridPanel()->isTranslatorMode());
+            QCOMPARE(win.model()->columnCount(), static_cast<int>(SubtitleTableModel::ColCount));
+            QCOMPARE(win.model()->data(win.model()->index(0, SubtitleTableModel::ColOriginal)).toString(), QStringLiteral("Original EN 1"));
+
+            win.gridPanel()->refreshLayerAndActorOptions();
+            QVERIFY(win.gridPanel()->layerFilterCombo() != nullptr);
+            QVERIFY(win.gridPanel()->actorFilterCombo() != nullptr);
+            win.gridPanel()->proxyModel()->setLayerFilter(1);
+            QCOMPARE(win.gridPanel()->proxyModel()->rowCount(), 1);
+            win.gridPanel()->proxyModel()->setLayerFilter(-1);
+            win.gridPanel()->proxyModel()->setActorFilter(QStringLiteral("Alice"));
+            QCOMPARE(win.gridPanel()->proxyModel()->rowCount(), 2);
+            win.gridPanel()->clearFilters();
+            QCOMPARE(win.gridPanel()->proxyModel()->rowCount(), 3);
+        }
+
+        // 5. TimelinePanel 3-state Quantization Mode toggle
+        {
+            auto* tl = win.timeline();
+            QVERIFY(tl->quantizationModeButton() != nullptr);
+            QCOMPARE(tl->quantizationMode(), QuantizationMode::Centisecond10ms);
+            QSignalSpy qSpy(tl, &TimelinePanel::quantizationModeChanged);
+            tl->quantizationModeButton()->click();
+            QCOMPARE(tl->quantizationMode(), QuantizationMode::VideoFrame);
+            QCOMPARE(tl->quantizationModeButton()->text(), QStringLiteral("Frame"));
+            tl->quantizationModeButton()->click();
+            QCOMPARE(tl->quantizationMode(), QuantizationMode::Keyframe);
+            QCOMPARE(tl->quantizationModeButton()->text(), QStringLiteral("Keyframe"));
+            tl->quantizationModeButton()->click();
+            QCOMPARE(tl->quantizationMode(), QuantizationMode::Centisecond10ms);
+            QCOMPARE(tl->quantizationModeButton()->text(), QStringLiteral("10ms CS"));
+            QCOMPARE(qSpy.count(), 3);
+        }
+
+        // 6. Verify minimumSizeHint().height() <= 680 across all 5 workspaces
+        for (const WorkspacePreset ws : {
+                 WorkspacePreset::Subtitling,
+                 WorkspacePreset::Typesetting,
+                 WorkspacePreset::AudioSync,
+                 WorkspacePreset::Lua,
+                 WorkspacePreset::Review}) {
+            win.setWorkspacePreset(ws, false);
+            QVERIFY2(
+                win.minimumSizeHint().height() <= 680,
+                qPrintable(QStringLiteral("WO-08 Workspace %1 minimumSizeHint().height() too tall: %2")
+                               .arg(workspacePresetName(ws))
+                               .arg(win.minimumSizeHint().height()))
+            );
+        }
     }
 };
 

@@ -90,6 +90,10 @@ add_library(aegicut_core STATIC
     src/core/FrameTimeIndex.cpp
     src/core/SyncEngine.cpp
     src/core/SelectAndSort.cpp
+    src/core/CommandRegistry.cpp
+    src/core/SubtitleDiff.cpp
+    src/core/BatchReplace.cpp
+    src/core/ExportFilterPipeline.cpp
 )
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
@@ -183,6 +187,7 @@ add_library(aegicut_ui STATIC
     src/ui/dialogs/LuaScriptsDialog.cpp
     src/ui/dialogs/AutomationManagerDialog.cpp
     src/ui/dialogs/CommandPaletteDialog.cpp
+    src/ui/dialogs/EcosystemDialogs.cpp
     resources/resources.qrc
 )
 target_include_directories(aegicut_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

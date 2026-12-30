@@ -21,8 +21,21 @@ enum class VisualToolMode {
     PositionMove, // \pos & \move path handles
     Scale,        // \fscx & \fscy handles
     RotateOrigin, // \frz ring & \org pivot handle
+    Rotate3D,     // \frx / \fry 3D perspective rotation handles
     RectClip,     // \clip / \iclip 4-corner mask
+    VectorClip,   // \clip(m ...) / \iclip(m ...) vector bezier mask
     Eyedropper    // Sample video frame RGB pixel into \1c / \3c / \4c
+};
+
+enum class VectorClipSubTool {
+    Drag = 0,
+    Line,
+    Bicubic,
+    Convert,
+    Split,
+    Remove,
+    Freehand,
+    Smooth
 };
 
 // Transparent interactive Visual Typesetting overlay rendered directly over ProgramMonitor's video viewport.
@@ -31,6 +44,12 @@ class VideoOverlayWidget : public QWidget {
     Q_OBJECT
 
 public:
+    struct VectorClipNode {
+        char cmd{'l'}; // 'm', 'l', or 'b'
+        double x{0.0};
+        double y{0.0};
+    };
+
     explicit VideoOverlayWidget(QWidget* parent = nullptr);
 
     void bindDocument(SubtitleTableModel* model, QUndoStack* undoStack);
@@ -41,6 +60,8 @@ public:
 
     void setToolMode(VisualToolMode mode);
     [[nodiscard]] VisualToolMode toolMode() const noexcept { return m_mode; }
+    void setVectorClipSubTool(VectorClipSubTool subTool);
+    [[nodiscard]] VectorClipSubTool vectorClipSubTool() const noexcept { return m_vectorClipSubTool; }
     void setHandPanOverride(bool active);
     [[nodiscard]] bool isHandPanOverride() const noexcept { return m_handPanOverride; }
 
@@ -72,9 +93,20 @@ public:
     void clearClipOnActiveLine();
     void nudgeActivePosition(double dxScript, double dyScript);
 
+    // Vector \clip(m ...) / \iclip(m ...) editing & serialization API
+    void setVectorClipInverse(bool inverse);
+    [[nodiscard]] bool isVectorClipInverse() const noexcept { return m_vectorClipInverse; }
+    [[nodiscard]] const std::vector<VectorClipNode>& vectorClipNodes() const noexcept { return m_vectorNodes; }
+    void setVectorClipNodes(std::vector<VectorClipNode> nodes);
+    bool loadVectorClipFromActiveLine();
+    [[nodiscard]] QString serializeVectorClip() const;
+    void applyVectorClipToActiveLine(const QString& description = QStringLiteral("Edit Vector Clip"));
+    void clearVectorClipNodes();
+
 signals:
     void colorSampled(const QColor& color, int channel);
     void statusMessage(const QString& message);
+    void vectorClipSubToolChanged(aegicut::ui::VectorClipSubTool subTool);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -96,28 +128,37 @@ private:
         ScaleUniform,
         RotateRing,
         OriginPivot,
+        Rotate3DX,
+        Rotate3DY,
+        Rotate3DBoth,
         ClipTL,
         ClipTR,
         ClipBL,
         ClipBR,
-        ClipNewRect
+        ClipNewRect,
+        VectorNode,
+        VectorFreehand
     };
 
     [[nodiscard]] QPointF resolveAnchorScript(const core::AssEvent& ev) const;
     [[nodiscard]] QPointF resolvePivotScript(const core::AssEvent& ev, const QPointF& anchor) const;
     [[nodiscard]] DragHandle hitTestHandle(const QPointF& pos, const core::AssEvent& ev) const;
+    [[nodiscard]] int hitTestVectorNode(const QPointF& pos) const;
+    [[nodiscard]] int hitTestVectorSegment(const QPointF& pos, double maxDistPx = 10.0) const;
     [[nodiscard]] Qt::CursorShape cursorForHandle(DragHandle h) const noexcept;
     [[nodiscard]] QColor samplePixelAt(const QPoint& pos);
     void applyLiveBatchMutation(const std::map<int, core::AssEvent>& updatedRows);
     void commitDragUndo(const QString& description);
     void revertActiveDrag();
     void updateMouseTransparency();
+    void writeVectorClipToEvent(core::AssEvent& ev) const;
 
     SubtitleTableModel* m_model{nullptr};
     QUndoStack* m_undoStack{nullptr};
     int m_activeRow{-1};
     std::vector<int> m_selectedRows;
     VisualToolMode m_mode{VisualToolMode::Off};
+    VectorClipSubTool m_vectorClipSubTool{VectorClipSubTool::Drag};
     bool m_handPanOverride{false};
     bool m_showSafeMargins{false};
     int m_eyedropperChannel{1};
@@ -148,8 +189,14 @@ private:
     double m_origScaleX{100.0};
     double m_origScaleY{100.0};
     double m_origRotZ{0.0};
+    double m_origRotX{0.0};
+    double m_origRotY{0.0};
     double m_dragStartAngleDeg{0.0};
     core::AssRectClip m_origClip;
+    std::vector<VectorClipNode> m_vectorNodes;
+    std::vector<VectorClipNode> m_dragOrigVectorNodes;
+    int m_dragVectorNodeIndex{-1};
+    bool m_vectorClipInverse{false};
     QPointF m_hoverPos;
     bool m_hoverInside{false};
     QColor m_lastSampledColor;

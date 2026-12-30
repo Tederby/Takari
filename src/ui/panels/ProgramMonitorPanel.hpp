@@ -89,6 +89,9 @@ public:
     void setPlaybackSpeedBadge(double speed);
     void setLoopRangeBadge(int64_t inMs, int64_t outMs);
     void setEmbeddedFontCount(int count);
+    void setGuidesVisible(bool visible);
+    [[nodiscard]] bool isGuidesVisible() const noexcept { return m_guidesVisible; }
+    void copyVideoCoordsAt(const QPointF& widgetPos);
 
     void setFrameTimeIndex(core::FrameTimeIndex index);
     void setHwDecMode(media::HwDecMode mode);
@@ -219,6 +222,9 @@ private:
     QLineEdit* m_timecodeEdit{nullptr};
     QPushButton* m_playButton{nullptr};
     QComboBox* m_audioTrackCombo{nullptr};
+    bool m_guidesVisible{false};
+    QPushButton* m_guidesBtn{nullptr};
+    QWidget* m_guidesOverlay{nullptr};
 };
 
 } // namespace aegicut::ui

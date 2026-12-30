@@ -1,8 +1,11 @@
 #include "ui/app/MainWindow.hpp"
+#include "ui/dialogs/EcosystemDialogs.hpp"
+#include "ui/models/UndoCommands.hpp"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -16,6 +19,7 @@
 #include <QToolButton>
 
 #include <cmath>
+#include <set>
 
 namespace aegicut::ui {
 
@@ -240,6 +244,108 @@ void MainWindow::setupMenusAndToolbar() {
     });
     subtitleMenu->addAction(QStringLiteral("Timing &Post-Processor..."), this, [this]() {
         openTimingToolsDialog(TimingToolsDialog::ModeTab::PostProcessor);
+    });
+    subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("Select &Lines..."), this, [this]() {
+        if (!m_model) return;
+        const auto curSelInt = selectedRows();
+        std::vector<size_t> curSel;
+        curSel.reserve(curSelInt.size());
+        for (const int r : curSelInt) {
+            if (r >= 0) curSel.push_back(static_cast<size_t>(r));
+        }
+        SelectLinesDialog dlg(m_model->document(), curSel, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            const auto matched = dlg.matchedRows();
+            std::set<int> rowSet;
+            int primary = -1;
+            for (const size_t idx : matched) {
+                const int ri = static_cast<int>(idx);
+                rowSet.insert(ri);
+                if (primary < 0) primary = ri;
+            }
+            if (!rowSet.empty()) {
+                selectRows(rowSet, primary);
+            } else {
+                deselectAllLines();
+            }
+            statusBar()->showMessage(QStringLiteral("Selected %1 line(s)").arg(matched.size()), 2500);
+        }
+    });
+    subtitleMenu->addAction(QStringLiteral("Paste Lines &Over..."), this, [this]() {
+        if (!m_model) return;
+        const auto sel = selectedRows();
+        if (sel.empty()) {
+            statusBar()->showMessage(QStringLiteral("Paste Over: select at least one line"), 2000);
+            return;
+        }
+        const auto* cb = QApplication::clipboard();
+        const QString clipText = cb ? cb->text() : QString();
+        if (clipText.trimmed().isEmpty()) {
+            statusBar()->showMessage(QStringLiteral("Paste Over: clipboard is empty"), 2000);
+            return;
+        }
+        PasteOverDialog dlg(this);
+        if (dlg.exec() != QDialog::Accepted) return;
+        const PasteOverFieldMask mask = dlg.fieldMask();
+        const QStringList clipLines = clipText.split(QLatin1Char('\n'));
+        core::AssDocument before = m_model->document();
+        core::AssDocument after = before;
+        const auto fmt = core::AssEvent::defaultV4PlusFormat();
+        size_t applied = 0;
+        for (size_t i = 0; i < sel.size() && i < static_cast<size_t>(clipLines.size()); ++i) {
+            const int row = sel[i];
+            if (row < 0 || static_cast<size_t>(row) >= after.eventCount()) continue;
+            const QString raw = clipLines[static_cast<qsizetype>(i)].trimmed();
+            if (raw.isEmpty()) continue;
+            core::AssEvent dst = after.eventAt(static_cast<size_t>(row));
+            if (raw.startsWith(QLatin1String("Dialogue:")) || raw.startsWith(QLatin1String("Comment:"))) {
+                const core::AssEvent src = core::AssEvent::parseLine(raw.toStdString(), fmt);
+                if (mask.layer) dst.layer = src.layer;
+                if (mask.start) dst.start = src.start;
+                if (mask.end) dst.end = src.end;
+                if (mask.style) dst.style = src.style;
+                if (mask.actor) dst.actor = src.actor;
+                if (mask.margins) {
+                    dst.marginL = src.marginL;
+                    dst.marginR = src.marginR;
+                    dst.marginV = src.marginV;
+                }
+                if (mask.effect) dst.effect = src.effect;
+                if (mask.text) dst.text = src.text;
+            } else if (mask.text) {
+                dst.text = raw.toStdString();
+            }
+            after.setEvent(static_cast<size_t>(row), std::move(dst));
+            ++applied;
+        }
+        if (applied > 0) {
+            m_undoStack->push(new DocumentSnapshotCommand(
+                m_model, std::move(before), std::move(after),
+                QStringLiteral("Paste Over (%1 lines)").arg(applied)
+            ));
+            statusBar()->showMessage(QStringLiteral("Pasted over %1 line(s)").arg(applied), 2500);
+        }
+    });
+    subtitleMenu->addAction(QStringLiteral("&Fonts Collector..."), this, [this]() {
+        if (!m_model) return;
+        FontsCollectorDialog dlg(m_model->document(), this);
+        dlg.exec();
+    });
+    subtitleMenu->addAction(QStringLiteral("&Attachments..."), this, [this]() {
+        if (!m_model) return;
+        AttachmentsDialog dlg(m_model->document(), this);
+        dlg.exec();
+    });
+    subtitleMenu->addAction(QStringLiteral("View Raw ASS &Source..."), this, [this]() {
+        if (!m_model) return;
+        SourceViewDialog dlg(m_model->document(), this);
+        dlg.exec();
+    });
+    subtitleMenu->addAction(QStringLiteral("Script S&tatistics..."), this, [this]() {
+        if (!m_model) return;
+        StatisticsDialog dlg(m_model->document(), this);
+        dlg.exec();
     });
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("&Tap Karaoke Syllable\tT"), this, &MainWindow::tapKaraokeSyllable);

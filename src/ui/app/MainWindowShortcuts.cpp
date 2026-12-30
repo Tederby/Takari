@@ -309,6 +309,36 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         }
     }
 
+    // 4d. Alt+Shift+0..9 workspace preset hotkeys (1..5 mapped directly, 6..9/0 safe-mapped)
+    if (hasAlt && hasShift && !hasCtrl && !isTextInputFocused()) {
+        std::optional<WorkspacePreset> targetPreset;
+        switch (ke->key()) {
+            case Qt::Key_1: targetPreset = WorkspacePreset::Subtitling;  break;
+            case Qt::Key_2: targetPreset = WorkspacePreset::Typesetting; break;
+            case Qt::Key_3: targetPreset = WorkspacePreset::AudioSync;   break;
+            case Qt::Key_4: targetPreset = WorkspacePreset::Lua;         break;
+            case Qt::Key_5: targetPreset = WorkspacePreset::Review;      break;
+            case Qt::Key_6:
+            case Qt::Key_7:
+            case Qt::Key_8:
+            case Qt::Key_9:
+            case Qt::Key_0:
+                targetPreset = WorkspacePreset::Subtitling;
+                break;
+            default:
+                break;
+        }
+        if (targetPreset.has_value()) {
+            m_altConsumedByShortcutOrWheel = true;
+            setWorkspacePreset(*targetPreset, true);
+            statusBar()->showMessage(
+                QStringLiteral("Workspace: %1").arg(workspacePresetName(*targetPreset)),
+                1800
+            );
+            return true;
+        }
+    }
+
     // 5. Data-driven KeymapRegistry dispatch (Premiere Default vs Aegisub Classic + typing-safe Ctrl+Space/Enter/1..4)
     if (const auto action = m_keymap.resolve(ke, isTextInputFocused(), QApplication::focusWidget() == m_subtitleGrid, m_keyKHeld)) {
         if (hasAlt) {
