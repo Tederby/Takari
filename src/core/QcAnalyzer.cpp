@@ -195,9 +195,9 @@ QcReport analyzeDocumentQc(const AssDocument& doc, const QcThresholds& threshold
             }
         }
 
-        // Only check overlap for standard non-positioned dialogue (skip \pos/\move signs & takari-fx)
+        // Only check overlap for standard non-positioned dialogue (skip \pos/\move signs, takari-fx, and takari-lua:<id>)
         const bool isPositioned = rt.pos().has_value() || ev.text.find("\\move(") != std::string::npos ||
-                                  ev.effect == "takari-fx";
+                                  ev.effect == "takari-fx" || ev.effect.starts_with("takari-lua:");
         if (!isPositioned && durMs > 0) {
             layerSpans[ev.layer].push_back(LayerSpan{i, startMs, endMs});
         }
@@ -267,7 +267,20 @@ QcAutoFixResult applySafeQcCleanups(AssDocument& doc, bool removeEmptyDialogue) 
         bool modified = false;
 
         if (ev.end <= ev.start) {
-            ev.end = ev.start + 1000;
+            int64_t nextSameLayerStart = std::numeric_limits<int64_t>::max();
+            for (size_t j = 0; j < doc.eventCount(); ++j) {
+                if (j == i) continue;
+                const auto& other = doc.eventAt(j);
+                if (other.type == AssEventType::Dialogue && other.layer == ev.layer &&
+                    other.start.milliseconds() > ev.start.milliseconds()) {
+                    nextSameLayerStart = std::min(nextSameLayerStart, other.start.milliseconds());
+                }
+            }
+            const int64_t desiredEnd = ev.start.milliseconds() + 1000;
+            const int64_t safeEnd = (nextSameLayerStart < desiredEnd)
+                                        ? std::max(ev.start.milliseconds() + 10, nextSameLayerStart)
+                                        : desiredEnd;
+            ev.end = AssTime(safeEnd);
             modified = true;
             ++res.fixedDurations;
         }

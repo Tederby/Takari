@@ -1355,6 +1355,54 @@ int luaTakariAudioDuration(lua_State* L) {
     return 1;
 }
 
+int luaTracebackErrorHandler(lua_State* L) {
+    const char* msg = lua_tostring(L, 1);
+    std::string out = msg ? msg : "(error object is not a string)";
+    if (out.find(kCancelSentinel) != std::string::npos ||
+        out.find("stack traceback:") != std::string::npos) {
+        lua_pushlstring(L, out.data(), out.size());
+        return 1;
+    }
+    out += "\nstack traceback:";
+    lua_Debug ar{};
+    for (int level = 1; level <= 24 && lua_getstack(L, level, &ar); ++level) {
+        if (!lua_getinfo(L, "Snl", &ar)) {
+            continue;
+        }
+        out += "\n\t";
+        out += (ar.short_src[0] != '\0') ? ar.short_src : "[?]";
+        out += ':';
+        if (ar.currentline > 0) {
+            out += std::to_string(ar.currentline);
+            out += ':';
+        }
+        out += " in ";
+        const std::string_view what = ar.what ? std::string_view(ar.what) : std::string_view();
+        if (what == "main") {
+            out += "main chunk";
+        } else if (ar.name && ar.name[0] != '\0') {
+            out += "function '";
+            out += ar.name;
+            out += '\'';
+        } else if (what == "C") {
+            out += "C function";
+        } else {
+            out += "anonymous function";
+        }
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int pcallWithTraceback(lua_State* L, int nargs, int nresults) {
+    const int funcIdx = lua_gettop(L) - nargs;
+    lua_pushcfunction(L, &luaTracebackErrorHandler);
+    lua_insert(L, funcIdx);
+    const int status = lua_pcall(L, nargs, nresults, funcIdx);
+    lua_remove(L, funcIdx);
+    return status;
+}
+
 void setupLuaEnvironment(
     lua_State* L,
     RunContext& ctx,
@@ -2032,7 +2080,7 @@ LuaScriptMetadata inspectLuaScript(std::string_view scriptSource, const LuaRunOp
         return meta;
     }
 
-    if (lua_pcall(L, 0, 0, 0) != 0) {
+    if (pcallWithTraceback(L, 0, 0) != 0) {
         const char* err = lua_tostring(L, -1);
         meta.errorMessage = err ? err : "Lua initialization error";
         releaseRefs(L, ctx);
@@ -2101,7 +2149,7 @@ LuaValidationResult validateLuaMacro(
 
     const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_validate") : options.chunkName);
     if (loadTextOnlyBuffer(L, scriptSource, chunk.c_str()) != 0 ||
-        lua_pcall(L, 0, 0, 0) != 0) {
+        pcallWithTraceback(L, 0, 0) != 0) {
         const char* err = lua_tostring(L, -1);
         out.enabled = false;
         out.errorMessage = err ? err : "Lua validation load error";
@@ -2138,7 +2186,7 @@ LuaValidationResult validateLuaMacro(
     if (aegiActive > 0) lua_pushinteger(L, static_cast<lua_Integer>(aegiActive));
     else lua_pushnil(L);
 
-    if (lua_pcall(L, 3, 2, 0) != 0) {
+    if (pcallWithTraceback(L, 3, 2) != 0) {
         const char* err = lua_tostring(L, -1);
         out.enabled = false;
         out.errorMessage = err ? err : "Lua validation runtime error";
@@ -2221,7 +2269,7 @@ LuaExecutionResult runLuaScript(
         handleLuaError("Lua syntax error");
         return result;
     }
-    if (lua_pcall(L, 0, 0, 0) != 0) {
+    if (pcallWithTraceback(L, 0, 0) != 0) {
         handleLuaError("Lua runtime error");
         return result;
     }
@@ -2260,7 +2308,7 @@ LuaExecutionResult runLuaScript(
         if (aegiActive > 0) lua_pushinteger(L, static_cast<lua_Integer>(aegiActive));
         else lua_pushnil(L);
 
-        if (lua_pcall(L, 3, 2, 0) != 0) {
+        if (pcallWithTraceback(L, 3, 2) != 0) {
             handleLuaError("Lua macro runtime error");
             return result;
         }
@@ -2292,7 +2340,7 @@ LuaExecutionResult runLuaScript(
             lua_getglobal(L, "subtitles");
             lua_getglobal(L, "selected_lines");
             lua_getglobal(L, "styles");
-            if (lua_pcall(L, 3, 0, 0) != 0) {
+            if (pcallWithTraceback(L, 3, 0) != 0) {
                 handleLuaError("Lua apply() runtime error");
                 return result;
             }
@@ -2376,7 +2424,7 @@ LuaExecutionResult runLuaFilter(
 
     const std::string chunk = "@" + (options.chunkName.empty() ? std::string("takari_lua_filter") : options.chunkName);
     if (loadTextOnlyBuffer(L, scriptSource, chunk.c_str()) != 0 ||
-        lua_pcall(L, 0, 0, 0) != 0) {
+        pcallWithTraceback(L, 0, 0) != 0) {
         const char* err = lua_tostring(L, -1);
         result.errorMessage = err ? err : "Lua filter load error";
         result.errorLine = parseLuaErrorLine(result.errorMessage);
@@ -2404,7 +2452,7 @@ LuaExecutionResult runLuaFilter(
     lua_rawgeti(L, LUA_REGISTRYINDEX, target->procRef);
     subsProxy.pushToLua(L);
     lua_newtable(L); // empty config table (or populated via config dialog if needed)
-    if (lua_pcall(L, 2, 0, 0) != 0) {
+    if (pcallWithTraceback(L, 2, 0) != 0) {
         const char* err = lua_tostring(L, -1);
         const std::string errStr = err ? err : "Lua filter runtime error";
         if (ctx.cancelled || errStr.find(kCancelSentinel) != std::string::npos) {
