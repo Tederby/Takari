@@ -356,7 +356,9 @@ void MainWindow::changeKaraokeTagType(core::KaraokeTagType tagType) {
     }
     if (m_karaokeSession.isActive() && m_karaokeTargetRow >= 0) {
         m_karaokeSession.setTagType(tagType);
-        m_timeline->updateKaraokeHud(m_karaokeSession);
+        if (m_timeline) {
+            m_timeline->updateKaraokeHud(m_karaokeSession);
+        }
         // Immediately rewrite active lyric's \k / \kf / \ko tags live!
         const auto* cur = m_model->eventAt(m_karaokeTargetRow);
         if (cur && (!core::parseKaraokeSyllables(cur->text).empty() || m_karaokeSession.tapCount() > 1)) {

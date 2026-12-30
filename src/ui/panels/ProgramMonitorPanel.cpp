@@ -1055,9 +1055,8 @@ void ProgramMonitorPanel::recomputeZoomForViewport() {
     const double aspect = static_cast<double>(std::max(1, m_videoWidth)) /
                           static_cast<double>(std::max(1, m_videoHeight));
     double fitW = vw;
-    double fitH = vw / aspect;
+    const double fitH = vw / aspect;
     if (fitH > vh) {
-        fitH = vh;
         fitW = vh * aspect;
     }
     const double dpr = std::max(1.0, m_viewportFrame ? m_viewportFrame->devicePixelRatioF() : 1.0);

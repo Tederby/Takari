@@ -452,7 +452,7 @@ void MainWindow::sortScriptByStartTime() {
     int prevDuplicateOrdinal = 0;
     auto sameEvent = [](const core::AssEvent& a, const core::AssEvent& b) {
         return a.type == b.type && a.layer == b.layer && a.start == b.start && a.end == b.end &&
-               a.style == b.style && a.name == b.name && a.marginL == b.marginL &&
+               a.style == b.style && a.actor == b.actor && a.marginL == b.marginL &&
                a.marginR == b.marginR && a.marginV == b.marginV && a.effect == b.effect &&
                a.text == b.text;
     };

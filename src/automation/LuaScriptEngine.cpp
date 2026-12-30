@@ -162,6 +162,11 @@ int luaSafeLoad(lua_State* L) {
     // Lua 5.1: load(func [, chunkname])
     // Lua 5.2 / LuaJIT: load(ld [, source [, mode [, env]]])
     // Enforce text-only mode ('t') so binary bytecode chunks can never bypass the sandbox.
+    const bool hasEnv = !lua_isnoneornil(L, 4);
+    if (hasEnv) {
+        luaL_checktype(L, 4, LUA_TTABLE);
+    }
+
     if (!lua_isnoneornil(L, 3)) {
         size_t modeLen = 0;
         const char* modeStr = luaL_checklstring(L, 3, &modeLen);
@@ -185,7 +190,7 @@ int luaSafeLoad(lua_State* L) {
         }
     } else if (lua_isfunction(L, 1)) {
         chunkName = luaL_optstring(L, 2, "=(load)");
-        constexpr size_t kMaxChunkBytes = 16u * 1024u * 1024u;
+        constexpr size_t kMaxChunkBytes = size_t{16} * 1024u * 1024u;
         while (true) {
             lua_pushvalue(L, 1);
             if (lua_pcall(L, 0, 1, 0) != 0) {
@@ -240,8 +245,7 @@ int luaSafeLoad(lua_State* L) {
         return 2;
     }
 
-    if (!lua_isnoneornil(L, 4)) {
-        luaL_checktype(L, 4, LUA_TTABLE);
+    if (hasEnv) {
         lua_pushvalue(L, 4);
         lua_setfenv(L, -2);
     }

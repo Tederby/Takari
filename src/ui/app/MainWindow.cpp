@@ -747,14 +747,17 @@ void MainWindow::setupDockWorkspace() {
             return;
         }
         m_playheadMs = ms;
-        m_timeline->setPlayheadMs(ms);
+        if (m_timeline) {
+            m_timeline->setPlayheadMs(ms);
+        }
         if (m_audioSyncWorkbench) {
             m_audioSyncWorkbench->setPlayheadMs(ms);
         }
         if (m_effectControls) {
             m_effectControls->setPlayheadMs(ms);
         }
-        if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs && ms >= m_loopOutMs && !m_programMonitor->isPaused()) {
+        if (m_loopInMs >= 0 && m_loopOutMs > m_loopInMs && ms >= m_loopOutMs &&
+            m_programMonitor && !m_programMonitor->isPaused()) {
             m_programMonitor->seekMs(m_loopInMs);
             return;
         }

@@ -1221,8 +1221,8 @@ private slots:
         VideoExportDialog rangeDlg(win.model()->document(), QStringLiteral("/tmp/demo.mp4"), 60000, &win);
         rangeDlg.setRenderRange(true, QStringLiteral("0:00:05.00"), QStringLiteral("0:00:15.00"));
         const QStringList rangeArgs = rangeDlg.buildFfmpegArguments(QStringLiteral("/tmp/sub.ass"));
-        const int ssIdx = rangeArgs.indexOf(QStringLiteral("-ss"));
-        const int iIdx = rangeArgs.indexOf(QStringLiteral("-i"));
+        const qsizetype ssIdx = rangeArgs.indexOf(QStringLiteral("-ss"));
+        const qsizetype iIdx = rangeArgs.indexOf(QStringLiteral("-i"));
         QVERIFY(ssIdx >= 0 && iIdx > ssIdx);
         QVERIFY(rangeArgs.contains(QStringLiteral("-copyts")));
 

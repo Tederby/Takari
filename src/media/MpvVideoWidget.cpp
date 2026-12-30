@@ -158,7 +158,10 @@ void MpvVideoWidget::cleanupMpv() {
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
     }
-    m_liveAssTempFile.reset();
+    for (auto& slot : m_liveAssTempFiles) {
+        slot.reset();
+    }
+    m_liveAssNextSlot = 0;
 }
 
 void* MpvVideoWidget::getProcAddress(void* /*ctx*/, const char* name) {

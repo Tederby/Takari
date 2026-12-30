@@ -33,7 +33,7 @@ bool MainWindow::isTextInputFocused() const {
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     auto* targetWidget = qobject_cast<QWidget*>(watched);
-    if (!targetWidget || (targetWidget != this && !isAncestorOf(targetWidget))) {
+    if (!targetWidget) {
         return QMainWindow::eventFilter(watched, event);
     }
 
