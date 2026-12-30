@@ -38,3 +38,5 @@ cmake --preset windows-ucrt64
 cmake --build --preset windows-ucrt64
 ctest --preset windows-ucrt64 --output-on-failure
 ```
+
+To run the full local verification pipeline (static checks, pure-core syntax check, configure, build, and `ctest`) on Windows in one command, or to build only `aegicut_core` via `-DAEGICUT_CORE_ONLY=ON`, see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).

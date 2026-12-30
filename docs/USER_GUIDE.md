@@ -1,8 +1,8 @@
 # Takari User Guide
 
-> **Verification pending:** this document predates [DOCS_GUIDELINE.md](DOCS_GUIDELINE.md) and has not had a full verification pass against the code yet (tracked as ROADMAP G0, task 5). Treat its claims as unverified until a grounding stamp replaces this note.
+> Verified against `d59bc01` (2026-12-30).
 
-Takari is a native subtitle and karaoke editor that combines full Aegisub `.ass`/`.ssa` fidelity with an Adobe Premiere Pro-inspired Non-Linear Editor (NLE) workflow.
+Takari is a native subtitle and karaoke editor supporting `.ass`/`.ssa` editing across timeline and subtitle grid views.
 
 ---
 
@@ -14,14 +14,14 @@ Takari is a native subtitle and karaoke editor that combines full Aegisub `.ass`
 - Unsaved edits are automatically backed up for crash recovery and offered for restore on next launch.
 
 ### Workspace Presets
-Switch workspaces from the centered **Workspace Switcher** bar in the top toolbar or via **Window → Workspaces**:
-1. **Subtitling** *(Default)* — Balanced layout for film, anime, and YouTube dialogue timing: Properties (left), Program Monitor (center), Subtitle Editor (right), and full-height tabbed **Timeline / Subtitle Grid** across the bottom.
-2. **Audio & Sync** — Universal precision audio-first workspace combining a high-resolution **Waveform / Vocal Spectrogram / Hybrid Overlay** stage with 4 modes: **Dialogue Sync** (Aegisub Audio Box++, keyframe snapping, VAD snap-to-speech, 2-point linear drift), **Word Sync** (YouTube/Reels/Podcast word-by-word captions), **Syllable / Karaoke** (MV/OP-ED Tap / Hold-to-Sing / Punch-In, Onset Pre-Split, Chorus Rhythm Clone, Kanji/Furigana Timer), and **Quick FX (Lua)** with live non-destructive preview.
-3. **Typesetting** — Enlarged Program Monitor with the **Visual Typesetting** toolbar automatically shown, paired with Properties + Subtitle Editor on the right and tabbed **Timeline / Subtitle Grid** below.
-4. **Lua & FX** — Dedicated Dual-Mode Lua Automation & FX Studio workspace: **Lua Library & Reactive Parameters** (left), **Program Monitor** with live non-destructive preview (center), **Lua Studio** (`Code Mode` IDE + `Visual Builder` pipeline + Console on the right), and tabbed **Timeline / Subtitle Grid** below.
-5. **Review & Export** — Dedicated finishing workspace combining the **QC Auditor** dock (left), **Export Hub** dock (right), and tabbed **Subtitle Grid / Timeline** below.
+Switch workspaces from the centered **Workspace Switcher** bar in the top toolbar, via **Window → Workspaces**, or with `Alt+Shift+1` through `Alt+Shift+5`:
+1. **Subtitling** *(Default, `Alt+Shift+1`)* — Properties (left), Program Monitor (center), Subtitle Editor (right), and full-width tabbed **Timeline / Subtitle Grid** across the bottom.
+2. **Typesetting** *(`Alt+Shift+2`)* — Enlarged Program Monitor with the **Visual Typesetting** tool rail expanded, stacked Properties and Subtitle Editor on the right, and tabbed **Timeline / Subtitle Grid** below.
+3. **Audio & Sync** *(`Alt+Shift+3`)* — Program Monitor paired with the **Audio & Sync** dock (Waveform / Vocal Spectrogram / Hybrid Overlay stage plus `Dialogue Sync` and `Timed Unit Sync` tabs) tabbed alongside Subtitle Editor, and **Timeline / Subtitle Grid** below.
+4. **Lua & FX** *(`Alt+Shift+4`)* — **Lua Library & Reactive Parameters** (left), **Program Monitor** with live non-destructive preview (center), **Lua Studio** (`Code Mode` editor + `Visual Builder` + Console on the right), and tabbed **Timeline / Subtitle Grid** below.
+5. **Review & Export** *(`Alt+Shift+5`)* — **QC Auditor** dock (left), Program Monitor (center), **Export Hub** dock (right), and tabbed **Subtitle Grid / Timeline** below.
 
-Each workspace remembers its custom dock sizes and visibility across sessions. Use **Window → Reset Current Workspace Layout** to restore defaults, or press **`` ` `` / `~`** to maximize/restore the panel currently under your mouse cursor.
+Each workspace remembers its custom dock sizes and visibility across sessions. A standalone dockable **Tools** panel (all 14 tools) is hidden by default and can be toggled from the **Window** menu. Use **Window → Reset Current Workspace Layout** to restore defaults, or press **`` ` `` / `~`** to maximize/restore the panel under the mouse cursor.
 
 ---
 
@@ -30,6 +30,8 @@ Each workspace remembers its custom dock sizes and visibility across sessions. U
 Takari enforces a **Strict Text Focus Guard**: while your cursor is inside a text box (Subtitle Editor, Grid Filter, SpinBox), single-letter shortcuts never hijack typing. Press **`Esc`** at any time to exit text input and return immediately to Timeline shortcut mode.
 
 ### Typing-Safe Global Shortcuts (Work Even While Typing)
+*(Applies to both profiles; sourced from `src/ui/app/KeymapRegistry.cpp` and `src/ui/app/MainWindowShortcuts.cpp`.)*
+
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+Space` | Play / Pause video without leaving the text box |
@@ -37,15 +39,18 @@ Takari enforces a **Strict Text Focus Guard**: while your cursor is inside a tex
 | `Tab` / `Shift+Tab` | Jump to Next / Previous subtitle |
 | `Ctrl+1` / `Ctrl+2` | Jump video playhead to active line Start / End |
 | `Ctrl+3` / `Ctrl+4` | Snap active line Start / End to current video frame |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) | Undo / Redo (routed to global document undo stack) |
+| `Ctrl+Shift+P` / `F1` | Open Command Palette |
 | `Esc` | Exit text input (or cancel active timeline drag / exit Karaoke Tap Mode) |
 
 ### Keymap Profiles (**Edit → Keymap Profile**)
-Choose between **Premiere Pro (Default)** and **Aegisub Classic** depending on your muscle memory:
+Choose between **Premiere Pro (Default)** and **Aegisub Classic** (`src/ui/app/KeymapRegistry.cpp`):
 
 | Key | Premiere Pro (Default) | Aegisub Classic |
 | :--- | :--- | :--- |
 | `S` | Toggle Magnetic Snapping | Play active selection |
+| `Alt+S` / `Shift+N` | *(unbound)* | Toggle Magnetic Snapping |
 | `Q` | Live Trim Start & Cut Previous Overlap | Play audio before start |
 | `W` | Live Trim End (discard right tail) | Play audio after end |
 | `G` | *(unbound)* | Commit & advance to next line |
@@ -74,8 +79,8 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** depending on y
 | `W` or `]` | Trim End to playhead (discard tail) |
 | `Ctrl+I` / `Ctrl+Shift+I` | Insert Subtitle at Playhead / Insert After Selected |
 | `Ctrl+D` | Duplicate selected line(s) |
-| `Del` / `Backspace` | Delete selected line(s) *(Backspace also undoes tap in Karaoke Mode or deletes selected marker)* |
-| `Shift+Del` | Ripple Delete selected line(s) |
+| `Del` / `;` / `Backspace` | Delete selected line(s) *(Backspace also undoes tap in Karaoke Mode or deletes selected marker)* |
+| `Shift+Del` / `'` | Ripple Delete selected line(s) |
 | `Shift+E` | Toggle Comment / Dialogue (Enable/Disable clip) |
 | `Alt+Left` / `Alt+Right` | Nudge selected line(s) left/right by 1 frame |
 | `Shift+Alt+Left` / `Shift+Alt+Right` | Nudge selected line(s) left/right by 5 frames |
@@ -86,16 +91,21 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** depending on y
 | `Ctrl+A` / `Ctrl+Shift+A` | Select All / Deselect All lines |
 | `Ctrl+F` / `Ctrl+H` | Focus Subtitle Grid Filter / Open Find & Replace |
 | `Ctrl+Shift+T` | Open Shift Times dialog |
-| `Ctrl+Shift+L` | Open LuaJIT Style & FX Scripts Studio |
-| `M` | Add Timeline Marker *(always dedicated to markers — never collides with Karaoke Tap)* |
+| `Ctrl+Shift+P` / `F1` | Open Command Palette |
+| `Alt+Shift+1`..`5` | Switch Workspace Preset (`Subtitling`, `Typesetting`, `Audio & Sync`, `Lua & FX`, `Review & Export`) |
+| `` ` `` / `~` | Maximize / Restore panel under mouse cursor |
+| `M` | Add Timeline Marker *(dedicated to markers — never collides with Karaoke Tap)* |
 | `T` / `Shift+T` | Tap Next Karaoke Syllable / Finalize Karaoke Line |
 | `Shift+M` / `Ctrl+Shift+M` | Jump to Next / Previous Marker |
 | `Ctrl+Alt+M` / `Ctrl+Alt+Shift+M` | Delete Marker at Playhead / Clear All Markers |
 
-### Timeline Tools & Zoom
+### Timeline, Visual Tools & Zoom
+*(Applies to both profiles; sourced from `src/ui/app/KeymapRegistry.cpp` and `src/ui/app/AppTool.hpp`.)*
+
 | Shortcut | Action |
 | :--- | :--- |
 | `V` / `A` / `Shift+A` / `B` / `N` / `C` / `U` / `H` / `Z` | Select / Track Select Forward / Track Select Backward / Ripple Edit / Rolling Edit / Razor / Slide / Hand / Zoom |
+| `P` / `Y` / `R` / `Shift+C` / `E` | Visual Position & Move / Visual Scale / Visual Rotate & Origin / Visual Rect Clip / Visual Eyedropper |
 | `=` (`+`) / `-` / `\` | Zoom In / Zoom Out / Zoom to Fit |
 | `Alt+Wheel` | Horizontal zoom anchored under mouse cursor *(over Track Header: resize track height)* |
 | `Wheel` / `Shift+Wheel` | Horizontal pan / 3x fast pan *(over A1 or Track Header: resize audio lane height)* |
@@ -112,7 +122,7 @@ When any Visual Typesetting tool is active in the Program Monitor (and not typin
 
 - **Multi-Layer & Overlap Sub-Lanes**: Subtitles are organized by ASS `Layer`. Overlapping clips on the same ASS layer automatically expand into clean non-overlapping visual sub-lanes without altering their ASS layer numbers.
 - **Track Headers**: Click a track label (`S1 L0`, `S2 L1`, …) to pin **Follow** to that track (click again to reset to default), toggle `[T]` Target (for `Ctrl+K`), `[L]` Lock, `[V]` Visibility, add empty tracks, or right-click to select all clips on a layer or delete empty tracks.
-- **Premiere Tool Palette**:
+- **Timeline Tool Strip & Tools Panel**: The Timeline header includes a 9-tool strip (secondary trim tools collapse into a menu at narrow widths), and **Window → Tools** opens a dockable 14-tool palette covering both timeline and visual tools:
   - **Select (`V`)**: Move clips across time and ASS layers, trim single or multi-selected clip edges, `Alt+Drag` to duplicate, or drag empty subtitle space for marquee multi-selection.
   - **Track Select Forward (`A`) & Track Select Backward (`Shift+A`)**: Click a clip to select it and all downstream (`A`) or upstream (`Shift+A`) clips across unlocked tracks (`Shift+Click` restricts to a single layer; `Alt+Click` temporarily flips direction).
   - **Ripple Edit (`B`)**: Drag a clip edge to trim it while automatically shifting downstream unlocked clips without gaps or overlaps (yellow preview + live delta HUD).
@@ -149,27 +159,26 @@ All visual gizmo drags preview live in `libmpv`/`libass`, support **persistent m
 
 ---
 
-## 5. Audio & Sync Workbench & Unified Lua FX
+## 5. Audio & Sync Workbench & Lua Automation
 
-Switch to the **Audio & Sync** workspace to access precision audio-first timing across Film/Anime dialogue, YouTube/Reels word captions, and MV/OP-ED karaoke — with all procedural FX unified on top of Takari's LuaJIT Automation 4 engine:
+Switch to the **Audio & Sync** workspace to access audio-first timing across dialogue, word-level captions, and karaoke:
 
-### Shared Precision Audio Focus Stage
-- Cycle visual modes between **Hybrid Overlay** (waveform over 64-bin vocal-band FFT spectrogram), **Waveform**, and **Vocal Spectrogram**; adjust vertical gain or zoom independently (`Alt+Wheel`).
-- Drag **Green (Start)** and **Red (End)** line handles with magnetic video keyframe snapping (magenta ticks), adjacent-line ghosts, VAD speech shading, and vocal onset guides.
-- Use instant RAM PCM bounded audition buttons (**Pre -500ms**, **Head +500ms**, **Play / Loop**, **Tail -500ms**, **Post +500ms**), playback speed (`1.0x` / `0.75x` / `0.5x`), and monitoring-only **Vocal EQ** (280Hz–3.6kHz band-pass) to hear consonants clearly over loud BGM.
+### Shared Audio Focus Stage
+- Switch visual modes between **Hybrid Overlay** (waveform over 64-bin vocal-band FFT spectrogram), **Waveform**, and **Vocal Spectrogram**; adjust vertical gain, spectrogram colormap, dB gain/floor, or zoom (`Alt+Wheel`).
+- Drag **Green (Start)** and **Red (End)** line handles with video keyframe snapping (magenta ticks), adjacent-line ghosts, VAD speech shading, and vocal onset guides.
+- Use RAM PCM bounded audition buttons (**Pre**, **Head**, **Play / Loop**, **Tail**, **Post**), playback speed (`1.0x` / `0.75x` / `0.5x`), and monitoring-only **Vocal EQ** (band-pass filter).
 
-### Timing Modes
-1. **Dialogue Sync**: 1-click Snap Start/End to Keyframe, quick Lead-In (`-80ms`) / Lead-Out (`+120ms`), Close Gap, **Snap to Speech (VAD)**, **2-Point Linear Drift Sync** (constant offset + framerate/CD-vs-MV drift in 1 atomic undo), and **Commit & Next**.
-2. **Word Sync (YouTube / Reels / Podcast)**: Single or batch **Auto-Word Split** (skipping already-timed lines), tap/hold/punch-in word timing, and 1-click jump to **Word Highlight FX**.
-3. **Syllable / Karaoke (MV / OP-ED / Furigana)**:
-   - Choose **Tap** (`T`), **Hold-to-Sing** (releasing `T` before a rest automatically inserts a silent `{\k}` blank), or **Punch-In** (re-tap a single syllable locally without erasing later timing).
-   - Direct manipulation on dividers & chips: `Shift+Drag` ripples downstream dividers, `Alt+Click` splits inline, `Ctrl+Click` merges, and Middle-click auditions a single syllable.
-   - **Onset Pre-Split** places initial dividers on detected vocal onsets; **Clone Chorus...** matches repeating chorus/verse lines (with audio cross-correlation shift & preview checklist); **Kanji Timer...** maps timed Kana/Romaji onto `kanji|furi` groups.
+### Workbench Tabs
+1. **Dialogue Sync**: Snap Start/End to Keyframe, Lead-In / Lead-Out, Close Gap, **Snap to Speech (VAD)**, **2-Point Linear Drift Sync**, and **Commit & Next**.
+2. **Timed Unit Sync (`Words | Syllables`)**:
+   - Switch between **Words** (auto word split) and **Syllables** (auto syllabify), and select **Tap** (`T`), **Hold-to-Sing** (releasing `T` inserts a silent `{\k}` blank), or **Punch-In** (re-tap a single unit without erasing later timing).
+   - Direct manipulation on dividers and chips: `Shift+Drag` ripples downstream dividers, `Alt+Click` splits inline, `Ctrl+Click` merges, and Middle-click auditions a single unit.
+   - Includes **Onset Pre-Split**, **Clone Chorus...**, **Kanji Timer...**, **Kara-Templater**, and a button to open the **Lua & FX** workspace.
 
-### Unified Quick FX (Lua) & Lua & FX Studio (`Ctrl+Shift+L`)
-- **Quick FX (Lua)** tab inside **Audio & Sync** runs the exact same Lua Automation 4 recipes and user `.lua` scripts (`scripts/karaoke/`, `scripts/fx/`), complete with embedded reactive `takari.params()` sliders, **Live Preview** while dragging `\k` dividers, **Before/After** toggle, **Apply Selected / Style / All**, **Revert FX** (`takari-lua:<id>`), **Kara-Templater**, and **Customize in Lua & FX →**.
-- **Audio-Reactive Lua API**: Scripts can query `takari.audio.rms(ms)`, `takari.audio.band(ms, "bass"|"mid"|"high"|"vocal")`, and `takari.audio.onsets(start_ms, end_ms)` to drive beat-reactive glow, scale, and particles automatically.
-- **Full Aegisub Automation 4 Parity**: Supports `subs` userdata (`append`, `insert`, `delete`, `deleterange`, `script_resolution`), `aegisub.register_macro`, `aegisub.register_filter`, `aegisub.text_extents`, `aegisub.dialog.display`, `aegisub.frame_from_ms`/`ms_from_frame`, `aegisub.keyframes`, `aegisub.parse_karaoke_data` (including `\kt`), `aegisub.re`, `unicode`, `utils`, `karaskel.lua`, and official `kara-templater.lua`.
+### Lua & FX Workspace (**Window → Workspaces → Lua & FX** or **Subtitle → Lua Studio & Automation...**)
+- Hosts **Lua Library & Reactive Parameters** (`takari.params()` controls, **Live Preview**, **Apply**, **Revert FX** via `takari-lua:<id>`) alongside **Lua Studio** (`Code Mode` editor, `Visual Builder`, and diagnostics console).
+- **Audio-Reactive Lua API**: Scripts can query `takari.audio.rms(ms)`, `takari.audio.band(ms, "bass"|"mid"|"high"|"vocal")`, and `takari.audio.onsets(start_ms, end_ms)`.
+- **Aegisub Automation 4 API**: Supports `subs` userdata (`append`, `insert`, `delete`, `deleterange`, `script_resolution`), `aegisub.register_macro`, `aegisub.register_filter`, `aegisub.text_extents`, `aegisub.dialog.display`, `aegisub.frame_from_ms`/`ms_from_frame`, `aegisub.keyframes`, `aegisub.parse_karaoke_data` (including `\kt`), `aegisub.re`, `unicode`, `utils`, `karaskel.lua`, and bundled `kara-templater.lua`.
 
 ---
 
@@ -180,20 +189,15 @@ Switch to the **Audio & Sync** workspace to access precision audio-first timing 
 - **Extract from MKV / MP4**: **File → Import → Extract Subtitle from Video (.mkv / .mp4)...** (or via Export Hub) probes embedded ASS, SSA, SRT, and WebVTT tracks via FFmpeg and loads the chosen track directly into the editor.
 - **Plain Text**: Import line-by-line `.txt` lyrics/transcripts via **File → Import**.
 
-### Sequence Track Targeting, Collision Modes & Audio Scrubbing
-- **Track-Targeted Follow**: Click any subtitle track header label (`S1 L0`, `S2 L1`, …) to pin **Follow** exclusively to that track (`Follow L0`). Click the same track header again to return to consistent default Follow (lowest non-hidden active track).
-- **Premiere-Style `Ctrl+K` Track Targeting**: When **Follow** is off, `Ctrl+K` slices clips spanning the playhead across all Targeted (`[T]`) unlocked tracks.
-- **Clip Collision Behavior** (**Sequence → Clip Collision Behavior**): Choose between **Move Colliding Clip to Another Track (Non-Destructive)** or **Overwrite & Trim Colliding Subtitles (Premiere Style)** when dragging clips into other clips.
-- **Full-Duration Zoom & Smooth Audio Scrub (`Shift+S`)**: Zoom out (`Alt+Scroll`, `-`, `\`, or dragging the zoom scrollbar handles) smoothly all the way to 100% of total video/audio duration. Enable **Audio Scrub** for low-latency PCM grain playback while dragging the playhead or stepping frames (`Left`/`Right`).
-
 ### Script Maintenance & QC
 - **Style Manager** (**Subtitle → Style Manager...**): Create, duplicate, edit, and delete `[V4+ Styles]` definitions.
-- **Script Properties & Resample** (**File → Script Properties & Resample...**): Edit `PlayResX`/`PlayResY` and resample coordinates/fonts/borders proportionally.
+- **Script Properties & Resample** (**File → Script Properties & Resample...**): Edit `PlayResX`/`PlayResY` and resample coordinates, fonts, and borders proportionally.
 - **Timing Tools** (**Subtitle → Shift Times...** / **Timing Post-Processor...**): Shift all or selected lines by milliseconds or video frames, or run the 3-stage Timing Post-Processor (Lead-in/out, Close Gaps, Keyframe Snapping).
-- **QC Auditor** (**Review** workspace): Live scan for errors/warnings (CPS, overlaps, invalid durations, missing styles) with click-to-jump navigation and 1-click **Auto-Clean**.
+- **Selection, Clipboard & Inspection** (**Subtitle** menu): **Select Lines...**, **Paste Lines Over...**, **Fonts Collector...**, **Attachments...**, **View Raw ASS Source...**, and **Script Statistics...**.
+- **QC Auditor** (**Review & Export** workspace): Scans for errors and warnings (CPS, overlaps, invalid durations, missing styles) with click-to-jump navigation and **Auto-Clean**.
 
 ### Exporting
-Available from **File → Export** or the **Export Hub** panel in the **Review** workspace:
+Available from **File → Export** or the **Export Hub** panel in the **Review & Export** workspace:
 - **Native `.ass`** (lossless)
 - **YouTube Stylish (`.ytt` / `.srv3`)** — TimedText v3 XML preserving style colors, outlines, alignment, and karaoke timing.
 - **SubRip (`.srt`)**, **WebVTT (`.vtt`)**, **YouTube SubViewer (`.sbv`)**, **Synchronized/Enhanced Lyrics (`.lrc`)**, **TTML / DFXP (`.ttml`)**, and **Plain Text (`.txt`)**.
