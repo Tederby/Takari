@@ -295,7 +295,6 @@ void LuaCodeHighlighter::highlightBlock(const QString& text) {
         const qsizetype closeEnd = closeIdx + 2 + level;
         setFormat(0, static_cast<int>(closeEnd), commentFmt);
         i = closeEnd;
-        state = kStateNormal;
     } else if (state >= kStateLongStringBase) {
         const int level = state - kStateLongStringBase;
         const qsizetype closeIdx = findLongBracketClose(text, 0, level);
@@ -309,7 +308,6 @@ void LuaCodeHighlighter::highlightBlock(const QString& text) {
         setFormat(0, static_cast<int>(closeEnd), strFmt);
         highlightAssInStringRange(0, closeIdx, true);
         i = closeEnd;
-        state = kStateNormal;
     }
 
     const auto& keywords = luaKeywords();

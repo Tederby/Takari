@@ -443,9 +443,7 @@ void RawAssEditorPanel::updateContextStrip() {
     }
 
     if (m_showRef) {
-        if (!m_model || m_activeRow <= 0) {
-            m_prevLineText = QStringLiteral("Prev: —");
-        } else if (const auto* prev = m_model->eventAt(m_activeRow - 1)) {
+        if (const auto* prev = (m_model && m_activeRow > 0) ? m_model->eventAt(m_activeRow - 1) : nullptr) {
             const QString prevText = QString::fromStdString(prev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral(" / "));
             m_prevLineText = QStringLiteral("Prev #%1: %2")
                                  .arg(m_activeRow)
