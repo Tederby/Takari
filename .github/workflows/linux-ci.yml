@@ -1,0 +1,97 @@
+name: Linux CI (Debug, ASan/UBSan & clang-tidy)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  linux-debug-and-tidy:
+    name: Linux Debug + clang-tidy
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            clang-tidy \
+            qt6-base-dev \
+            qt6-svg-dev \
+            libgl1-mesa-dev \
+            libass-dev \
+            libmpv-dev \
+            libavformat-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev \
+            libswresample-dev \
+            libluajit-5.1-dev \
+            libgtest-dev
+
+      - name: Configure CMake (linux-debug)
+        run: cmake --preset linux-debug
+
+      - name: Build (linux-debug)
+        run: cmake --build --preset linux-debug
+
+      - name: Run CTest (offscreen, linux-debug)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --preset linux-debug --output-on-failure
+
+      - name: Run clang-tidy
+        run: |
+          set -euo pipefail
+          printf '%s\0' src/core/*.cpp src/media/*.cpp src/automation/*.cpp src/ui/*/*.cpp \
+            | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p build/linux-debug
+
+  linux-asan:
+    name: Linux ASan + UBSan
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            qt6-svg-dev \
+            libgl1-mesa-dev \
+            libass-dev \
+            libmpv-dev \
+            libavformat-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev \
+            libswresample-dev \
+            libluajit-5.1-dev \
+            libgtest-dev
+
+      - name: Configure CMake (linux-asan)
+        run: cmake --preset linux-asan
+
+      - name: Build (linux-asan)
+        run: cmake --build --preset linux-asan
+
+      - name: Run CTest (offscreen, linux-asan)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --preset linux-asan --output-on-failure
