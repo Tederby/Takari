@@ -384,6 +384,7 @@ void MainWindow::loadSessionSettings() {
     setAudioScrubbingEnabled(savedScrub);
     const int64_t savedDur = settings.value(QStringLiteral("timing/defaultDurationMs"), 3000).toLongLong();
     m_defaultLineDurationMs = std::clamp<int64_t>(savedDur, 100, 3'600'000);
+    setAutoPlayNextOnCommit(settings.value(QStringLiteral("timing/autoPlayNextOnCommit"), false).toBool());
     const QString savedCol = settings.value(QStringLiteral("timeline/collisionMode"), QStringLiteral("move_track")).toString();
     setClipCollisionMode(
         savedCol == QLatin1String("overwrite")
@@ -402,6 +403,7 @@ void MainWindow::saveSessionSettings() const {
     settings.setValue(QStringLiteral("workspaces/active"), workspacePresetKey(m_workspace));
     settings.setValue(QStringLiteral("files/recent"), m_recentFiles);
     settings.setValue(QStringLiteral("timing/defaultDurationMs"), static_cast<qlonglong>(m_defaultLineDurationMs));
+    settings.setValue(QStringLiteral("timing/autoPlayNextOnCommit"), m_autoPlayNextOnCommit);
     saveWorkspaceState();
 }
 

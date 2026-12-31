@@ -117,6 +117,9 @@ public:
     void scrubAudioAtMs(int64_t ms, int burstMs = 70);
     void playAudioSliceMs(int64_t startMs, int64_t endMs);
     void stopAudioSlice();
+    [[nodiscard]] int64_t lastAudioSliceStartMs() const noexcept { return m_lastAudioSliceStartMs; }
+    [[nodiscard]] int64_t lastAudioSliceEndMs() const noexcept { return m_lastAudioSliceEndMs; }
+    [[nodiscard]] int audioSlicePlayCount() const noexcept { return m_audioSlicePlayCount; }
     void setVocalFocusEnabled(bool enabled);
     [[nodiscard]] bool isVocalFocusEnabled() const noexcept;
     void stepFrames(int delta);
@@ -219,6 +222,9 @@ private:
     QLabel* m_subtitleOverlayLabel{nullptr};
     media::MpvVideoWidget* m_videoWidget{nullptr};
     media::AudioScrubEngine m_scrubEngine;
+    int64_t m_lastAudioSliceStartMs{-1};
+    int64_t m_lastAudioSliceEndMs{-1};
+    int m_audioSlicePlayCount{0};
     MonitorScrubBar* m_scrubBar{nullptr};
     QLineEdit* m_timecodeEdit{nullptr};
     QPushButton* m_playButton{nullptr};

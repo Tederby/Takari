@@ -1150,6 +1150,9 @@ void ProgramMonitorPanel::playAudioSliceMs(int64_t startMs, int64_t endMs) {
     if (endMs <= startMs) {
         return;
     }
+    m_lastAudioSliceStartMs = startMs;
+    m_lastAudioSliceEndMs = endMs;
+    ++m_audioSlicePlayCount;
     // Prefer zero-latency RAM PCM playback only at 1.0x without Vocal Focus EQ;
     // otherwise route through libmpv so Vocal Focus EQ and custom playback speed apply accurately.
     const bool needsMpvProcessing =

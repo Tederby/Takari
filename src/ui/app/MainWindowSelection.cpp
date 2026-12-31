@@ -65,6 +65,21 @@ void MainWindow::setDefaultLineDurationMs(int64_t durationMs) {
     }
 }
 
+void MainWindow::setAutoPlayNextOnCommit(bool enabled) {
+    if (m_autoPlayNextOnCommit == enabled) {
+        return;
+    }
+    m_autoPlayNextOnCommit = enabled;
+    if (m_autoPlayNextOnCommitAct) {
+        const QSignalBlocker b(m_autoPlayNextOnCommitAct);
+        m_autoPlayNextOnCommitAct->setChecked(enabled);
+    }
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(QStringLiteral("timing/autoPlayNextOnCommit"), m_autoPlayNextOnCommit);
+    }
+}
+
 void MainWindow::selectNextSubtitle(bool keepTextFocus) {
     const int n = m_model->rowCount();
     if (n <= 0) {
@@ -133,6 +148,76 @@ void MainWindow::selectNextOrCreateSubtitle(bool keepTextFocus) {
             m_timeline->ensureTimeVisible(ev->start.milliseconds());
         }
         if (m_programMonitor && m_programMonitor->isPaused()) {
+            setPlayheadMs(ev->start.milliseconds());
+        }
+    }
+    if (keepTextFocus && m_rawAssEditor) {
+        m_rawAssEditor->focusTextEditor(true);
+    }
+}
+
+void MainWindow::commitTimingAndAdvance(bool keepTextFocus) {
+    if (!m_model || !m_undoStack) {
+        return;
+    }
+    const int n = m_model->rowCount();
+    if (n <= 0) {
+        insertLineAtPlayhead();
+        return;
+    }
+
+    const int cur = currentGridSourceRow();
+    int targetRow = 0;
+    if (cur < 0) {
+        targetRow = 0;
+    } else if (cur < n - 1) {
+        targetRow = cur + 1;
+        const auto* prev = m_model->eventAt(cur);
+        const auto* next = m_model->eventAt(targetRow);
+        // Aegisub AudioTimingControllerDialogue::Next() condition:
+        // If next line exists with End == 0 (untimed), initialize start = prev.end, end = prev.end + defaultDuration.
+        if (prev && next && next->end.milliseconds() == 0) {
+            core::AssEvent updated = *next;
+            updated.start = prev->end;
+            updated.end = prev->end + m_defaultLineDurationMs;
+            m_undoStack->push(new EditEventCommand(
+                m_model,
+                targetRow,
+                *next,
+                updated,
+                QStringLiteral("Initialize Line Timing")
+            ));
+        }
+    } else {
+        // Last line: G2 grid/line/next/create semantics
+        core::AssEvent newline;
+        if (const auto* prev = m_model->eventAt(cur)) {
+            newline.start = prev->end;
+            newline.end = prev->end + m_defaultLineDurationMs;
+            newline.style = prev->style;
+            newline.layer = prev->layer;
+        } else {
+            newline.start = core::AssTime(0);
+            newline.end = core::AssTime(m_defaultLineDurationMs);
+        }
+        const int insertAt = cur + 1;
+        m_undoStack->push(new InsertEventCommand(
+            m_model,
+            insertAt,
+            newline,
+            QStringLiteral("Line Insertion")
+        ));
+        targetRow = insertAt;
+    }
+
+    selectRow(targetRow);
+    if (const auto* ev = m_model->eventAt(targetRow)) {
+        if (m_timeline) {
+            m_timeline->ensureTimeVisible(ev->start.milliseconds());
+        }
+        if (m_autoPlayNextOnCommit) {
+            auditionActiveLineSlice(2, false);
+        } else if (m_programMonitor && m_programMonitor->isPaused()) {
             setPlayheadMs(ev->start.milliseconds());
         }
     }

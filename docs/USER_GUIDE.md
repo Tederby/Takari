@@ -34,6 +34,12 @@ Takari enforces a **Strict Text Focus Guard**: while your cursor is inside a tex
 2. Type dialogue text and press **`Enter`** (`grid/line/next/create`). On a middle line, Takari moves to the next line; on the last line, it appends a new line with `Start = previous End`, `End = previous End + default duration` (default 3000 ms, persisted in `timing/defaultDurationMs`), and the same Style.
 3. Both the Subtitle Grid and the Timeline select and scroll to the new active line while focus stays in the Subtitle Editor. Press **`Shift+Enter`** to insert a hard line break (`\N`) without advancing. Undoing once (`Ctrl+Z`) reverts the line insertion separately from text edits.
 
+### Timing Loop (Grid & Timeline)
+- **Grid / Playhead Path:** Set Start with **`Ctrl+3`** (`time/snap/start_video`) and End with **`Ctrl+4`** (`time/snap/end_video`), then press **`G`** (or **`Ctrl+G`** while typing) to run `audio/commit`. On the last line, `audio/commit` creates the next line; when the next line exists with `End == 0` (untimed), it initializes `Start = previous End` and `End = previous End + default duration`; when the next line is already timed, its timing stays unchanged. Enable **Subtitle → Auto-Play Next Line on Commit** (`timing/autoPlayNextOnCommit`, off by default) to audition each newly active line automatically.
+- **Timeline Live-Cut Path:** Stretch a clip across the speech segment, then use **`Q`** (`time/trim/start`), **`Ctrl+K`** (`edit/line/split/playhead`), and **`W`** (`time/trim/end`) at the playhead during playback.
+- **Scene, Keyframe & Continuous Snapping:** Press **`Ctrl+5`** (`time/snap/scene`) to snap selected line(s) to surrounding video keyframes, **`Ctrl+6`** / **`Ctrl+7`** to snap Start/End to the nearest keyframe, and **`Ctrl+8`** / **`Ctrl+9`** (`time/continuous/start`, `time/continuous/end`) to adjoin adjacent lines.
+- **Focus-Safe Re-Listen:** Press **`F3`** (Before Start), **`F4`** (Begin/Head), **`F5`** (Active Line), **`F6`** (End/Tail), **`F7`** (After End), or **`F8`** (Active Selection) at any time—including while typing in the Subtitle Editor—without losing text focus or cursor position.
+
 ### Typing-Safe Global Shortcuts (Work Even While Typing)
 *(Applies to both profiles; sourced from `src/ui/app/KeymapRegistry.cpp` and `src/ui/app/MainWindowShortcuts.cpp`.)*
 
@@ -42,10 +48,16 @@ Takari enforces a **Strict Text Focus Guard**: while your cursor is inside a tex
 | `Enter` *(in Subtitle Editor)* | Commit current subtitle, advance to next line, or create a new line at the end (`grid/line/next/create`, keeps text focus) |
 | `Shift+Enter` *(in Subtitle Editor)* | Insert ASS hard line break (`\N`) without advancing |
 | `Ctrl+Enter` | Alias for `grid/line/next/create` (advance or create at end, keeps text focus) |
+| `Ctrl+G` | Commit timing and advance to next line (`audio/commit`, initializes untimed next line or creates at end) |
 | `Ctrl+Space` | Play / Pause video without leaving the text box |
+| `F3` / `F4` / `F5` / `F6` / `F7` | Re-listen: Play Before Start / Begin / Active Line / End / After End (1 key, preserves text focus) |
+| `F8` | Re-listen: Play Active Selection (`audio/play/selection`, preserves text focus) |
 | `Tab` / `Shift+Tab` | Jump to Next / Previous subtitle |
 | `Ctrl+1` / `Ctrl+2` | Jump video playhead to active line Start / End |
-| `Ctrl+3` / `Ctrl+4` | Snap active line Start / End to current video frame |
+| `Ctrl+3` / `Ctrl+4` | Snap active/selected line Start / End to current video frame (`time/snap/start_video`, `time/snap/end_video`) |
+| `Ctrl+5` | Snap selected line(s) to surrounding video keyframes (`time/snap/scene`) |
+| `Ctrl+6` / `Ctrl+7` | Snap active line Start / End to nearest keyframe (`time/snap/start_keyframe`, `time/snap/end_keyframe`) |
+| `Ctrl+8` / `Ctrl+9` | Make times continuous: Change Start to previous End / Change End to next Start (`time/continuous/start`, `time/continuous/end`) |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) | Undo / Redo (routed to global document undo stack) |
 | `Ctrl+Shift+P` / `F1` | Open Command Palette |
@@ -56,11 +68,11 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** (`src/ui/app/K
 
 | Key | Premiere Pro (Default) | Aegisub Classic |
 | :--- | :--- | :--- |
-| `S` | Toggle Magnetic Snapping | Play active selection |
+| `S` | Toggle Magnetic Snapping | Play active selection (`F8` also works in both profiles) |
 | `Alt+S` / `Shift+N` | *(unbound)* | Toggle Magnetic Snapping |
-| `Q` | Live Trim Start & Cut Previous Overlap | Play audio before start |
-| `W` | Live Trim End (discard right tail) | Play audio after end |
-| `G` | *(unbound)* | Commit & advance to next line |
+| `Q` | Live Trim Start & Cut Previous Overlap | Play audio before start (`F3` also works in both profiles) |
+| `W` | Live Trim End (discard right tail) | Play audio after end (`F7` also works in both profiles) |
+| `G` | Commit timing & advance to next line (`audio/commit`, `Ctrl+G` while typing) | Commit timing & advance to next line (`audio/commit`, `Ctrl+G` while typing) |
 | `[` / `]` | Live Trim Start / Live Trim End | Live Trim Start / Live Trim End |
 
 ### Playback, Shuttle & Navigation (Outside Text Input)

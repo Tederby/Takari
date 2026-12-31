@@ -790,14 +790,15 @@ void MainWindow::applySmartOnsetPreSplit(bool batchSelected) {
 void MainWindow::snapActiveLineToKeyframe(bool snapEnd) {
     const int row = currentGridSourceRow();
     const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
-    if (!orig || m_keyframeTimesMs.empty()) {
+    const auto keyframes = effectiveKeyframesMs();
+    if (!orig || keyframes.empty()) {
         statusBar()->showMessage(QStringLiteral("No video keyframes available to snap"), 2000);
         return;
     }
     const int64_t refMs = snapEnd ? orig->end.milliseconds() : orig->start.milliseconds();
     int64_t bestKf = -1;
     int64_t bestDist = 450;
-    for (const int64_t kf : m_keyframeTimesMs) {
+    for (const int64_t kf : keyframes) {
         const int64_t d = std::abs(kf - refMs);
         if (d < bestDist) {
             bestDist = d;

@@ -631,8 +631,8 @@ void MainWindow::setupDockWorkspace() {
     });
 
     // Dialogue Sync actions
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapStartToKeyframeRequested, this, [this]() { snapActiveLineToKeyframe(false); });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapEndToKeyframeRequested, this, [this]() { snapActiveLineToKeyframe(true); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapStartToKeyframeRequested, this, [this]() { dispatchCommand("time/snap/start_keyframe"); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapEndToKeyframeRequested, this, [this]() { dispatchCommand("time/snap/end_keyframe"); });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::applyLeadInRequested, this, [this](int ms) { applyQuickLeadInOut(false, ms); });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::applyLeadOutRequested, this, [this](int ms) { applyQuickLeadInOut(true, ms); });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::closeAdjacentGapRequested, this, &MainWindow::closeActiveAdjacentGap);
@@ -1162,10 +1162,18 @@ std::vector<CommandPaletteItem> MainWindow::buildCommandPaletteItems() {
         {ShortcutAction::VideoJumpEnd, "jump_line_end", "Jump Video to Line End"},
         {ShortcutAction::SnapStartToVideo, "snap_start_video", "Snap Start to Video Frame"},
         {ShortcutAction::SnapEndToVideo, "snap_end_video", "Snap End to Video Frame"},
-        {ShortcutAction::AegisubPlaySelection, "aeg_play_sel", "Aegisub: Play Selection"},
-        {ShortcutAction::AegisubPlayBeforeStart, "aeg_play_before", "Aegisub: Play Before Start"},
-        {ShortcutAction::AegisubPlayAfterEnd, "aeg_play_after", "Aegisub: Play After End"},
-        {ShortcutAction::AegisubCommitAndNext, "aeg_commit_next", "Aegisub: Commit and Next"},
+        {ShortcutAction::SnapToScene, "snap_scene", "Snap Selected to Scene (Keyframes)"},
+        {ShortcutAction::SnapStartToKeyframe, "snap_start_kf", "Snap Start to Nearest Keyframe"},
+        {ShortcutAction::SnapEndToKeyframe, "snap_end_kf", "Snap End to Nearest Keyframe"},
+        {ShortcutAction::MakeContinuousStart, "continuous_start", "Make Times Continuous (Change Start)"},
+        {ShortcutAction::MakeContinuousEnd, "continuous_end", "Make Times Continuous (Change End)"},
+        {ShortcutAction::PlayActiveLine, "play_active_line", "Re-Listen: Play Active Line"},
+        {ShortcutAction::PlaySelectionBegin, "play_sel_begin", "Re-Listen: Play Selection Begin (Head)"},
+        {ShortcutAction::PlaySelectionEnd, "play_sel_end", "Re-Listen: Play Selection End (Tail)"},
+        {ShortcutAction::AegisubPlaySelection, "aeg_play_sel", "Re-Listen: Play Active Selection"},
+        {ShortcutAction::AegisubPlayBeforeStart, "aeg_play_before", "Re-Listen: Play Before Start"},
+        {ShortcutAction::AegisubPlayAfterEnd, "aeg_play_after", "Re-Listen: Play After End"},
+        {ShortcutAction::AegisubCommitAndNext, "aeg_commit_next", "Commit Timing & Next Line"},
     };
     for (const auto& sc : shortcutEntries) {
         const ShortcutAction action = sc.action;
@@ -1285,10 +1293,10 @@ void MainWindow::registerCoreCommands() {
     reg("video/jump/end", "Jump Video to Line End", "Playback", "Ctrl+2", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->jumpVideoToLineBoundary(true);
     });
-    reg("audio/play/line", "Play Active Line", "Audio", "R", [](CommandContext& ctx) {
+    reg("audio/play/line", "Play Active Line", "Audio", "F5", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->auditionActiveLineSlice(2, false);
     });
-    reg("audio/play/selection", "Play Active Selection", "Audio", "S", [](CommandContext& ctx) {
+    reg("audio/play/selection", "Play Active Selection", "Audio", "F8", [](CommandContext& ctx) {
         if (!ctx.window || !ctx.model || !ctx.selection) return;
         const int row = ctx.selection->activeRow();
         if (const auto* ev = ctx.model->eventAt(row)) {
@@ -1306,16 +1314,16 @@ void MainWindow::registerCoreCommands() {
             }
         }
     });
-    reg("audio/play/selection/before", "Play Before Start", "Audio", "Q", [](CommandContext& ctx) {
+    reg("audio/play/selection/before", "Play Before Start", "Audio", "F3", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->auditionActiveLineSlice(0, false);
     });
-    reg("audio/play/selection/after", "Play After End", "Audio", "W", [](CommandContext& ctx) {
+    reg("audio/play/selection/after", "Play After End", "Audio", "F7", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->auditionActiveLineSlice(4, false);
     });
-    reg("audio/play/selection/begin", "Play Selection Begin", "Audio", "E", [](CommandContext& ctx) {
+    reg("audio/play/selection/begin", "Play Selection Begin", "Audio", "F4", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->auditionActiveLineSlice(1, false);
     });
-    reg("audio/play/selection/end", "Play Selection End", "Audio", "D", [](CommandContext& ctx) {
+    reg("audio/play/selection/end", "Play Selection End", "Audio", "F6", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->auditionActiveLineSlice(3, false);
     });
 
@@ -1375,7 +1383,28 @@ void MainWindow::registerCoreCommands() {
 
     // Timing, Trim, Snap & Nudge (G3)
     reg("audio/commit", "Commit Timing & Next Line", "Timing", "G", [](CommandContext& ctx) {
-        if (ctx.window) ctx.window->selectNextSubtitle(false);
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->commitTimingAndAdvance(keepFocus);
+    });
+    reg("time/next", "Next Line (Timing)", "Timing", "Tab", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->selectNextSubtitle(keepFocus);
+    });
+    reg("time/prev", "Previous Line (Timing)", "Timing", "Shift+Tab", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->selectPreviousSubtitle(keepFocus);
     });
     reg("time/trim/start", "Trim Start at Playhead", "Timing", "Q", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->liveTrimStartAtPlayhead();
@@ -1388,6 +1417,21 @@ void MainWindow::registerCoreCommands() {
     });
     reg("time/snap/end_video", "Snap End to Video Frame", "Timing", "Ctrl+4", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->snapLineBoundaryToPlayhead(true);
+    });
+    reg("time/snap/scene", "Snap to Scene (Keyframes)", "Timing", "Ctrl+5", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->snapSelectedToScene();
+    });
+    reg("time/snap/start_keyframe", "Snap Start to Nearest Keyframe", "Timing", "Ctrl+6", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->snapActiveLineToKeyframe(false);
+    });
+    reg("time/snap/end_keyframe", "Snap End to Nearest Keyframe", "Timing", "Ctrl+7", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->snapActiveLineToKeyframe(true);
+    });
+    reg("time/continuous/start", "Make Times Continuous (Change Start)", "Timing", "Ctrl+8", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->makeTimingContinuous(true);
+    });
+    reg("time/continuous/end", "Make Times Continuous (Change End)", "Timing", "Ctrl+9", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->makeTimingContinuous(false);
     });
     reg("time/nudge/left_1", "Nudge Left 1 Frame", "Timing", "Alt+Left", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->nudgeSelectedLines(-1);

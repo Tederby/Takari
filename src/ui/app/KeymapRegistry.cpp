@@ -57,6 +57,14 @@ void KeymapRegistry::rebuildBindings() {
     m_hints[static_cast<int>(ShortcutAction::VideoJumpEnd)] = QStringLiteral("Ctrl+2");
     m_hints[static_cast<int>(ShortcutAction::SnapStartToVideo)] = QStringLiteral("Ctrl+3");
     m_hints[static_cast<int>(ShortcutAction::SnapEndToVideo)] = QStringLiteral("Ctrl+4");
+    m_hints[static_cast<int>(ShortcutAction::SnapToScene)] = QStringLiteral("Ctrl+5");
+    m_hints[static_cast<int>(ShortcutAction::SnapStartToKeyframe)] = QStringLiteral("Ctrl+6");
+    m_hints[static_cast<int>(ShortcutAction::SnapEndToKeyframe)] = QStringLiteral("Ctrl+7");
+    m_hints[static_cast<int>(ShortcutAction::MakeContinuousStart)] = QStringLiteral("Ctrl+8");
+    m_hints[static_cast<int>(ShortcutAction::MakeContinuousEnd)] = QStringLiteral("Ctrl+9");
+    m_hints[static_cast<int>(ShortcutAction::PlaySelectionBegin)] = QStringLiteral("F4");
+    m_hints[static_cast<int>(ShortcutAction::PlayActiveLine)] = QStringLiteral("F5");
+    m_hints[static_cast<int>(ShortcutAction::PlaySelectionEnd)] = QStringLiteral("F6");
     m_hints[static_cast<int>(ShortcutAction::RippleDelete)] = QStringLiteral("Shift+Del");
     m_hints[static_cast<int>(ShortcutAction::ToolSelect)] = QStringLiteral("V");
     m_hints[static_cast<int>(ShortcutAction::ToolTrackSelect)] = QStringLiteral("A");
@@ -89,14 +97,18 @@ void KeymapRegistry::rebuildBindings() {
         m_hints[static_cast<int>(ShortcutAction::TrimStart)] = QStringLiteral("[");
         m_hints[static_cast<int>(ShortcutAction::TrimEnd)] = QStringLiteral("]");
         m_hints[static_cast<int>(ShortcutAction::ToggleSnap)] = QStringLiteral("Alt+S / Shift+N");
-        m_hints[static_cast<int>(ShortcutAction::AegisubPlaySelection)] = QStringLiteral("S");
-        m_hints[static_cast<int>(ShortcutAction::AegisubPlayBeforeStart)] = QStringLiteral("Q");
-        m_hints[static_cast<int>(ShortcutAction::AegisubPlayAfterEnd)] = QStringLiteral("W");
-        m_hints[static_cast<int>(ShortcutAction::AegisubCommitAndNext)] = QStringLiteral("G");
+        m_hints[static_cast<int>(ShortcutAction::AegisubPlaySelection)] = QStringLiteral("S / F8");
+        m_hints[static_cast<int>(ShortcutAction::AegisubPlayBeforeStart)] = QStringLiteral("Q / F3");
+        m_hints[static_cast<int>(ShortcutAction::AegisubPlayAfterEnd)] = QStringLiteral("W / F7");
+        m_hints[static_cast<int>(ShortcutAction::AegisubCommitAndNext)] = QStringLiteral("G / Ctrl+G");
     } else {
         m_hints[static_cast<int>(ShortcutAction::TrimStart)] = QStringLiteral("Q / [");
         m_hints[static_cast<int>(ShortcutAction::TrimEnd)] = QStringLiteral("W / ]");
         m_hints[static_cast<int>(ShortcutAction::ToggleSnap)] = QStringLiteral("S");
+        m_hints[static_cast<int>(ShortcutAction::AegisubPlayBeforeStart)] = QStringLiteral("F3");
+        m_hints[static_cast<int>(ShortcutAction::AegisubPlayAfterEnd)] = QStringLiteral("F7");
+        m_hints[static_cast<int>(ShortcutAction::AegisubPlaySelection)] = QStringLiteral("F8");
+        m_hints[static_cast<int>(ShortcutAction::AegisubCommitAndNext)] = QStringLiteral("G / Ctrl+G");
     }
 }
 
@@ -121,8 +133,26 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
     const bool hasAlt = (mods & Qt::AltModifier) != 0;
     const bool hasShift = (mods & Qt::ShiftModifier) != 0;
 
-    // 1. Modifier-safe global shortcuts that work EVEN while typing in text boxes
-    //    (refs/premiere-to-aegisub-ux-bridge.md §3 & §4.3)
+    // 1. Typing-safe global shortcuts that work EVEN while typing in text boxes
+    //    (G3 1-key F3..F8 re-listen without modifiers so Alt+F4 is never intercepted)
+    if (!hasCtrl && !hasAlt && !hasShift) {
+        switch (key) {
+            case Qt::Key_F3:
+                return ShortcutAction::AegisubPlayBeforeStart;
+            case Qt::Key_F4:
+                return ShortcutAction::PlaySelectionBegin;
+            case Qt::Key_F5:
+                return ShortcutAction::PlayActiveLine;
+            case Qt::Key_F6:
+                return ShortcutAction::PlaySelectionEnd;
+            case Qt::Key_F7:
+                return ShortcutAction::AegisubPlayAfterEnd;
+            case Qt::Key_F8:
+                return ShortcutAction::AegisubPlaySelection;
+            default:
+                break;
+        }
+    }
     if (hasCtrl && !hasAlt && !hasShift) {
         switch (key) {
             case Qt::Key_Space:
@@ -130,6 +160,8 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
             case Qt::Key_Return:
             case Qt::Key_Enter:
                 return ShortcutAction::CommitAndNextWhileTyping;
+            case Qt::Key_G:
+                return ShortcutAction::AegisubCommitAndNext;
             case Qt::Key_1:
                 return ShortcutAction::VideoJumpStart;
             case Qt::Key_2:
@@ -138,6 +170,16 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
                 return ShortcutAction::SnapStartToVideo;
             case Qt::Key_4:
                 return ShortcutAction::SnapEndToVideo;
+            case Qt::Key_5:
+                return ShortcutAction::SnapToScene;
+            case Qt::Key_6:
+                return ShortcutAction::SnapStartToKeyframe;
+            case Qt::Key_7:
+                return ShortcutAction::SnapEndToKeyframe;
+            case Qt::Key_8:
+                return ShortcutAction::MakeContinuousStart;
+            case Qt::Key_9:
+                return ShortcutAction::MakeContinuousEnd;
             default:
                 break;
         }
@@ -242,7 +284,7 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
         }
     }
 
-    // 6. Profile-specific single-key collision resolution (S, Q, W, G)
+    // 6. Profile-specific single-key collision resolution (S, Q, W)
     if (m_profile == KeymapProfile::AegisubClassic) {
         switch (key) {
             case Qt::Key_S:
@@ -251,8 +293,6 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
                 return ShortcutAction::AegisubPlayBeforeStart;
             case Qt::Key_W:
                 return ShortcutAction::AegisubPlayAfterEnd;
-            case Qt::Key_G:
-                return ShortcutAction::AegisubCommitAndNext;
             default:
                 break;
         }
@@ -271,6 +311,8 @@ std::optional<ShortcutAction> KeymapRegistry::resolve(
 
     // 7. Shared single-key NLE shortcuts
     switch (key) {
+        case Qt::Key_G:
+            return ShortcutAction::AegisubCommitAndNext;
         case Qt::Key_Space:
             return ShortcutAction::PlayPause;
         case Qt::Key_J:

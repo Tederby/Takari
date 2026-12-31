@@ -180,29 +180,268 @@ void MainWindow::jumpVideoToLineBoundary(bool toEnd) {
     );
 }
 
+std::vector<int64_t> MainWindow::effectiveKeyframesMs() const {
+    if (!m_keyframeTimesMs.empty()) {
+        return m_keyframeTimesMs;
+    }
+    if (m_programMonitor && m_programMonitor->videoWidget()) {
+        return m_programMonitor->videoWidget()->frameTimeIndex().keyframeTimesMs();
+    }
+    return {};
+}
+
 void MainWindow::snapLineBoundaryToPlayhead(bool snapEnd) {
-    const int row = currentGridSourceRow();
-    const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
-    if (!orig) {
+    if (!m_model || !m_undoStack) {
         return;
     }
-    core::AssEvent updated = *orig;
-    if (snapEnd) {
-        updated.end = core::AssTime(std::max<int64_t>(orig->start.milliseconds() + 10, m_playheadMs));
+    std::vector<int> rows = selectedRows();
+    if (rows.empty()) {
+        const int active = currentGridSourceRow();
+        if (active >= 0) {
+            rows.push_back(active);
+        }
+    }
+    if (rows.empty()) {
+        return;
+    }
+
+    const core::AssTime target(m_playheadMs);
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(rows.size());
+    for (const int row : rows) {
+        const auto* orig = m_model->eventAt(row);
+        if (!orig) {
+            continue;
+        }
+        core::AssEvent updated = *orig;
+        // Aegisub snap_subs_video semantics: supports untimed (0..0) lines and crossing boundaries cleanly.
+        if (snapEnd) {
+            updated.end = target;
+            if (updated.start > updated.end) {
+                updated.start = updated.end;
+            }
+        } else {
+            updated.start = target;
+            if (updated.end < updated.start) {
+                updated.end = updated.start;
+            }
+        }
+        if (updated.start != orig->start || updated.end != orig->end) {
+            changes.push_back(BatchEditEventsCommand::RowChange{row, *orig, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    const QString desc = snapEnd ? QStringLiteral("Snap End to Video Frame")
+                                 : QStringLiteral("Snap Start to Video Frame");
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model,
+            ch.row,
+            std::move(ch.before),
+            std::move(ch.after),
+            desc,
+            EditMergeGroup::TimelineDrag
+        ));
     } else {
-        updated.start = core::AssTime(std::min<int64_t>(m_playheadMs, std::max<int64_t>(0, orig->end.milliseconds() - 10)));
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model,
+            std::move(changes),
+            desc,
+            EditMergeGroup::TimelineDrag
+        ));
     }
-    if (updated.start == orig->start && updated.end == orig->end) {
+}
+
+void MainWindow::snapSelectedToScene() {
+    if (!m_model || !m_undoStack) {
         return;
     }
-    m_undoStack->push(new EditEventCommand(
-        m_model,
-        row,
-        *orig,
-        updated,
-        snapEnd ? QStringLiteral("Snap End to Video Frame") : QStringLiteral("Snap Start to Video Frame"),
-        EditMergeGroup::TimelineDrag
-    ));
+    std::vector<int64_t> kfs = effectiveKeyframesMs();
+    if (kfs.empty()) {
+        statusBar()->showMessage(QStringLiteral("No video keyframes available to snap to scene"), 2000);
+        return;
+    }
+    std::sort(kfs.begin(), kfs.end());
+    kfs.erase(std::unique(kfs.begin(), kfs.end()), kfs.end());
+
+    int64_t totalEndMs = kfs.back() + m_defaultLineDurationMs;
+    if (m_programMonitor && m_programMonitor->videoWidget()) {
+        const auto& frames = m_programMonitor->videoWidget()->frameTimeIndex().frameTimesMs();
+        if (!frames.empty() && frames.back() > kfs.back()) {
+            totalEndMs = frames.back();
+        }
+    }
+    if (m_timeline && m_timeline->canvas()) {
+        const int64_t tlEnd = static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0));
+        if (tlEnd > kfs.back() && totalEndMs <= kfs.back()) {
+            totalEndMs = tlEnd;
+        }
+    }
+
+    int64_t startMs = 0;
+    int64_t endMs = kfs.front();
+    if (m_playheadMs < kfs.front()) {
+        startMs = 0;
+        endMs = kfs.front();
+    } else if (m_playheadMs >= kfs.back()) {
+        startMs = kfs.back();
+        endMs = std::max(startMs, totalEndMs);
+    } else {
+        const auto it = std::lower_bound(kfs.begin(), kfs.end(), m_playheadMs);
+        if (*it == m_playheadMs) {
+            startMs = *it;
+            endMs = (it + 1 != kfs.end()) ? *(it + 1) : std::max(startMs, totalEndMs);
+        } else {
+            startMs = *(it - 1);
+            endMs = *it;
+        }
+    }
+
+    std::vector<int> rows = selectedRows();
+    if (rows.empty()) {
+        const int active = currentGridSourceRow();
+        if (active >= 0) {
+            rows.push_back(active);
+        }
+    }
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    changes.reserve(rows.size());
+    for (const int row : rows) {
+        const auto* orig = m_model->eventAt(row);
+        if (!orig) {
+            continue;
+        }
+        core::AssEvent updated = *orig;
+        updated.start = core::AssTime(startMs);
+        updated.end = core::AssTime(std::max(startMs, endMs));
+        if (updated.start != orig->start || updated.end != orig->end) {
+            changes.push_back(BatchEditEventsCommand::RowChange{row, *orig, std::move(updated)});
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after), QStringLiteral("Snap to Scene")
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes), QStringLiteral("Snap to Scene")
+        ));
+    }
+}
+
+void MainWindow::makeTimingContinuous(bool changeStart) {
+    if (!m_model || !m_undoStack) {
+        return;
+    }
+    std::vector<int> rows = selectedRows();
+    if (rows.empty()) {
+        const int active = currentGridSourceRow();
+        if (active >= 0) {
+            rows.push_back(active);
+        }
+    }
+    if (rows.empty()) {
+        return;
+    }
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+
+    // Aegisub validate_adjoinable: single selection or contiguous multi-row selection
+    for (size_t i = 1; i < rows.size(); ++i) {
+        if (rows[i] != rows[i - 1] + 1) {
+            statusBar()->showMessage(QStringLiteral("Make times continuous requires a contiguous selection"), 2000);
+            return;
+        }
+    }
+
+    const int n = m_model->rowCount();
+    std::vector<BatchEditEventsCommand::RowChange> changes;
+    if (rows.size() == 1) {
+        const int r = rows.front();
+        const auto* cur = m_model->eventAt(r);
+        if (!cur) {
+            return;
+        }
+        if (changeStart) {
+            const auto* prev = (r > 0) ? m_model->eventAt(r - 1) : nullptr;
+            if (!prev) {
+                return;
+            }
+            core::AssEvent updated = *cur;
+            updated.start = prev->end;
+            if (updated.end < updated.start) {
+                updated.end = updated.start;
+            }
+            if (updated.start != cur->start || updated.end != cur->end) {
+                changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+            }
+        } else {
+            const auto* next = (r + 1 < n) ? m_model->eventAt(r + 1) : nullptr;
+            if (!next) {
+                return;
+            }
+            core::AssEvent updated = *cur;
+            updated.end = next->start;
+            if (updated.start > updated.end) {
+                updated.start = updated.end;
+            }
+            if (updated.start != cur->start || updated.end != cur->end) {
+                changes.push_back(BatchEditEventsCommand::RowChange{r, *cur, std::move(updated)});
+            }
+        }
+    } else {
+        for (size_t i = 1; i < rows.size(); ++i) {
+            const int prevRow = rows[i - 1];
+            const int curRow = rows[i];
+            const auto* prev = m_model->eventAt(prevRow);
+            const auto* cur = m_model->eventAt(curRow);
+            if (!prev || !cur) {
+                continue;
+            }
+            if (changeStart) {
+                core::AssEvent updated = *cur;
+                updated.start = prev->end;
+                if (updated.end < updated.start) {
+                    updated.end = updated.start;
+                }
+                if (updated.start != cur->start || updated.end != cur->end) {
+                    changes.push_back(BatchEditEventsCommand::RowChange{curRow, *cur, std::move(updated)});
+                }
+            } else {
+                core::AssEvent updated = *prev;
+                updated.end = cur->start;
+                if (updated.start > updated.end) {
+                    updated.start = updated.end;
+                }
+                if (updated.start != prev->start || updated.end != prev->end) {
+                    changes.push_back(BatchEditEventsCommand::RowChange{prevRow, *prev, std::move(updated)});
+                }
+            }
+        }
+    }
+
+    if (changes.empty()) {
+        return;
+    }
+    const QString desc = changeStart ? QStringLiteral("Make Times Continuous (Change Start)")
+                                     : QStringLiteral("Make Times Continuous (Change End)");
+    if (changes.size() == 1) {
+        auto& ch = changes.front();
+        m_undoStack->push(new EditEventCommand(
+            m_model, ch.row, std::move(ch.before), std::move(ch.after), desc
+        ));
+    } else {
+        m_undoStack->push(new BatchEditEventsCommand(
+            m_model, std::move(changes), desc
+        ));
+    }
 }
 
 bool MainWindow::openMediaFile(const QString& filePath) {

@@ -118,9 +118,12 @@ public:
     [[nodiscard]] std::vector<int> selectedRows() const;
     void selectNextSubtitle(bool keepTextFocus = false);
     void selectNextOrCreateSubtitle(bool keepTextFocus = false);
+    void commitTimingAndAdvance(bool keepTextFocus = false);
     void selectPreviousSubtitle(bool keepTextFocus = false);
     void setDefaultLineDurationMs(int64_t durationMs);
     [[nodiscard]] int64_t defaultLineDurationMs() const noexcept { return m_defaultLineDurationMs; }
+    void setAutoPlayNextOnCommit(bool enabled);
+    [[nodiscard]] bool isAutoPlayNextOnCommit() const noexcept { return m_autoPlayNextOnCommit; }
     void selectClipAtPlayhead();
     void setSelectionFollowsPlayhead(bool enabled);
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept { return m_selectionFollowsPlayhead; }
@@ -192,6 +195,8 @@ public:
     [[nodiscard]] bool isPanelMaximized() const noexcept { return m_panelMaximized; }
     void jumpVideoToLineBoundary(bool toEnd);
     void snapLineBoundaryToPlayhead(bool snapEnd);
+    void snapSelectedToScene();
+    void makeTimingContinuous(bool changeStart);
     void setKeymapProfile(KeymapProfile profile);
     [[nodiscard]] KeymapProfile keymapProfile() const noexcept { return m_keymap.profile(); }
 
@@ -330,6 +335,7 @@ private:
     [[nodiscard]] static bool isTextInputWidget(const QWidget* widget);
     [[nodiscard]] int resolveTargetRowForPlayhead(bool requireSpanningForSplit = false) const;
     [[nodiscard]] int findSubtitleAtTimeMs(int64_t ms) const;
+    [[nodiscard]] std::vector<int64_t> effectiveKeyframesMs() const;
     [[nodiscard]] QString recoveryDirectoryPath() const;
     [[nodiscard]] QString recoveryAssPath() const;
     [[nodiscard]] QString recoveryMetaPath() const;
@@ -375,6 +381,7 @@ private:
 
     int64_t m_playheadMs{0};
     int64_t m_defaultLineDurationMs{3000};
+    bool m_autoPlayNextOnCommit{false};
     int64_t m_loopInMs{-1};
     int64_t m_loopOutMs{-1};
     int m_shuttleStep{0};
@@ -411,6 +418,7 @@ private:
     QMenu* m_recentFilesMenu{nullptr};
     QMenu* m_automationMenu{nullptr};
     QAction* m_followPlayheadAction{nullptr};
+    QAction* m_autoPlayNextOnCommitAct{nullptr};
     QAction* m_audioScrubAction{nullptr};
     QAction* m_collisionMoveTrackAct{nullptr};
     QAction* m_collisionOverwriteAct{nullptr};

@@ -2207,6 +2207,450 @@ private slots:
         QCoreApplication::processEvents();
         QVERIFY(win.tabifiedDockWidgets(gridDock).contains(timelineDock));
     }
+
+    void testG3AudioCommitSemantics() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) {
+            doc.removeEvent(0);
+        }
+        auto addLine = [&](int64_t s, int64_t e, const char* style, const char* txt) {
+            AssEvent ev;
+            ev.layer = 1;
+            ev.start = AssTime(s);
+            ev.end = AssTime(e);
+            ev.style = style;
+            ev.text = txt;
+            doc.insertEvent(doc.eventCount(), ev);
+        };
+        addLine(1000, 3500, "Signs", "Timed first");
+        addLine(4000, 6200, "Dialogue", "Already timed second");
+        addLine(0, 0, "Dialogue", "Untimed third");
+        win.model()->setDocument(doc);
+        win.undoStack()->clear();
+        win.selectRow(0);
+        QCOMPARE(win.isAutoPlayNextOnCommit(), false);
+
+        // 1. Next line already has timing (End > 0): advances and leaves its timing untouched
+        const int slicesBefore = win.programMonitor()->audioSlicePlayCount();
+        QVERIFY(win.dispatchCommand("audio/commit"));
+        QCOMPARE(win.selectionModel()->activeRow(), 1);
+        QCOMPARE(win.model()->rowCount(), 3);
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), int64_t{4000});
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{6200});
+        QCOMPARE(win.programMonitor()->audioSlicePlayCount(), slicesBefore);
+
+        // 2. Next line exists but is untimed (End == 0): sets start = prev.end, end = prev.end + defaultDurationMs
+        QVERIFY(win.dispatchCommand("audio/commit"));
+        QCOMPARE(win.selectionModel()->activeRow(), 2);
+        QCOMPARE(win.model()->rowCount(), 3);
+        QCOMPARE(win.model()->eventAt(2)->start.milliseconds(), int64_t{6200});
+        QCOMPARE(win.model()->eventAt(2)->end.milliseconds(), int64_t{9200});
+        QCOMPARE(win.model()->eventAt(2)->text, std::string("Untimed third"));
+
+        // Undo reverts untimed initialization cleanly
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->eventAt(2)->start.milliseconds(), int64_t{0});
+        QCOMPARE(win.model()->eventAt(2)->end.milliseconds(), int64_t{0});
+        win.undoStack()->redo();
+        QCOMPARE(win.model()->eventAt(2)->start.milliseconds(), int64_t{6200});
+        QCOMPARE(win.model()->eventAt(2)->end.milliseconds(), int64_t{9200});
+
+        // 3. On the last line: creates a new line (G2 semantics)
+        win.selectRow(2);
+        QVERIFY(win.dispatchCommand("audio/commit"));
+        QCOMPARE(win.model()->rowCount(), 4);
+        QCOMPARE(win.selectionModel()->activeRow(), 3);
+        QCOMPARE(win.model()->eventAt(3)->start.milliseconds(), int64_t{9200});
+        QCOMPARE(win.model()->eventAt(3)->end.milliseconds(), int64_t{12200});
+        QCOMPARE(win.model()->eventAt(3)->style, std::string("Dialogue"));
+        QCOMPARE(win.model()->eventAt(3)->layer, 1);
+
+        // 4. Optional auto-play next line on commit
+        win.setAutoPlayNextOnCommit(true);
+        QVERIFY(win.isAutoPlayNextOnCommit());
+        win.selectRow(0);
+        const int beforeAuto = win.programMonitor()->audioSlicePlayCount();
+        QVERIFY(win.dispatchCommand("audio/commit"));
+        QCOMPARE(win.selectionModel()->activeRow(), 1);
+        QCOMPARE(win.programMonitor()->audioSlicePlayCount(), beforeAuto + 1);
+        QCOMPARE(win.programMonitor()->lastAudioSliceStartMs(), int64_t{4000});
+        QCOMPARE(win.programMonitor()->lastAudioSliceEndMs(), int64_t{6200});
+    }
+
+    void testG3SnapAndContinuousTimingCommands() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) {
+            doc.removeEvent(0);
+        }
+        auto addLine = [&](int64_t s, int64_t e, const char* txt) {
+            AssEvent ev;
+            ev.layer = 0;
+            ev.start = AssTime(s);
+            ev.end = AssTime(e);
+            ev.style = "Default";
+            ev.text = txt;
+            doc.insertEvent(doc.eventCount(), ev);
+        };
+        addLine(0, 0, "Untimed line");
+        addLine(1000, 2800, "Line 2");
+        addLine(3600, 5200, "Line 3");
+        win.model()->setDocument(doc);
+        win.undoStack()->clear();
+
+        // 1. Snap start & end to video frame works on untimed (0..0) lines
+        win.selectRow(0);
+        win.setPlayheadMs(1250);
+        QVERIFY(win.dispatchCommand("time/snap/start_video"));
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1250});
+        QVERIFY(win.model()->eventAt(0)->end.milliseconds() >= 1250);
+
+        win.setPlayheadMs(2400);
+        QVERIFY(win.dispatchCommand("time/snap/end_video"));
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1250});
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{2400});
+
+        // 2. Snap to scene using FrameTimeIndex keyframes
+        std::vector<int64_t> frames;
+        for (int64_t t = 0; t <= 10000; t += 40) {
+            frames.push_back(t);
+        }
+        std::vector<int64_t> kfs{0, 2000, 5000, 8000};
+        win.programMonitor()->setFrameTimeIndex(FrameTimeIndex(frames, kfs));
+
+        win.selectRow(1);
+        win.setPlayheadMs(3200); // between 2000 and 5000
+        QVERIFY(win.dispatchCommand("time/snap/scene"));
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), int64_t{2000});
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{5000});
+
+        win.setPlayheadMs(5000); // exact keyframe 5000 -> [5000, 8000]
+        QVERIFY(win.dispatchCommand("time/snap/scene"));
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), int64_t{5000});
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{8000});
+
+        // 3. Snap start/end to nearest keyframe
+        win.selectRow(2);
+        // Line 3 is [3600, 5200]; nearest kf to 5200 within +-450ms is 5000
+        QVERIFY(win.dispatchCommand("time/snap/end_keyframe"));
+        QCOMPARE(win.model()->eventAt(2)->end.milliseconds(), int64_t{5000});
+
+        // 4. Continuous timing (adjoin start / end)
+        win.selectRow(1);
+        // Row 0 is [1250, 2400], Row 1 is [5000, 8000], Row 2 is [3600, 5000]
+        QVERIFY(win.dispatchCommand("time/continuous/start"));
+        QCOMPARE(win.model()->eventAt(1)->start.milliseconds(), int64_t{2400});
+
+        win.selectRow(0);
+        QVERIFY(win.dispatchCommand("time/continuous/end"));
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{2400});
+
+        // 5. time/next & time/prev commands
+        QVERIFY(win.dispatchCommand("time/next"));
+        QCOMPARE(win.selectionModel()->activeRow(), 1);
+        QVERIFY(win.dispatchCommand("time/prev"));
+        QCOMPARE(win.selectionModel()->activeRow(), 0);
+
+        // 6. PremiereDefault keymap collision check (including Alt+F4 safety)
+        KeymapRegistry km;
+        km.setProfile(KeymapProfile::PremiereDefault);
+        QKeyEvent keyG(QEvent::KeyPress, Qt::Key_G, Qt::NoModifier);
+        QKeyEvent keyCtrlG(QEvent::KeyPress, Qt::Key_G, Qt::ControlModifier);
+        QKeyEvent keyCtrl5(QEvent::KeyPress, Qt::Key_5, Qt::ControlModifier);
+        QKeyEvent keyF3(QEvent::KeyPress, Qt::Key_F3, Qt::NoModifier);
+        QKeyEvent keyF4(QEvent::KeyPress, Qt::Key_F4, Qt::NoModifier);
+        QKeyEvent keyF5(QEvent::KeyPress, Qt::Key_F5, Qt::NoModifier);
+        QKeyEvent keyF6(QEvent::KeyPress, Qt::Key_F6, Qt::NoModifier);
+        QKeyEvent keyF7(QEvent::KeyPress, Qt::Key_F7, Qt::NoModifier);
+        QKeyEvent keyF8(QEvent::KeyPress, Qt::Key_F8, Qt::NoModifier);
+        QKeyEvent keyAltF4(QEvent::KeyPress, Qt::Key_F4, Qt::AltModifier);
+        QKeyEvent keyQ(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier);
+        QKeyEvent keyW(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier);
+
+        QCOMPARE(km.resolve(&keyG, false, false, false), std::optional<ShortcutAction>(ShortcutAction::AegisubCommitAndNext));
+        QCOMPARE(km.resolve(&keyG, true, false, false), std::nullopt);
+        QCOMPARE(km.resolve(&keyCtrlG, true, false, false), std::optional<ShortcutAction>(ShortcutAction::AegisubCommitAndNext));
+        QCOMPARE(km.resolve(&keyCtrl5, true, false, false), std::optional<ShortcutAction>(ShortcutAction::SnapToScene));
+        QCOMPARE(km.resolve(&keyF3, true, false, false), std::optional<ShortcutAction>(ShortcutAction::AegisubPlayBeforeStart));
+        QCOMPARE(km.resolve(&keyF4, true, false, false), std::optional<ShortcutAction>(ShortcutAction::PlaySelectionBegin));
+        QCOMPARE(km.resolve(&keyF5, true, false, false), std::optional<ShortcutAction>(ShortcutAction::PlayActiveLine));
+        QCOMPARE(km.resolve(&keyF6, true, false, false), std::optional<ShortcutAction>(ShortcutAction::PlaySelectionEnd));
+        QCOMPARE(km.resolve(&keyF7, true, false, false), std::optional<ShortcutAction>(ShortcutAction::AegisubPlayAfterEnd));
+        QCOMPARE(km.resolve(&keyF8, true, false, false), std::optional<ShortcutAction>(ShortcutAction::AegisubPlaySelection));
+        QCOMPARE(km.resolve(&keyAltF4, false, false, false), std::nullopt);
+        QCOMPARE(km.resolve(&keyAltF4, true, false, false), std::nullopt);
+        QCOMPARE(km.resolve(&keyQ, false, false, false), std::optional<ShortcutAction>(ShortcutAction::TrimStart));
+        QCOMPARE(km.resolve(&keyW, false, false, false), std::optional<ShortcutAction>(ShortcutAction::TrimEnd));
+    }
+
+    void testG3TimingLoopBudgetGridAndTimeline() {
+        constexpr int kLines = 30;
+
+        // 1. Grid path — 30 non-continuous lines (budget <= 90 overhead actions)
+        {
+            MainWindow win;
+            win.show();
+            auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+            auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+            QVERIFY(gridDock != nullptr);
+            QVERIFY(timelineDock != nullptr);
+            timelineDock->hide();
+            gridDock->show();
+
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) doc.removeEvent(0);
+            for (int i = 0; i < kLines; ++i) {
+                AssEvent ev;
+                ev.layer = 0;
+                ev.start = AssTime(0);
+                ev.end = AssTime(0);
+                ev.style = "Default";
+                ev.text = "Dialogue " + std::to_string(i + 1);
+                doc.insertEvent(doc.eventCount(), ev);
+            }
+            win.model()->setDocument(doc);
+            win.selectRow(0);
+            win.subtitleGrid()->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int overhead = 0;
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t startMs = static_cast<int64_t>(i) * 3000 + 500;
+                const int64_t endMs = startMs + 2000;
+                win.setPlayheadMs(startMs);
+                QTest::keyClick(win.subtitleGrid(), Qt::Key_3, Qt::ControlModifier);
+                ++overhead;
+                win.setPlayheadMs(endMs);
+                QTest::keyClick(win.subtitleGrid(), Qt::Key_4, Qt::ControlModifier);
+                ++overhead;
+                if (i + 1 < kLines) {
+                    QTest::keyClick(win.subtitleGrid(), Qt::Key_G);
+                    ++overhead;
+                }
+            }
+
+            QVERIFY2(overhead <= 90, qPrintable(QStringLiteral("Grid non-continuous overhead %1 > 90").arg(overhead)));
+            QCOMPARE(win.model()->rowCount(), kLines);
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t expectedStart = static_cast<int64_t>(i) * 3000 + 500;
+                const int64_t expectedEnd = expectedStart + 2000;
+                QCOMPARE(win.model()->eventAt(i)->start.milliseconds(), expectedStart);
+                QCOMPARE(win.model()->eventAt(i)->end.milliseconds(), expectedEnd);
+            }
+        }
+
+        // 2. Grid path — 30 continuous lines (budget <= 60 overhead actions)
+        {
+            MainWindow win;
+            win.show();
+            auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+            auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+            timelineDock->hide();
+            gridDock->show();
+
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) doc.removeEvent(0);
+            for (int i = 0; i < kLines; ++i) {
+                AssEvent ev;
+                ev.layer = 0;
+                ev.start = AssTime(0);
+                ev.end = AssTime(0);
+                ev.style = "Default";
+                ev.text = "Continuous " + std::to_string(i + 1);
+                doc.insertEvent(doc.eventCount(), ev);
+            }
+            win.model()->setDocument(doc);
+            win.selectRow(0);
+            win.subtitleGrid()->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int overhead = 0;
+            win.setPlayheadMs(1000);
+            QTest::keyClick(win.subtitleGrid(), Qt::Key_3, Qt::ControlModifier);
+            ++overhead;
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t endMs = 1000 + static_cast<int64_t>(i + 1) * 1800;
+                win.setPlayheadMs(endMs);
+                QTest::keyClick(win.subtitleGrid(), Qt::Key_4, Qt::ControlModifier);
+                ++overhead;
+                if (i + 1 < kLines) {
+                    QTest::keyClick(win.subtitleGrid(), Qt::Key_G);
+                    ++overhead;
+                }
+            }
+
+            QVERIFY2(overhead <= 60, qPrintable(QStringLiteral("Grid continuous overhead %1 > 60").arg(overhead)));
+            QCOMPARE(win.model()->rowCount(), kLines);
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t expectedStart = 1000 + static_cast<int64_t>(i) * 1800;
+                const int64_t expectedEnd = expectedStart + 1800;
+                QCOMPARE(win.model()->eventAt(i)->start.milliseconds(), expectedStart);
+                QCOMPARE(win.model()->eventAt(i)->end.milliseconds(), expectedEnd);
+            }
+        }
+
+        // 3. Timeline Live-Cut path — 30 continuous lines (stretch + Ctrl+K + W, budget <= 60)
+        {
+            MainWindow win;
+            win.show();
+            auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+            auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+            gridDock->hide();
+            timelineDock->show();
+
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) doc.removeEvent(0);
+            AssEvent stretched;
+            stretched.layer = 0;
+            stretched.start = AssTime(1000);
+            stretched.end = AssTime(90000);
+            stretched.style = "Default";
+            stretched.text = "LiveCut";
+            doc.insertEvent(0, stretched);
+            win.model()->setDocument(doc);
+            win.selectRow(0);
+            win.timeline()->canvas()->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int overhead = 0;
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t boundaryMs = 1000 + static_cast<int64_t>(i + 1) * 1800;
+                win.setPlayheadMs(boundaryMs);
+                if (i + 1 < kLines) {
+                    QTest::keyClick(win.timeline()->canvas(), Qt::Key_K, Qt::ControlModifier);
+                } else {
+                    QTest::keyClick(win.timeline()->canvas(), Qt::Key_W);
+                }
+                ++overhead;
+            }
+
+            QVERIFY2(overhead <= 60, qPrintable(QStringLiteral("Timeline continuous overhead %1 > 60").arg(overhead)));
+            QCOMPARE(win.model()->rowCount(), kLines);
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t expectedStart = 1000 + static_cast<int64_t>(i) * 1800;
+                const int64_t expectedEnd = expectedStart + 1800;
+                QCOMPARE(win.model()->eventAt(i)->start.milliseconds(), expectedStart);
+                QCOMPARE(win.model()->eventAt(i)->end.milliseconds(), expectedEnd);
+            }
+        }
+
+        // 4. Timeline Live-Cut path — 30 non-continuous lines with gaps (Q + Ctrl+K + W, budget <= 90)
+        {
+            MainWindow win;
+            win.show();
+            auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+            auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+            gridDock->hide();
+            timelineDock->show();
+
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) doc.removeEvent(0);
+            AssEvent stretched;
+            stretched.layer = 0;
+            stretched.start = AssTime(0);
+            stretched.end = AssTime(120000);
+            stretched.style = "Default";
+            stretched.text = "LiveCutGap";
+            doc.insertEvent(0, stretched);
+            win.model()->setDocument(doc);
+            win.selectRow(0);
+            win.timeline()->canvas()->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int overhead = 0;
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t startMs = static_cast<int64_t>(i) * 3000 + 500;
+                const int64_t endMs = startMs + 2000;
+                win.setPlayheadMs(startMs);
+                QTest::keyClick(win.timeline()->canvas(), Qt::Key_Q);
+                ++overhead;
+                win.setPlayheadMs(endMs);
+                if (i + 1 < kLines) {
+                    QTest::keyClick(win.timeline()->canvas(), Qt::Key_K, Qt::ControlModifier);
+                } else {
+                    QTest::keyClick(win.timeline()->canvas(), Qt::Key_W);
+                }
+                ++overhead;
+            }
+
+            QVERIFY2(overhead <= 90, qPrintable(QStringLiteral("Timeline gapped overhead %1 > 90").arg(overhead)));
+            QCOMPARE(win.model()->rowCount(), kLines);
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t expectedStart = static_cast<int64_t>(i) * 3000 + 500;
+                const int64_t expectedEnd = expectedStart + 2000;
+                QCOMPARE(win.model()->eventAt(i)->start.milliseconds(), expectedStart);
+                QCOMPARE(win.model()->eventAt(i)->end.milliseconds(), expectedEnd);
+            }
+        }
+    }
+
+    void testG3RelistenPreservesTextEditorFocus() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) doc.removeEvent(0);
+        AssEvent ev;
+        ev.layer = 0;
+        ev.start = AssTime(2000);
+        ev.end = AssTime(5000);
+        ev.style = "Default";
+        ev.text = "Hello world";
+        doc.insertEvent(0, ev);
+        win.model()->setDocument(doc);
+        win.selectRow(0);
+
+        win.rawAssEditor()->setEditorMode(SubtitleEditorMode::CleanText);
+        win.rawAssEditor()->focusTextEditor(false);
+        QPlainTextEdit* editor = win.rawAssEditor()->activeTextEdit();
+        QVERIFY(editor != nullptr);
+
+        QTextCursor cur = editor->textCursor();
+        cur.setPosition(5);
+        editor->setTextCursor(cur);
+        QCOMPARE(editor->textCursor().position(), 5);
+
+        struct SliceExpectation {
+            Qt::Key key;
+            int64_t startMs;
+            int64_t endMs;
+        };
+        const SliceExpectation cases[] = {
+            {Qt::Key_F3, 1500, 2000}, // before
+            {Qt::Key_F4, 2000, 2500}, // begin
+            {Qt::Key_F5, 2000, 5000}, // line
+            {Qt::Key_F6, 4500, 5000}, // end
+            {Qt::Key_F7, 5000, 5500}, // after
+        };
+
+        int expectedCount = win.programMonitor()->audioSlicePlayCount();
+        for (const auto& c : cases) {
+            QTest::keyClick(editor, c.key);
+            ++expectedCount;
+            QCOMPARE(win.programMonitor()->audioSlicePlayCount(), expectedCount);
+            QCOMPARE(win.programMonitor()->lastAudioSliceStartMs(), c.startMs);
+            QCOMPARE(win.programMonitor()->lastAudioSliceEndMs(), c.endMs);
+            QCOMPARE(editor->toPlainText(), QStringLiteral("Hello world"));
+            QCOMPARE(editor->textCursor().position(), 5);
+            QWidget* fw = QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget();
+            QVERIFY(win.rawAssEditor()->isMainTextEditor(fw));
+        }
+
+        // Ctrl+G while typing commits timing & creates next line while preserving text editor focus
+        QTest::keyClick(editor, Qt::Key_G, Qt::ControlModifier);
+        QCOMPARE(win.model()->rowCount(), 2);
+        QCOMPARE(win.selectionModel()->activeRow(), 1);
+        QWidget* fwAfterCommit = QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget();
+        QVERIFY(win.rawAssEditor()->isMainTextEditor(fwAfterCommit));
+    }
 };
 
 QTEST_MAIN(TestUiShell)

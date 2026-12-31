@@ -229,8 +229,18 @@ void MainWindow::setupMenusAndToolbar() {
     subtitleMenu->addAction(QStringLiteral("Move to Layer &Up\tAlt+Up"), this, [this]() { changeSelectedLayer(1); });
     subtitleMenu->addAction(QStringLiteral("Move to Layer &Down\tAlt+Down"), this, [this]() { changeSelectedLayer(-1); });
     subtitleMenu->addSeparator();
+    subtitleMenu->addAction(QStringLiteral("Commit Timing && Next Line\tG / Ctrl+G"), this, [this]() { dispatchCommand("audio/commit"); });
+    m_autoPlayNextOnCommitAct = subtitleMenu->addAction(QStringLiteral("Auto-Play Next Line on Commit"));
+    m_autoPlayNextOnCommitAct->setCheckable(true);
+    m_autoPlayNextOnCommitAct->setChecked(m_autoPlayNextOnCommit);
+    connect(m_autoPlayNextOnCommitAct, &QAction::toggled, this, &MainWindow::setAutoPlayNextOnCommit);
     subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { dispatchCommand("time/snap/start_video"); });
     subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { dispatchCommand("time/snap/end_video"); });
+    subtitleMenu->addAction(QStringLiteral("Snap to Scene (Keyframes)\tCtrl+5"), this, [this]() { dispatchCommand("time/snap/scene"); });
+    subtitleMenu->addAction(QStringLiteral("Snap Start to Nearest Keyframe\tCtrl+6"), this, [this]() { dispatchCommand("time/snap/start_keyframe"); });
+    subtitleMenu->addAction(QStringLiteral("Snap End to Nearest Keyframe\tCtrl+7"), this, [this]() { dispatchCommand("time/snap/end_keyframe"); });
+    subtitleMenu->addAction(QStringLiteral("Make Times Continuous (Change Start)\tCtrl+8"), this, [this]() { dispatchCommand("time/continuous/start"); });
+    subtitleMenu->addAction(QStringLiteral("Make Times Continuous (Change End)\tCtrl+9"), this, [this]() { dispatchCommand("time/continuous/end"); });
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("&Join Selected Lines (\\N)"), QKeySequence(Qt::CTRL | Qt::Key_J),
                             this, [this]() { joinSelectedLines(QStringLiteral("\\N")); });
@@ -435,6 +445,14 @@ void MainWindow::setupMenusAndToolbar() {
                             this, [this]() { jumpToAdjacentKeyframe(1); });
     playbackMenu->addAction(QStringLiteral("Jump to Active Line Start\tCtrl+1"), this, [this]() { dispatchCommand("video/jump/start"); });
     playbackMenu->addAction(QStringLiteral("Jump to Active Line End\tCtrl+2"), this, [this]() { dispatchCommand("video/jump/end"); });
+    playbackMenu->addSeparator();
+    playbackMenu->addAction(QStringLiteral("Re-Listen: Play Before Start\tF3"), this, [this]() { dispatchCommand("audio/play/selection/before"); });
+    playbackMenu->addAction(QStringLiteral("Re-Listen: Play Selection Begin\tF4"), this, [this]() { dispatchCommand("audio/play/selection/begin"); });
+    playbackMenu->addAction(QStringLiteral("Re-Listen: Play Active Line\tF5"), this, [this]() { dispatchCommand("audio/play/line"); });
+    playbackMenu->addAction(QStringLiteral("Re-Listen: Play Selection End\tF6"), this, [this]() { dispatchCommand("audio/play/selection/end"); });
+    playbackMenu->addAction(QStringLiteral("Re-Listen: Play After End\tF7"), this, [this]() { dispatchCommand("audio/play/selection/after"); });
+    playbackMenu->addAction(QStringLiteral("Re-Listen: Play Active Selection\tF8"), this, [this]() { dispatchCommand("audio/play/selection"); });
+    playbackMenu->addSeparator();
     playbackMenu->addAction(QStringLiteral("Go to &Start\tHome"), this, [this]() { setPlayheadMs(0); });
     playbackMenu->addAction(QStringLiteral("Go to En&d\tEnd"), this, [this]() {
         setPlayheadMs(static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0)));

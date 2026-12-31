@@ -575,6 +575,30 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
         case ShortcutAction::SnapEndToVideo:
             dispatchCommand("time/snap/end_video");
             break;
+        case ShortcutAction::SnapToScene:
+            dispatchCommand("time/snap/scene");
+            break;
+        case ShortcutAction::SnapStartToKeyframe:
+            dispatchCommand("time/snap/start_keyframe");
+            break;
+        case ShortcutAction::SnapEndToKeyframe:
+            dispatchCommand("time/snap/end_keyframe");
+            break;
+        case ShortcutAction::MakeContinuousStart:
+            dispatchCommand("time/continuous/start");
+            break;
+        case ShortcutAction::MakeContinuousEnd:
+            dispatchCommand("time/continuous/end");
+            break;
+        case ShortcutAction::PlayActiveLine:
+            dispatchCommand("audio/play/line");
+            break;
+        case ShortcutAction::PlaySelectionBegin:
+            dispatchCommand("audio/play/selection/begin");
+            break;
+        case ShortcutAction::PlaySelectionEnd:
+            dispatchCommand("audio/play/selection/end");
+            break;
         case ShortcutAction::AegisubPlaySelection:
             dispatchCommand("audio/play/selection");
             break;
