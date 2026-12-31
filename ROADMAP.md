@@ -155,6 +155,10 @@ Every gate uses the same structure: **Goal**, **Current state**, **Tasks**, **Ac
 - `aegicut::core::CommandRegistry` (`src/core/CommandRegistry.hpp`) only stores command **descriptors** (id, label, shortcut). It does not execute anything and is not referenced from `src/ui/`. Shortcut dispatch is a `switch` over `ShortcutAction` in `src/ui/app/MainWindowShortcuts.cpp`, with bindings in `src/ui/app/KeymapRegistry.cpp`.
 
 **Tasks:**
+0. **Prerequisites (do these first, as separate commits):**
+   - **Linux CI:** add a GitHub Actions workflow that runs the `linux-debug` and `linux-asan` presets (configure, build, `QT_QPA_PLATFORM=offscreen ctest`) and `clang-tidy` (per `docs/CONTRIBUTING.md`) on push. G0 found that no Linux/ASan workflow exists, so sanitizers have never run. This gate rewires selection ownership across several panels, which is the kind of change that produces use-after-free and dangling-pointer bugs. Fix only what the new workflow reports as build, test, or sanitizer failures. Update `docs/CONTRIBUTING.md` in the same commit.
+   - **G1 plan for user review:** before refactoring, write a short plan in the PR/commit description or a local note for the user covering: where the selection model lives, the exact list of commands to migrate, and the order in which panels are switched over. Wait for the user's approval.
+   - **Tests first:** write the selection-consistency, same-result, and focus tests listed below (they may be marked expected-fail) **before** changing panel code.
 1. Introduce a single **selection model** that owns `{selected source rows, active row}` and emits change signals. Design and placement are up to the executor within the rules: Qt-side in `src/ui/models/`, or a pure-core state class in `src/core/` wrapped by Qt. A new CMake target needs approval (rule 1.3).
 2. Make Grid, Timeline, Effect Controls, and Video Overlay **read from and write to** that model. Panels may cache derived data, but they must not own selection state. Frozen panels get only the minimal adaptation needed.
 3. Introduce one **command dispatcher**. A command is an id plus a function over `(document, selection model, undo stack, playhead)`. Shortcut, menu, button, and palette triggers all call the dispatcher. Command ids should mirror Aegisub-style slash ids where an equivalent exists (for example `grid/line/next/create`, `time/snap/start_video`, `audio/commit`) so parity can be traced.
@@ -168,7 +172,7 @@ Every gate uses the same structure: **Goal**, **Current state**, **Tasks**, **Ac
 - **Same-result test:** a fixed sequence of command ids is run twice, once with focus on the Grid and once with focus on the Timeline. The serialized `.ass` output is **byte-identical**.
 - **Focus test:** with the text editor focused, typing `q w s g r m i o k j l` inserts those characters and changes neither playback nor timing. An open `QDialog` receives its own key events.
 
-**Exit criteria:** All tests pass locally and in CI, the existing test suite stays green, and docs describe the new selection/command architecture.
+**Exit criteria:** All tests pass locally and in CI, **including `linux-asan` with zero sanitizer reports**. The existing test suite stays green, and docs describe the new selection/command architecture.
 
 **Out of scope:** New commands, keymap redesign, migrating actions not needed by G2–G5.
 
@@ -198,11 +202,13 @@ Every gate uses the same structure: **Goal**, **Current state**, **Tasks**, **Ac
 4. Undo granularity: one undo step for the line insertion, separate from text edits (mirrors Aegisub's `"line insertion"` commit).
 5. **Timeline-only path:** from an empty document, the user can create the first line at the playhead and continue the loop without the Grid being visible. Verify the existing "insert at playhead" behavior (commit `417603b`) and reuse it.
 6. **Grid-only path:** the same loop works with the Timeline panel closed.
+7. **Side-by-side default layout:** the default `Subtitling` workspace shows the Subtitle Grid and the Timeline **at the same time, not as tabs** (the G0-verified `docs/USER_GUIDE.md` describes them as tabbed today). This is required by D2. Existing saved layouts migrate or reset predictably, and the user can still tab them manually. Changing the default layout is approved by the user, so no separate approval is needed for this task.
 
 **Acceptance tests:**
 - Unit/command test: `grid/line/next/create` on the last line creates a line with the exact Start, End, and Style values. On a middle line it only advances.
 - Budget test: type 50 lines via injected key events, with Grid-only and Timeline-only layouts. Overhead actions are ≤ 50 in both, and the resulting `.ass` files are byte-identical.
 - `Shift+Enter` produces `\N` and does not advance.
+- On a fresh settings profile, the `Subtitling` workspace has the Grid and Timeline docks both visible and not tabified together.
 
 **Exit criteria:** All tests pass. The USER_GUIDE documents the loop. The Status Board is updated.
 
