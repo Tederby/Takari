@@ -1,6 +1,6 @@
 # Takari Architecture
 
-> Verified against `d59bc01` (2026-12-30).
+> Verified against `f82525d` (2026-12-31).
 
 Takari is a native C++20 and Qt 6 subtitle and karaoke Non-Linear Editor (NLE) supporting `.ass`/`.ssa` editing with timeline and grid views.
 
@@ -130,32 +130,43 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 ## 3. Signal & Data Flow
 
 ```text
-User Edit (Timeline / Inspector / Raw Editor / Overlay / Dialog)
+Shortcut / Menu / Panel Action / Command Palette
    │
    ▼
-QUndoStack::push(EditEventCommand / BatchEditEventsCommand / InsertEventCommand / RemoveEventCommand / DocumentSnapshotCommand)
-   │  (adjacent edits in the same EditMergeGroup coalesce automatically)
-   ▼
-SubtitleTableModel  ──mutates──►  core::AssDocument
+CommandDispatcher::dispatch(id, {SubtitleTableModel, SubtitleSelectionModel, QUndoStack, MainWindow})
    │
-   ├── emits eventModified(row) / documentReset()
-   │       ├──► TimelineCanvasWidget (marks overlap lane layout dirty & repaints)
+   ├── Selection updates ──► SubtitleSelectionModel ({selectedRows, activeRow})
+   │       ├──► SubtitleGridPanel    (syncs QTableView proxy selection)
+   │       ├──► TimelineCanvasWidget (repaints clip selection & primary focus)
+   │       ├──► RawAssEditorPanel    (loads active row into Clean Text / Raw ASS)
    │       ├──► EffectControlsPanel  (refreshes bound controls / mixed state)
-   │       ├──► RawAssEditorPanel    (syncs Clean Text + Raw ASS + tag validator)
    │       ├──► VideoOverlayWidget   (repaints active gizmos)
-   │       ├──► QcAuditorPanel / ExportHubPanel (refreshes when visible)
-   │       └──► MainWindow::scheduleLiveAssSync() (debounced QTimer)
-   │                   │
-   │                   ▼
-   │            MainWindow::syncLiveAssToPlayer()
-   │                   │  serializes AssDocument -> UTF-8 QByteArray
-   │                   ▼
-   │            ProgramMonitorPanel::updateAssSubtitleContent()
-   │                   │
-   │                   ▼
-   │            MpvVideoWidget (reloads live ASS track into libmpv/libass)
+   │       └──► MainWindow           (updates monitor preview, audio sync & Lua target summary)
    │
-   └── autosave timer -> MainWindow::performAutosave() (crash recovery snapshot)
+   └── Document mutations ──► QUndoStack::push(EditEvent / BatchEdit / Insert / Remove / DocumentSnapshot)
+           │  (adjacent edits in the same EditMergeGroup coalesce automatically)
+           ▼
+        SubtitleTableModel  ──mutates──►  core::AssDocument
+           │
+           ├── emits eventModified(row) / documentReset() / rowsRemoved()
+           │       ├──► SubtitleSelectionModel (reconciles valid rows on reset/removal)
+           │       ├──► TimelineCanvasWidget   (marks overlap lane layout dirty & repaints)
+           │       ├──► EffectControlsPanel    (refreshes bound controls / mixed state)
+           │       ├──► RawAssEditorPanel      (syncs Clean Text + Raw ASS + tag validator)
+           │       ├──► VideoOverlayWidget     (repaints active gizmos)
+           │       ├──► QcAuditorPanel / ExportHubPanel (refreshes when visible)
+           │       └──► MainWindow::scheduleLiveAssSync() (debounced QTimer)
+           │                   │
+           │                   ▼
+           │            MainWindow::syncLiveAssToPlayer()
+           │                   │  serializes AssDocument -> UTF-8 QByteArray
+           │                   ▼
+           │            ProgramMonitorPanel::updateAssSubtitleContent()
+           │                   │
+           │                   ▼
+           │            MpvVideoWidget (reloads live ASS track into libmpv/libass)
+           │
+           └── autosave timer -> MainWindow::performAutosave() (crash recovery snapshot)
 ```
 
 ---
