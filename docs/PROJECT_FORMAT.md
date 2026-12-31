@@ -1,6 +1,6 @@
 # Takari Project Format (`.takari`)
 
-> Verified against `a3d129f` (2026-12-31).
+> Verified against `0efd6d7` (2026-12-31).
 
 A `.takari` file is a UTF-8 JSON document (`schemaVersion: 1`) that wraps a lossless embedded `.ass`/`.ssa` script alongside studio state (media links, timeline markers, reference tracks, and view state).
 
@@ -73,16 +73,21 @@ Array of timeline marker objects (mapped 1:1 to `aegicut::ui::TimelineMarker` in
 
 ### 2.4 `referenceTracks`
 
-Array of reference track objects (empty by default):
+Array of reference track objects (empty until Translation Mode or a reference track is used):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `id` | `string` | Stable track identifier. |
-| `label` | `string` | Human-readable track label. |
+| `id` | `string` | Stable track identifier (`"original"` for the primary Translation Mode snapshot track). |
+| `label` | `string` | Human-readable track label (for example `"Original"`). |
 | `language` | `string` | Language code/tag. |
 | `relativePath` | `string` | Optional relative path to an external reference script. |
 | `absolutePath` | `string` | Optional absolute path to an external reference script. |
 | `entries` | `array<object>` | Optional inline reference entries `{ "lineId": string, "text": string }`. |
+
+**`lineId` encoding & reconciliation (`src/core/TakariProject.cpp`):**
+- Built-in `"original"` entries encode `lineId` as `"row:<index>:sig:<16-hex>"`, where `<16-hex>` is the 64-bit FNV-1a hash of all non-`Text` event fields (`type`, `layer`, `marked`, `start`, `end`, `style`, `actor`, `marginL`, `marginR`, `marginV`, `effect`).
+- On open, `reconcileReferenceTrack()` matches entries by exact `(row, sig)` first, then falls back only to a unique unmatched `sig` if lines were reordered. Unmatched or ambiguous entries are never guessed onto another line and trigger an identity warning in the UI.
+- In Direct ASS Mode, original lines are snapshotted read-only in memory and nothing is written into `.ass`.
 
 ### 2.5 `viewState`
 

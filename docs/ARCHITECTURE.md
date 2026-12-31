@@ -1,6 +1,6 @@
 # Takari Architecture
 
-> Verified against `a3d129f` (2026-12-31).
+> Verified against `0efd6d7` (2026-12-31).
 
 Takari is a native C++20 and Qt 6 subtitle and karaoke Non-Linear Editor (NLE) supporting `.ass`/`.ssa` editing with timeline and grid views.
 
@@ -38,7 +38,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 - `AssTime.{hpp,cpp}` — Centisecond-accurate ASS timestamp parsing/formatting (`H:MM:SS.cc`).
 - `AssColor.{hpp,cpp}` — ASS `&HAABBGGRR` / `&HBBGGRR&` color parsing and serialization.
 - `OverrideTag.{hpp,cpp}` — AST parser/serializer for `{...}` override blocks (`\pos`, `\move`, `\org`, `\clip`/`\iclip`, `\fscx`/`\fscy`, `\frz`/`\frx`/`\fry`, `\bord`, `\shad`, `\blur`, `\fad`, `\t(...)`, colors, alignment, default anchor calculation).
-- `AssStyle.{hpp,cpp}` & `AssEvent.{hpp,cpp}` — `[V4+ Styles]` and `[Events]` record models.
+- `AssStyle.{hpp,cpp}` & `AssEvent.{hpp,cpp}` — `[V4+ Styles]` and `[Events]` record models, including runtime-only `AssEvent::stableId` (non-serialized, preserved across copy/sort/undo).
 - `AssDocument.{hpp,cpp}` — Lossless `.ass`/`.ssa` document DOM preserving script info, project garbage, embedded fonts/graphics, extradata, and line endings.
 - `TimelineOps.{hpp,cpp}` — Pure timeline editing primitives (split, trim start/end, ripple edit edge, rolling edit boundary, slide clip, nudge, layer shift, merged-interval ripple delete, clip collision resolution `MoveToOtherTrack`/`OverwriteTrim`, join, sort, overlap sub-lane layout calculation).
 - `KaraokeEngine.{hpp,cpp}` — Auto-syllabifier (English/Romaji/CJK/pipe-delimited), `autoWordSplit` (YouTube/Reels word-by-word sync), Furigana/Ruby (`kanji|furi`) helpers & Kanji Timer (`mapKanjiSyllables`), live `KaraokeTapSession` state machine (Tap, Hold-to-Sing auto-blank, Punch-In re-tap, inline split/merge, ripple-shift dividers, centisecond sum rounding invariant), and mid-line override-preserving `\k`/`\kf`/`\ko` builder/stripper.
@@ -57,7 +57,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 - `SubtitleDiff.{hpp,cpp}` — Line-level document diffing (`diffDocuments`) reporting unchanged, added, removed, and modified events with timing deltas.
 - `BatchReplace.{hpp,cpp}` — Multi-group literal/regex find-and-replace engine with dry-run support.
 - `ExportFilterPipeline.{hpp,cpp}` — Configurable export transform pipeline (visible-only filtering, tag cleanup, script-info cleanup, style remapping/pruning, framerate scaling).
-- `TakariProject.{hpp,cpp}` — Pure C++20 `.takari` project v1 data model, schema version/value validation, byte-identical ASS embed/extract (`embedAssDocument`/`extractAssDocument`), and relative-first media link candidate path resolution (see [`docs/PROJECT_FORMAT.md`](PROJECT_FORMAT.md)).
+- `TakariProject.{hpp,cpp}` — Pure C++20 `.takari` project v1 data model, schema version/value validation, byte-identical ASS embed/extract (`embedAssDocument`/`extractAssDocument`), relative-first media link candidate path resolution, and non-`Text` signature-based `referenceTracks` serialization/reconciliation (`buildReferenceTrackEntries`/`reconcileReferenceTrack`) (see [`docs/PROJECT_FORMAT.md`](PROJECT_FORMAT.md)).
 
 ### `src/cli/` (Headless CLI — Zero Qt / Media)
 - `main.cpp` (`takari-cli`) — Headless batch executable linking `aegicut_core` and `aegicut_automation` for format conversion, QC, resampling, and Lua script execution.
@@ -86,12 +86,12 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
   - `KeymapRegistry.{hpp,cpp}` — Data-driven shortcut resolution supporting **Premiere Pro (Default)** and **Aegisub Classic** profiles with typing-safe global bindings.
   - `MainWindow.hpp` + scoped translation units:
     - `MainWindow.cpp` — QSS/resource initialization, zero-reflow `TakariDockTitleBar`, constructor/destructor, `SubtitleSelectionModel` & `CommandDispatcher` registration, dock workspace wiring, panel focus tracking, window title, close handling.
-    - `MainWindowWorkspace.cpp` — 5 workspace presets (`Subtitling` with side-by-side Subtitle Grid and Timeline, `Audio & Sync`, `Typesetting`, `Lua & FX`, `Review & Export`), versioned dock layout/session persistence (`QSettings` `workspaces/v7/`, `timing/defaultDurationMs`, and `timing/autoPlayNextOnCommit`), and hover-maximize (`` ` `` / `~`).
+    - `MainWindowWorkspace.cpp` — 5 workspace presets (`Subtitling` with side-by-side Subtitle Grid and Timeline, `Audio & Sync`, `Typesetting`, `Lua & FX`, `Review & Export`), versioned dock layout/session persistence (`QSettings` `workspaces/v7/`, `timing/defaultDurationMs`, `timing/autoPlayNextOnCommit`, and `translation/skipCommentsAndEmpty`), and hover-maximize (`` ` `` / `~`).
     - `MainWindowShortcuts.cpp` — Application-level `eventFilter` (text-focus, modal/popup, `QDialog`, and floating-dock text-input guards), visual typesetting keyboard nudges, `Alt+Shift+1..5` workspace hotkeys, and `KeymapRegistry` → `CommandDispatcher` action routing.
     - `MainWindowMenus.cpp` — Menu bar (including dynamic `&Automation` menu), main toolbar, workspace switcher wiring, Clip Collision Behavior menu, and Recent Files menu.
     - `MainWindowFileIO.cpp` — Dual Mode (`PROJECT` vs `DIRECT ASS`) session lifecycle, `.takari` project open/save/upgrade, lossless `.ass` export, mode-aware autosave & crash recovery (`recovery.takari` vs `recovery.ass`), media reconnect & relink prompt, drag-and-drop, multi-format subtitle I/O (`.ass`/`.ssa`/`.srt`/`.vtt`/`.sbv`/`.sub`/`.lrc`/`.ttml`/`.dfxp`/`.ytt`/`.txt`), MKV subtitle extraction, and FFmpeg video export dialog launch.
     - `MainWindowPlayback.cpp` — Media loading, coalesced scrub seeking, playhead/loop control, `J`/`K`/`L` shuttle (with timer-driven reverse shuttle), keyframe/edit-point/marker jumping, video/scene/continuous timing snaps (`snapLineBoundaryToPlayhead`, `snapSelectedToScene`, `makeTimingContinuous`), debounced live ASS sync (with non-destructive Lua Live Preview override) to `libmpv`, and PlayRes overlay sync.
-    - `MainWindowSelection.cpp` — Selection facade delegating to `SubtitleSelectionModel`, transcribe/timing advance (`selectNextOrCreateSubtitle`, `commitTimingAndAdvance`), active-row preview/audio-sync hooks, and track-targeted Selection Follows Playhead.
+    - `MainWindowSelection.cpp` — Selection facade delegating to `SubtitleSelectionModel`, transcribe/timing/translation advance (`selectNextOrCreateSubtitle`, `commitTimingAndAdvance`, `commitTranslationAndAdvance`), Translation Mode lifecycle & lock guards, active-row preview/audio-sync hooks, and track-targeted Selection Follows Playhead.
     - `MainWindowEditing.cpp` — Track-targeted `Ctrl+K` live-cut split/trim, razor splits, frame nudging, layer moves, insert/delete/ripple-delete/duplicate/join/sort/style assignment.
     - `MainWindowKaraoke.cpp` — Karaoke Tap Mode session lifecycle, custom pipe splits, syllable chip seeking, live boundary drag, undo/finalize tap, and non-destructive Karaoke FX apply/revert.
     - `MainWindowDialogs.cpp` — Style Manager, Timing Tools, Find/Replace, Script Properties/Resample, Lua Workspace launch, Command Palette, and QC cleanups.
@@ -101,7 +101,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
   - `LuaWorkerRunner.{hpp,cpp}` — Background `QThread` Lua runner with atomic cancellation for non-blocking live preview and FX scripts.
 - `models/`:
   - `SubtitleSelectionModel.{hpp,cpp}` — Single source of truth owning `{selected source rows, active row}` with automatic model-reset/removal reconciliation; read and written directly by `SubtitleGridPanel`, `TimelineCanvasWidget`, `RawAssEditorPanel`, `EffectControlsPanel`, and `VideoOverlayWidget`.
-  - `SubtitleTableModel.{hpp,cpp}` — `QAbstractTableModel` wrapping `core::AssDocument` with row-level `eventModified` and `documentReset` notifications.
+  - `SubtitleTableModel.{hpp,cpp}` — `QAbstractTableModel` wrapping `core::AssDocument` with row-level `eventModified`/`documentReset` notifications, `stableId`-keyed reference track storage with identity-warning flags, and non-`Text` column edit locking in Translation Mode.
   - `TakariProjectIO.{hpp,cpp}` — Qt 6 `QJsonDocument` + atomic `QSaveFile` serializer/parser for `.takari` schema v1 with unknown-key preservation, future-version rejection, corruption handling, and relative/absolute media link helpers (see [`docs/PROJECT_FORMAT.md`](PROJECT_FORMAT.md)).
   - `UndoCommands.{hpp,cpp}` — `QUndoCommand` implementations (`EditEventCommand`, selection-preserving `BatchEditEventsCommand`, `InsertEventCommand`, `RemoveEventCommand`, `DocumentSnapshotCommand`).
 - `widgets/`:
@@ -121,7 +121,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
   - `EffectControlsPanel.{hpp,cpp}` + `EffectControlsSections.cpp` — Collapsible multi-clip inspector (`Typography`, `Appearance`, `Transform & Anchor`, `Animation, Fade & 3D`, `Keyframes & Interpolation` with `KeyframeTrackStrip` & `KeyframeCurvePreview`) with mixed-value handling and persistent multi-selection.
   - `AudioSyncWorkbenchPanel.{hpp,cpp}` — Audio & Sync Workbench combining `PrecisionAudioZoomWidget` (Waveform / Vocal Spectrogram / Hybrid Overlay, draggable Green Start / Red End handles, keyframe snapping, VAD shading, onset ticks, Amber sub-line dividers) and 2 tabs: `Dialogue Sync` and `Timed Unit Sync` (`[Words | Syllables]` toggle, `AudioUnitStripWidget`, Tap / Hold-to-Sing / Punch-In, Onset Pre-Split, Chorus Clone, Kanji Timer, and jump to `Lua & FX` workspace).
   - `LuaLibraryPanel.{hpp,cpp}`, `LuaStudioPanel.{hpp,cpp}`, `VisualLuaBuilderWidget.{hpp,cpp}` — Dual-Mode Lua Workspace panels (Library + Reactive Parameters left; Code Mode editor + Visual Pipeline Builder + Diagnostics Console right).
-  - `RawAssEditorPanel.{hpp,cpp}` — Dual-view Clean Text / Raw ASS editor with mid-line override preservation, karaoke Raw ASS/metadata editing, live override syntax validation, and quick tag insertion.
+  - `RawAssEditorPanel.{hpp,cpp}` — Dual-view Clean Text / Raw ASS editor with mid-line override preservation, karaoke Raw ASS/metadata editing, live override syntax validation, quick tag insertion, and Translation Mode read-only Original reference box (with identity-loss warnings and metadata lock).
   - `QcReviewPanel.{hpp,cpp}` — Live `QcAuditorPanel` with `ok`/`warn`/`error` badge, severity filter, jump-to-issue list, and finishing tool shortcuts.
   - `ExportHubPanel.{hpp,cpp}` — Script health summary and multi-format import/export deliverable hub.
 - `dialogs/`:

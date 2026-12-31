@@ -21,8 +21,8 @@ This is the only section the executor updates routinely. Change a row only when 
 | G2 | Transcribe Loop | DONE | `a83853d` |
 | G3 | Timing Loop | DONE | `b6f00b4` |
 | G4 | `.takari` Project v1 | DONE | `a3d129f` |
-| G5 | Translate Loop | NOT STARTED | — |
-| G6 | Golden Workflow E2E | BLOCKED by G5 | — |
+| G5 | Translate Loop | DONE | `0efd6d7` |
+| G6 | Golden Workflow E2E | NOT STARTED | — |
 | **Phase 2 — Look** | | | |
 | G7 | Target Model & Capability Guard | BLOCKED by G6 | — |
 | G8 | Look System (presets + FX stack) | BLOCKED by G7 | — |

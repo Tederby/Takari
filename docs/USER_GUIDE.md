@@ -1,6 +1,6 @@
 # Takari User Guide
 
-> Verified against `a3d129f` (2026-12-31).
+> Verified against `0efd6d7` (2026-12-31).
 
 Takari is a native subtitle and karaoke editor supporting `.ass`/`.ssa` editing across timeline and subtitle grid views.
 
@@ -42,14 +42,23 @@ Takari enforces a **Strict Text Focus Guard**: while your cursor is inside a tex
 - **Scene, Keyframe & Continuous Snapping:** Press **`Ctrl+5`** (`time/snap/scene`) to snap selected line(s) to surrounding video keyframes, **`Ctrl+6`** / **`Ctrl+7`** to snap Start/End to the nearest keyframe, and **`Ctrl+8`** / **`Ctrl+9`** (`time/continuous/start`, `time/continuous/end`) to adjoin adjacent lines.
 - **Focus-Safe Re-Listen:** Press **`F3`** (Before Start), **`F4`** (Begin/Head), **`F5`** (Active Line), **`F6`** (End/Tail), **`F7`** (After End), or **`F8`** (Active Selection) at any time—including while typing in the Subtitle Editor—without losing text focus or cursor position.
 
+### Translate Loop (Translation Mode)
+1. Enable **Subtitle → Translation Mode (Lock Timing & Style)** or toggle **TL** in the Subtitle Grid header (`tool/translation_assistant/toggle`).
+2. Takari displays the read-only **Original** reference box directly above the Subtitle Editor (visible in both Grid-only and Timeline-only layouts) and shows the `Original` column in the Subtitle Grid.
+   - **Project Mode (`.takari`):** Original lines are snapshotted into `referenceTracks` (keyed by stable line identity) and persist across save/reopen.
+   - **Direct ASS Mode (`.ass`/`.ssa`):** Original lines are snapshotted read-only in memory for the session; saving `.ass` writes no extra metadata.
+3. Type the translation and press **`Enter`** (`tool/translation_assistant/commit`, ≤ 1 overhead action per line) to advance to the next translatable line while keeping editor focus (`Shift+Enter` still inserts `\N`). Use **Copy Original** (`tool/translation_assistant/insert_original`) to copy the active original line into the editor, and toggle **Skip comments/empty** (`translation/skipCommentsAndEmpty`, enabled by default) to skip comment and blank lines.
+4. While Translation Mode is active, only the `Text` field can change: Grid non-`Text` columns, Editor timing/style/layer/actor/tag controls, Timeline clip drags/trims, and timing/structural commands are locked. Focus-safe re-listen (`F3`–`F8`) remains active without moving text focus.
+5. Line-to-original mapping survives `insert`, `delete`, `sort`, and `undo`. If a line has no matched original (newly inserted or unresolved reference identity on reopen), Takari shows an inline warning and leaves the original blank rather than displaying another line's text.
+
 ### Typing-Safe Global Shortcuts (Work Even While Typing)
 *(Applies to both profiles; sourced from `src/ui/app/KeymapRegistry.cpp` and `src/ui/app/MainWindowShortcuts.cpp`.)*
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Enter` *(in Subtitle Editor)* | Commit current subtitle, advance to next line, or create a new line at the end (`grid/line/next/create`, keeps text focus) |
+| `Enter` *(in Subtitle Editor)* | Commit current subtitle and advance (`grid/line/next/create` in normal editing; `tool/translation_assistant/commit` in Translation Mode, keeps text focus) |
 | `Shift+Enter` *(in Subtitle Editor)* | Insert ASS hard line break (`\N`) without advancing |
-| `Ctrl+Enter` | Alias for `grid/line/next/create` (advance or create at end, keeps text focus) |
+| `Ctrl+Enter` | Alias for `Enter` in the Subtitle Editor (`grid/line/next/create`, or `tool/translation_assistant/commit` in Translation Mode) |
 | `Ctrl+G` | Commit timing and advance to next line (`audio/commit`, initializes untimed next line or creates at end) |
 | `Ctrl+Space` | Play / Pause video without leaving the text box |
 | `F3` / `F4` / `F5` / `F6` / `F7` | Re-listen: Play Before Start / Begin / Active Line / End / After End (1 key, preserves text focus) |
