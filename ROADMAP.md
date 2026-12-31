@@ -20,8 +20,8 @@ This is the only section the executor updates routinely. Change a row only when 
 | G1 | Single Source of Truth (selection + commands) | DONE | `f82525d` |
 | G2 | Transcribe Loop | DONE | `a83853d` |
 | G3 | Timing Loop | DONE | `b6f00b4` |
-| G4 | `.takari` Project v1 | NOT STARTED | — |
-| G5 | Translate Loop | BLOCKED by G4 | — |
+| G4 | `.takari` Project v1 | DONE | `a3d129f` |
+| G5 | Translate Loop | NOT STARTED | — |
 | G6 | Golden Workflow E2E | BLOCKED by G5 | — |
 | **Phase 2 — Look** | | | |
 | G7 | Target Model & Capability Guard | BLOCKED by G6 | — |

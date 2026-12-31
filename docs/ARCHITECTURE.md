@@ -1,6 +1,6 @@
 # Takari Architecture
 
-> Verified against `b6f00b4` (2026-12-31).
+> Verified against `a3d129f` (2026-12-31).
 
 Takari is a native C++20 and Qt 6 subtitle and karaoke Non-Linear Editor (NLE) supporting `.ass`/`.ssa` editing with timeline and grid views.
 
@@ -57,6 +57,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 - `SubtitleDiff.{hpp,cpp}` — Line-level document diffing (`diffDocuments`) reporting unchanged, added, removed, and modified events with timing deltas.
 - `BatchReplace.{hpp,cpp}` — Multi-group literal/regex find-and-replace engine with dry-run support.
 - `ExportFilterPipeline.{hpp,cpp}` — Configurable export transform pipeline (visible-only filtering, tag cleanup, script-info cleanup, style remapping/pruning, framerate scaling).
+- `TakariProject.{hpp,cpp}` — Pure C++20 `.takari` project v1 data model, schema version/value validation, byte-identical ASS embed/extract (`embedAssDocument`/`extractAssDocument`), and relative-first media link candidate path resolution (see [`docs/PROJECT_FORMAT.md`](PROJECT_FORMAT.md)).
 
 ### `src/cli/` (Headless CLI — Zero Qt / Media)
 - `main.cpp` (`takari-cli`) — Headless batch executable linking `aegicut_core` and `aegicut_automation` for format conversion, QC, resampling, and Lua script execution.
@@ -88,7 +89,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
     - `MainWindowWorkspace.cpp` — 5 workspace presets (`Subtitling` with side-by-side Subtitle Grid and Timeline, `Audio & Sync`, `Typesetting`, `Lua & FX`, `Review & Export`), versioned dock layout/session persistence (`QSettings` `workspaces/v7/`, `timing/defaultDurationMs`, and `timing/autoPlayNextOnCommit`), and hover-maximize (`` ` `` / `~`).
     - `MainWindowShortcuts.cpp` — Application-level `eventFilter` (text-focus, modal/popup, `QDialog`, and floating-dock text-input guards), visual typesetting keyboard nudges, `Alt+Shift+1..5` workspace hotkeys, and `KeymapRegistry` → `CommandDispatcher` action routing.
     - `MainWindowMenus.cpp` — Menu bar (including dynamic `&Automation` menu), main toolbar, workspace switcher wiring, Clip Collision Behavior menu, and Recent Files menu.
-    - `MainWindowFileIO.cpp` — New/open/save, autosave & crash recovery, drag-and-drop, multi-format subtitle I/O (`.ass`/`.ssa`/`.srt`/`.vtt`/`.sbv`/`.sub`/`.lrc`/`.ttml`/`.dfxp`/`.ytt`/`.txt`), MKV subtitle extraction, and FFmpeg video export dialog launch.
+    - `MainWindowFileIO.cpp` — Dual Mode (`PROJECT` vs `DIRECT ASS`) session lifecycle, `.takari` project open/save/upgrade, lossless `.ass` export, mode-aware autosave & crash recovery (`recovery.takari` vs `recovery.ass`), media reconnect & relink prompt, drag-and-drop, multi-format subtitle I/O (`.ass`/`.ssa`/`.srt`/`.vtt`/`.sbv`/`.sub`/`.lrc`/`.ttml`/`.dfxp`/`.ytt`/`.txt`), MKV subtitle extraction, and FFmpeg video export dialog launch.
     - `MainWindowPlayback.cpp` — Media loading, coalesced scrub seeking, playhead/loop control, `J`/`K`/`L` shuttle (with timer-driven reverse shuttle), keyframe/edit-point/marker jumping, video/scene/continuous timing snaps (`snapLineBoundaryToPlayhead`, `snapSelectedToScene`, `makeTimingContinuous`), debounced live ASS sync (with non-destructive Lua Live Preview override) to `libmpv`, and PlayRes overlay sync.
     - `MainWindowSelection.cpp` — Selection facade delegating to `SubtitleSelectionModel`, transcribe/timing advance (`selectNextOrCreateSubtitle`, `commitTimingAndAdvance`), active-row preview/audio-sync hooks, and track-targeted Selection Follows Playhead.
     - `MainWindowEditing.cpp` — Track-targeted `Ctrl+K` live-cut split/trim, razor splits, frame nudging, layer moves, insert/delete/ripple-delete/duplicate/join/sort/style assignment.
@@ -101,6 +102,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 - `models/`:
   - `SubtitleSelectionModel.{hpp,cpp}` — Single source of truth owning `{selected source rows, active row}` with automatic model-reset/removal reconciliation; read and written directly by `SubtitleGridPanel`, `TimelineCanvasWidget`, `RawAssEditorPanel`, `EffectControlsPanel`, and `VideoOverlayWidget`.
   - `SubtitleTableModel.{hpp,cpp}` — `QAbstractTableModel` wrapping `core::AssDocument` with row-level `eventModified` and `documentReset` notifications.
+  - `TakariProjectIO.{hpp,cpp}` — Qt 6 `QJsonDocument` + atomic `QSaveFile` serializer/parser for `.takari` schema v1 with unknown-key preservation, future-version rejection, corruption handling, and relative/absolute media link helpers (see [`docs/PROJECT_FORMAT.md`](PROJECT_FORMAT.md)).
   - `UndoCommands.{hpp,cpp}` — `QUndoCommand` implementations (`EditEventCommand`, selection-preserving `BatchEditEventsCommand`, `InsertEventCommand`, `RemoveEventCommand`, `DocumentSnapshotCommand`).
 - `widgets/`:
   - `NleWidgets.{hpp,cpp}` — `WorkspaceSwitcherBar`, `CollapsibleSection`, Enter-to-apply `ScrubDoubleSpinBox` / `ScrubSpinBox`, and `installWheelScrollGuard`.

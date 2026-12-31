@@ -1,6 +1,6 @@
 # Takari User Guide
 
-> Verified against `b6f00b4` (2026-12-31).
+> Verified against `a3d129f` (2026-12-31).
 
 Takari is a native subtitle and karaoke editor supporting `.ass`/`.ssa` editing across timeline and subtitle grid views.
 
@@ -8,10 +8,12 @@ Takari is a native subtitle and karaoke editor supporting `.ass`/`.ssa` editing 
 
 ## 1. Quick Start & Workspaces
 
-### Opening Files
-- **Drag & Drop** any supported subtitle file (`.ass`, `.ssa`, `.srt`, `.vtt`, `.sbv`, `.sub`, `.lrc`, `.ttml`, `.dfxp`) or video/audio file (`.mkv`, `.mp4`, `.webm`, `.mov`, `.avi`, `.ts`, `.m2ts`, `.flv`, `.wmv`, `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.ac3`) directly onto the main window.
-- Or use **File → Open Subtitle...** (`Ctrl+O`) and **File → Open Video / Audio...** (`Ctrl+Shift+O`). The loaded video filename appears in both the Program Monitor header and window title.
-- Unsaved edits are automatically backed up for crash recovery and offered for restore on next launch.
+### Opening Files & Dual Mode (`PROJECT` vs. `DIRECT ASS`)
+- **Drag & Drop** any Takari project (`.takari`), supported subtitle file (`.ass`, `.ssa`, `.srt`, `.vtt`, `.sbv`, `.sub`, `.lrc`, `.ttml`, `.dfxp`), or video/audio file (`.mkv`, `.mp4`, `.webm`, `.mov`, `.avi`, `.ts`, `.m2ts`, `.flv`, `.wmv`, `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.ac3`) directly onto the main window.
+- Or use **File → Open Project / Subtitle...** (`Ctrl+O`) and **File → Open Video / Audio...** (`Ctrl+Shift+O`). The loaded video filename appears in both the Program Monitor header and window title.
+- **Project Mode (`PROJECT` badge in status bar):** Entered on startup, **File → New Project** (`Ctrl+N`), opening a `.takari` file, **File → Save As Project (.takari)...**, or importing non-ASS subtitles. `Ctrl+S` writes a `.takari` project containing the lossless embedded ASS script, media links (reconnecting automatically on open, with a relink prompt if moved/missing), timeline markers, and view state (active row, playhead, timeline zoom/scroll). Use **File → Export → ASS Subtitle (.ass)...** to write the embedded script unchanged without leaving Project Mode. See [`docs/PROJECT_FORMAT.md`](PROJECT_FORMAT.md).
+- **Direct ASS Mode (`DIRECT ASS` badge in status bar):** Entered when opening an `.ass` or `.ssa` file directly. `Ctrl+S` writes directly back to `.ass`/`.ssa` with byte-identical round-trip preservation. Use **File → Save As Project (.takari)...** to upgrade the session into a `.takari` project.
+- Unsaved edits are automatically backed up for crash recovery (`recovery.takari` in Project Mode, `recovery.ass` in Direct ASS Mode) and offered for restore on next launch.
 
 ### Workspace Presets
 Switch workspaces from the centered **Workspace Switcher** bar in the top toolbar, via **Window → Workspaces**, or with `Alt+Shift+1` through `Alt+Shift+5`:
@@ -204,7 +206,7 @@ Switch to the **Audio & Sync** workspace to access audio-first timing across dia
 ## 6. Importing, QC, Tools & Exporting
 
 ### Importing & Opening Subtitles
-- **Direct Open (`Ctrl+O`) & Drag-and-Drop**: Open `.ass`, `.ssa`, `.srt`, `.vtt` (WebVTT), `.sbv` (YouTube SubViewer), `.sub` (MicroDVD), `.lrc` (Standard & Enhanced Karaoke Lyrics), and `.ttml`/`.dfxp` directly. Native `.ass`/`.ssa` files preserve lossless round-trip serialization; non-ASS formats auto-import safely as unsaved ASS documents so the original source file is never overwritten.
+- **Direct Open (`Ctrl+O`) & Drag-and-Drop**: Open `.takari` projects, native `.ass`/`.ssa` files (Direct ASS Mode, lossless round-trip), or `.srt`, `.vtt` (WebVTT), `.sbv` (YouTube SubViewer), `.sub` (MicroDVD), `.lrc` (Standard & Enhanced Karaoke Lyrics), and `.ttml`/`.dfxp` directly. Non-ASS formats import safely into an unsaved Project Mode session so the original source file is never overwritten.
 - **Extract from MKV / MP4**: **File → Import → Extract Subtitle from Video (.mkv / .mp4)...** (or via Export Hub) probes embedded ASS, SSA, SRT, and WebVTT tracks via FFmpeg and loads the chosen track directly into the editor.
 - **Plain Text**: Import line-by-line `.txt` lyrics/transcripts via **File → Import**.
 
