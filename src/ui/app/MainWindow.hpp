@@ -270,6 +270,7 @@ public:
 
     void setPlayheadMs(int64_t ms);
     [[nodiscard]] int64_t playheadMs() const noexcept { return m_playheadMs; }
+    [[nodiscard]] int64_t resolvePreviewSeekMs(int64_t playheadMs) const;
     void setUserPlaybackSpeed(double speed);
     [[nodiscard]] double userPlaybackSpeed() const noexcept { return m_userPlaybackSpeed; }
 

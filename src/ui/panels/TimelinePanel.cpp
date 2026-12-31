@@ -177,7 +177,12 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     m_snapBtn->setProperty("compact", true);
     m_snapBtn->setFixedHeight(24);
     m_snapBtn->setIcon(QIcon(QStringLiteral(":/icons/snap.svg")));
-    m_snapBtn->setToolTip(QStringLiteral("<b>Magnetic Snapping</b> (S)<br>Snap clips to playhead, keyframes, markers, and edges."));
+    m_snapBtn->setToolTip(QStringLiteral(
+        "<b>Magnetic Snapping</b> (S)<br>"
+        "Snap clips and markers to playhead, keyframes, markers, and edges.<br>"
+        "Hold <b>Shift</b> while dragging clips/markers to temporarily toggle snap, "
+        "or hold <b>Shift</b> while scrubbing the playhead to snap it."
+    ));
 
     m_quantModeBtn = new QPushButton(QStringLiteral("10ms CS"), this);
     m_quantModeBtn->setObjectName(QStringLiteral("timelineQuantModeBtn"));

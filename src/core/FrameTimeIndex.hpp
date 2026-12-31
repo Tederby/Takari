@@ -30,6 +30,12 @@ public:
     // Returns presentation timestamp in milliseconds for `frameIndex` (clamped to valid range).
     [[nodiscard]] int64_t timeMsForFrame(size_t frameIndex) const noexcept;
 
+    // Returns the first video frame timestamp >= `ms` (Aegisub START-frame semantics), or last frame if past end.
+    [[nodiscard]] int64_t firstFrameTimeAtOrAfterMs(int64_t ms) const noexcept;
+
+    // Returns the last video frame timestamp < `ms` (Aegisub END-frame semantics), or first frame if before start.
+    [[nodiscard]] int64_t lastFrameTimeBeforeMs(int64_t ms) const noexcept;
+
     // Steps `frameDelta` frames from `currentMs` using exact CFR/VFR timestamps.
     [[nodiscard]] int64_t stepFrameTimeMs(int64_t currentMs, int frameDelta) const noexcept;
 

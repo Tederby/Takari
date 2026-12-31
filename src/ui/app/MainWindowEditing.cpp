@@ -16,6 +16,16 @@
 
 namespace aegicut::ui {
 
+namespace {
+
+// Floor raw millisecond playhead positions to ASS centiseconds so serialized .ass boundaries
+// never round UP past the displayed video frame's PTS after Ctrl+K / Q / W cuts.
+[[nodiscard]] int64_t floorToAssCentiseconds(int64_t ms) noexcept {
+    return std::max<int64_t>(0, (ms / 10) * 10);
+}
+
+} // namespace
+
 void MainWindow::rippleDeleteSelectedLines() {
     if (guardTranslationLock(QStringLiteral("ripple delete"))) {
         return;
@@ -101,20 +111,35 @@ void MainWindow::liveSplitAtPlayhead() {
     if (guardTranslationLock(QStringLiteral("split at playhead"))) {
         return;
     }
+    if (!m_model) {
+        return;
+    }
+    const int64_t splitMs = floorToAssCentiseconds(m_playheadMs);
+
     // Premiere Pro track-targeting Ctrl+K:
-    // When Follow is OFF, slice all clips strictly spanning playhead on Targeted ([T]) & Unlocked tracks.
-    if (!m_selectionFollowsPlayhead && m_timeline && m_timeline->canvas() && m_model) {
+    // - When a single track is pinned (e.g., Follow L1), strictly slice only that pinned layer.
+    // - Otherwise, strictly slice all Targeted ([T]) & Unlocked layers.
+    // - Never silently fall back to slicing an unrelated/untargeted track.
+    if (m_timeline && m_timeline->canvas()) {
         const auto* canvas = m_timeline->canvas();
+        const int pinnedLayer = canvas->followTargetLayer();
         core::AssDocument before = m_model->document();
         core::AssDocument after = before;
         bool changed = false;
         size_t lastActive = 0;
         for (size_t i = after.eventCount(); i-- > 0;) {
             const auto& ev = after.eventAt(i);
-            if (!canvas->isLayerTargeted(ev.layer) || canvas->isLayerLocked(ev.layer)) {
+            if (canvas->isLayerLocked(ev.layer)) {
                 continue;
             }
-            const auto res = core::splitEventAtTime(after, i, core::AssTime(m_playheadMs), true);
+            if (pinnedLayer >= 0) {
+                if (ev.layer != pinnedLayer) {
+                    continue;
+                }
+            } else if (!canvas->isLayerTargeted(ev.layer)) {
+                continue;
+            }
+            const auto res = core::splitEventAtTime(after, i, core::AssTime(splitMs), true);
             if (res.changed) {
                 changed = true;
                 lastActive = res.activeRow;
@@ -125,18 +150,20 @@ void MainWindow::liveSplitAtPlayhead() {
                 m_model,
                 std::move(before),
                 std::move(after),
-                QStringLiteral("Split at Playhead (Targeted Tracks)")
+                pinnedLayer >= 0
+                    ? QStringLiteral("Split at Playhead (Layer L%1)").arg(pinnedLayer)
+                    : QStringLiteral("Split at Playhead (Targeted Tracks)")
             ));
             selectRow(static_cast<int>(lastActive));
-            return;
         }
+        return;
     }
 
     const int row = resolveTargetRowForPlayhead(true);
     if (row < 0) {
         return;
     }
-    handleRazorSplit(row, m_playheadMs);
+    handleRazorSplit(row, splitMs);
 }
 
 void MainWindow::liveSplitAllTracksAtPlayhead() {
@@ -182,7 +209,7 @@ void MainWindow::liveTrimStartAtPlayhead() {
     }
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
-    const auto res = core::trimStartToTime(after, static_cast<size_t>(row), core::AssTime(m_playheadMs), true);
+    const auto res = core::trimStartToTime(after, static_cast<size_t>(row), core::AssTime(floorToAssCentiseconds(m_playheadMs)), true);
     if (!res.changed) {
         return;
     }
@@ -201,7 +228,7 @@ void MainWindow::liveTrimEndAtPlayhead() {
     }
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
-    const auto res = core::trimEndToTime(after, static_cast<size_t>(row), core::AssTime(m_playheadMs));
+    const auto res = core::trimEndToTime(after, static_cast<size_t>(row), core::AssTime(floorToAssCentiseconds(m_playheadMs)));
     if (!res.changed) {
         return;
     }

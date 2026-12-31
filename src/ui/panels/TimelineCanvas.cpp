@@ -6,6 +6,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPolygonF>
 
 #include <algorithm>
 #include <array>
@@ -816,33 +817,98 @@ void TimelineCanvasWidget::drawAudioTrack(QPainter& p, const QRect& rect) const 
     const int midY = rect.center().y();
     const double halfH = std::max(2.0, static_cast<double>(rect.height() - 6) * 0.5);
     p.setPen(QColor(68, 178, 146));
-    const double peaksPerSec = static_cast<double>(m_audioData->peaksPerSecond);
+    const double peaksPerSec = static_cast<double>(std::max(1, m_audioData->peaksPerSecond));
+    const bool hasRawPcm = (m_audioData->scrubPcm16 && !m_audioData->scrubPcm16->empty());
+    const double pcmRate = static_cast<double>(m_audioData->sampleRate > 0 ? m_audioData->sampleRate : 16000);
 
-    for (int x = rect.left(); x < rect.right(); ++x) {
-        const double t0 = m_viewStartSec + static_cast<double>(x - kHeaderWidth) / m_pxPerSec;
-        const double t1 = m_viewStartSec + static_cast<double>(x + 1 - kHeaderWidth) / m_pxPerSec;
-        if (t1 < 0.0) {
-            continue;
+    if (hasRawPcm && m_pxPerSec > peaksPerSec) {
+        const auto& pcm = *m_audioData->scrubPcm16;
+        const size_t totalSamples = pcm.size();
+        constexpr double kInvInt16 = 1.0 / 32768.0;
+
+        if (m_pxPerSec > pcmRate) {
+            // Ultra-zoom (> 1 pixel per sample): draw crisp antialiased sample-to-sample polyline
+            const double tStart = std::max(0.0, m_viewStartSec + static_cast<double>(rect.left() - kHeaderWidth) / m_pxPerSec);
+            const double tEnd = std::max(tStart, m_viewStartSec + static_cast<double>(rect.right() - kHeaderWidth) / m_pxPerSec);
+            const size_t s0 = static_cast<size_t>(std::floor(tStart * pcmRate));
+            const size_t s1 = std::min(totalSamples, static_cast<size_t>(std::ceil(tEnd * pcmRate)) + 1u);
+            if (s0 < s1) {
+                QPolygonF poly;
+                poly.reserve(static_cast<qsizetype>(s1 - s0));
+                for (size_t s = s0; s < s1; ++s) {
+                    const double tSec = static_cast<double>(s) / pcmRate;
+                    const double px = static_cast<double>(kHeaderWidth) + (tSec - m_viewStartSec) * m_pxPerSec;
+                    const double val = std::clamp(static_cast<double>(pcm[s]) * kInvInt16, -1.0, 1.0);
+                    const double py = std::clamp(
+                        static_cast<double>(midY) - val * halfH,
+                        static_cast<double>(rect.top() + 1),
+                        static_cast<double>(rect.bottom() - 1)
+                    );
+                    poly.append(QPointF(px, py));
+                }
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setPen(QPen(QColor(82, 204, 168), 1.3));
+                p.drawPolyline(poly);
+                p.setRenderHint(QPainter::Antialiasing, false);
+            }
+        } else {
+            // High-zoom (200..sampleRate px/s): compute exact per-pixel min/max directly from raw PCM
+            for (int x = rect.left(); x < rect.right(); ++x) {
+                const double t0 = m_viewStartSec + static_cast<double>(x - kHeaderWidth) / m_pxPerSec;
+                const double t1 = m_viewStartSec + static_cast<double>(x + 1 - kHeaderWidth) / m_pxPerSec;
+                if (t1 < 0.0) {
+                    continue;
+                }
+                const size_t s0 = static_cast<size_t>(std::max(0.0, t0 * pcmRate));
+                if (s0 >= totalSamples) {
+                    break;
+                }
+                const size_t s1 = std::min(
+                    totalSamples,
+                    std::max(s0 + 1u, static_cast<size_t>(std::max(0.0, t1 * pcmRate)))
+                );
+                int16_t mnRaw = pcm[s0];
+                int16_t mxRaw = pcm[s0];
+                for (size_t s = s0 + 1u; s < s1; ++s) {
+                    mnRaw = std::min(mnRaw, pcm[s]);
+                    mxRaw = std::max(mxRaw, pcm[s]);
+                }
+                const double mn = std::clamp(static_cast<double>(mnRaw) * kInvInt16, -1.0, 1.0);
+                const double mx = std::clamp(static_cast<double>(mxRaw) * kInvInt16, -1.0, 1.0);
+                const int yTop = std::clamp(midY - static_cast<int>(std::lround(mx * halfH)),
+                                            rect.top() + 1, rect.bottom() - 1);
+                const int yBot = std::clamp(midY - static_cast<int>(std::lround(mn * halfH)),
+                                            rect.top() + 1, rect.bottom() - 1);
+                p.drawLine(x, yTop, x, std::max(yTop + 1, yBot));
+            }
         }
-        const size_t idx0 = static_cast<size_t>(std::max(0.0, t0 * peaksPerSec));
-        const size_t idx1 = std::min(
-            m_audioData->peakMax.size(),
-            std::max(idx0 + 1, static_cast<size_t>(std::max(0.0, t1 * peaksPerSec)))
-        );
-        if (idx0 >= m_audioData->peakMax.size()) {
-            break;
+    } else {
+        for (int x = rect.left(); x < rect.right(); ++x) {
+            const double t0 = m_viewStartSec + static_cast<double>(x - kHeaderWidth) / m_pxPerSec;
+            const double t1 = m_viewStartSec + static_cast<double>(x + 1 - kHeaderWidth) / m_pxPerSec;
+            if (t1 < 0.0) {
+                continue;
+            }
+            const size_t idx0 = static_cast<size_t>(std::max(0.0, t0 * peaksPerSec));
+            const size_t idx1 = std::min(
+                m_audioData->peakMax.size(),
+                std::max(idx0 + 1, static_cast<size_t>(std::max(0.0, t1 * peaksPerSec)))
+            );
+            if (idx0 >= m_audioData->peakMax.size()) {
+                break;
+            }
+            float mn = 0.0f;
+            float mx = 0.0f;
+            for (size_t k = idx0; k < idx1; ++k) {
+                mn = std::min(mn, std::clamp(m_audioData->peakMin[k], -1.0f, 1.0f));
+                mx = std::max(mx, std::clamp(m_audioData->peakMax[k], -1.0f, 1.0f));
+            }
+            const int yTop = std::clamp(midY - static_cast<int>(std::lround(static_cast<double>(mx) * halfH)),
+                                        rect.top() + 1, rect.bottom() - 1);
+            const int yBot = std::clamp(midY - static_cast<int>(std::lround(static_cast<double>(mn) * halfH)),
+                                        rect.top() + 1, rect.bottom() - 1);
+            p.drawLine(x, yTop, x, std::max(yTop + 1, yBot));
         }
-        float mn = 0.0f;
-        float mx = 0.0f;
-        for (size_t k = idx0; k < idx1; ++k) {
-            mn = std::min(mn, std::clamp(m_audioData->peakMin[k], -1.0f, 1.0f));
-            mx = std::max(mx, std::clamp(m_audioData->peakMax[k], -1.0f, 1.0f));
-        }
-        const int yTop = std::clamp(midY - static_cast<int>(std::lround(static_cast<double>(mx) * halfH)),
-                                    rect.top() + 1, rect.bottom() - 1);
-        const int yBot = std::clamp(midY - static_cast<int>(std::lround(static_cast<double>(mn) * halfH)),
-                                    rect.top() + 1, rect.bottom() - 1);
-        p.drawLine(x, yTop, x, std::max(yTop + 1, yBot));
     }
 
     p.setPen(QColor(46, 98, 84, 150));
@@ -1038,6 +1104,49 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     const QFontMetrics fm(p.font());
 
     if (m_model) {
+        // When Alt+Dragging to duplicate clips, keep a subtle dashed shadow at each original clip's position
+        // so the user has clear visual feedback that the source stays in place while placing the copy.
+        if (m_dragMode == DragMode::MoveClips && m_dragThresholdCrossed && m_dragDuplicateOnRelease &&
+            !m_dragGroupOriginals.empty()) {
+            for (const auto& [origRow, origEv] : m_dragGroupOriginals) {
+                if (origRow < 0 || static_cast<size_t>(origRow) >= m_laneLayout.rowVisualLane.size()) {
+                    continue;
+                }
+                const int64_t osMs = origEv.start.milliseconds();
+                const int64_t oeMs = origEv.end.milliseconds();
+                if (oeMs < viewStartMs || osMs > viewEndMs) {
+                    continue;
+                }
+                const int origVisualLane = m_laneLayout.rowVisualLane[static_cast<size_t>(origRow)];
+                const int oy = subTopY + origVisualLane * m_laneHeight - m_verticalScrollPx;
+                if (oy + m_laneHeight < subTopY || oy > videoLaneY) {
+                    continue;
+                }
+                const int ox1 = std::max(kHeaderWidth + 1, timeToX(osMs));
+                const int ox2 = std::min(w, std::max(ox1 + 6, timeToX(oeMs)));
+                const QRect ghostRect(ox1, oy + 3, std::max(6, ox2 - ox1), m_laneHeight - 6);
+
+                p.save();
+                p.setRenderHint(QPainter::Antialiasing, true);
+                QPainterPath ghostPath;
+                ghostPath.addRoundedRect(QRectF(ghostRect), 3.0, 3.0);
+                p.fillPath(ghostPath, QColor(45, 98, 168, 72));
+                QPen dashPen(QColor(135, 192, 255, 175), 1.0, Qt::DashLine);
+                p.setPen(dashPen);
+                p.drawPath(ghostPath);
+                if (ghostRect.width() > 22) {
+                    const QString origElided = fm.elidedText(
+                        QString::fromStdString(origEv.visibleText()),
+                        Qt::ElideRight,
+                        std::max(8, ghostRect.width() - 9)
+                    );
+                    p.setPen(QColor(195, 206, 224, 150));
+                    p.drawText(ghostRect.adjusted(5, 1, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, origElided);
+                }
+                p.restore();
+            }
+        }
+
         const int n = m_model->rowCount();
         for (int i = 0; i < n; ++i) {
             const auto* ev = m_model->eventAt(i);
@@ -1220,7 +1329,19 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             p.restore();
 
             if (clipRect.width() > 22) {
-                const int leftPad = overlaps ? 7 : 5;
+                const bool showDupBadge = isMovingGroup && m_dragDuplicateOnRelease && clipRect.width() > 36;
+                const int leftPad = (overlaps ? 7 : 5) + (showDupBadge ? 16 : 0);
+                if (showDupBadge) {
+                    const QRect badgeRect(clipRect.left() + (overlaps ? 6 : 4), clipRect.center().y() - 6, 12, 12);
+                    p.save();
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(88, 206, 138));
+                    p.drawRoundedRect(badgeRect, 2.0, 2.0);
+                    p.setPen(QColor(18, 22, 28));
+                    p.drawText(badgeRect, Qt::AlignCenter, QStringLiteral("+"));
+                    p.restore();
+                }
                 const QString rawLabel = QString::fromStdString(ev->visibleText());
                 const QString elided = fm.elidedText(rawLabel, Qt::ElideRight, std::max(8, clipRect.width() - leftPad - 4));
                 p.setPen(hidden ? QColor(145, 150, 168) : QColor(233, 234, 240));

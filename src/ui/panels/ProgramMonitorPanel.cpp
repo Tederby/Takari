@@ -3,6 +3,7 @@
 
 #include "core/AssTime.hpp"
 
+#include <QAbstractItemView>
 #include <QClipboard>
 #include <QFileInfo>
 #include <QFrame>
@@ -18,6 +19,7 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStringList>
+#include <QTimer>
 #include <QToolTip>
 #include <QVBoxLayout>
 
@@ -618,6 +620,7 @@ ProgramMonitorPanel::ProgramMonitorPanel(QWidget* parent)
         }
     });
     if (m_zoomCombo->lineEdit()) {
+        m_zoomCombo->lineEdit()->installEventFilter(this);
         connect(m_zoomCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]() {
             QString txt = m_zoomCombo->currentText().trimmed();
             if (txt.compare(QStringLiteral("Fit"), Qt::CaseInsensitive) == 0) {
@@ -1224,7 +1227,16 @@ void ProgramMonitorPanel::setZoomPercent(double percent) {
     m_zoomPercent = clampedPct;
     if (m_zoomCombo) {
         const QSignalBlocker b(m_zoomCombo);
-        m_zoomCombo->setEditText(QStringLiteral("%1%").arg(static_cast<int>(std::lround(clampedPct))));
+        const QString formatted = QStringLiteral("%1%").arg(static_cast<int>(std::lround(clampedPct)));
+        int matchedIndex = -1;
+        for (int i = 1; i < m_zoomCombo->count(); ++i) {
+            if (std::abs(m_zoomCombo->itemData(i).toDouble() - clampedPct) < 0.5) {
+                matchedIndex = i;
+                break;
+            }
+        }
+        m_zoomCombo->setCurrentIndex(matchedIndex);
+        m_zoomCombo->setEditText(formatted);
     }
     recomputeZoomForViewport();
 }
@@ -1344,6 +1356,20 @@ void ProgramMonitorPanel::applyViewportCursor(Qt::CursorShape cursor) {
 }
 
 bool ProgramMonitorPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (m_zoomCombo && watched == m_zoomCombo->lineEdit() && event->type() == QEvent::MouseButtonPress) {
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::LeftButton && m_zoomCombo->view() && !m_zoomCombo->view()->isVisible()) {
+            m_zoomCombo->showPopup();
+            QTimer::singleShot(0, m_zoomCombo, [this]() {
+                if (m_zoomCombo && m_zoomCombo->lineEdit()) {
+                    m_zoomCombo->lineEdit()->setFocus();
+                    m_zoomCombo->lineEdit()->selectAll();
+                }
+            });
+            return true;
+        }
+    }
+
     if (watched == m_viewportFrame && event->type() == QEvent::Resize) {
         if (!m_fitToViewport) {
             recomputeZoomForViewport();

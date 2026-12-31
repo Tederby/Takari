@@ -90,6 +90,28 @@ int64_t FrameTimeIndex::timeMsForFrame(size_t frameIndex) const noexcept {
     return m_frameTimesMs[clamped];
 }
 
+int64_t FrameTimeIndex::firstFrameTimeAtOrAfterMs(int64_t ms) const noexcept {
+    if (m_frameTimesMs.empty()) {
+        return std::max<int64_t>(0, ms);
+    }
+    const auto it = std::lower_bound(m_frameTimesMs.begin(), m_frameTimesMs.end(), ms);
+    if (it == m_frameTimesMs.end()) {
+        return m_frameTimesMs.back();
+    }
+    return *it;
+}
+
+int64_t FrameTimeIndex::lastFrameTimeBeforeMs(int64_t ms) const noexcept {
+    if (m_frameTimesMs.empty()) {
+        return std::max<int64_t>(0, ms);
+    }
+    const auto it = std::lower_bound(m_frameTimesMs.begin(), m_frameTimesMs.end(), ms);
+    if (it == m_frameTimesMs.begin()) {
+        return m_frameTimesMs.front();
+    }
+    return *std::prev(it);
+}
+
 int64_t FrameTimeIndex::stepFrameTimeMs(int64_t currentMs, int frameDelta) const noexcept {
     if (m_frameTimesMs.empty()) {
         return std::max<int64_t>(0, currentMs);

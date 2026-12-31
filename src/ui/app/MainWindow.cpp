@@ -159,7 +159,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_scrubSeekTimer->setInterval(25);
     connect(m_scrubSeekTimer, &QTimer::timeout, this, [this]() {
         if (m_pendingScrubSeekMs >= 0 && m_programMonitor) {
-            const int64_t targetMs = m_pendingScrubSeekMs;
+            const int64_t targetMs = resolvePreviewSeekMs(m_pendingScrubSeekMs);
             m_pendingScrubSeekMs = -1;
             m_programMonitor->seekMs(targetMs);
         }
@@ -879,7 +879,7 @@ void MainWindow::setupDockWorkspace() {
         m_pendingScrubSeekMs = -1;
         m_playheadMs = std::max<int64_t>(0, ms);
         if (m_programMonitor) {
-            m_programMonitor->seekMs(m_playheadMs);
+            m_programMonitor->seekMs(resolvePreviewSeekMs(m_playheadMs));
             m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
         }
     });

@@ -170,7 +170,15 @@ void MainWindow::jumpVideoToLineBoundary(bool toEnd) {
         return;
     }
     stopReverseShuttle();
-    const int64_t targetMs = toEnd ? ev->end.milliseconds() : ev->start.milliseconds();
+    int64_t targetMs = toEnd ? ev->end.milliseconds() : ev->start.milliseconds();
+    if (m_programMonitor && m_programMonitor->videoWidget()) {
+        const auto& frameIdx = m_programMonitor->videoWidget()->frameTimeIndex();
+        if (!frameIdx.empty()) {
+            targetMs = toEnd
+                           ? std::max(ev->start.milliseconds(), frameIdx.lastFrameTimeBeforeMs(ev->end.milliseconds()))
+                           : frameIdx.firstFrameTimeAtOrAfterMs(ev->start.milliseconds());
+        }
+    }
     setPlayheadMs(targetMs);
     statusBar()->showMessage(
         QStringLiteral("Jumped to line %1 (%2)")
@@ -526,7 +534,41 @@ void MainWindow::setClipCollisionMode(core::ClipCollisionMode mode) {
     );
 }
 
+int64_t MainWindow::resolvePreviewSeekMs(int64_t playheadMs) const {
+    const int64_t clamped = std::max<int64_t>(0, playheadMs);
+    if (!m_programMonitor || !m_programMonitor->videoWidget() || !m_model) {
+        return clamped;
+    }
+    const auto& frameIdx = m_programMonitor->videoWidget()->frameTimeIndex();
+    if (frameIdx.empty()) {
+        return clamped;
+    }
+    const size_t fIdx = frameIdx.frameIndexForTimeMs(clamped);
+    const int64_t framePts = frameIdx.timeMsForFrame(fIdx);
+    if (framePts >= clamped) {
+        return clamped;
+    }
+    const auto* canvas = m_timeline ? m_timeline->canvas() : nullptr;
+    const int n = m_model->rowCount();
+    for (int i = 0; i < n; ++i) {
+        const auto* ev = m_model->eventAt(i);
+        if (!ev || ev->type != core::AssEventType::Dialogue) {
+            continue;
+        }
+        if (canvas && canvas->isLayerHidden(ev->layer)) {
+            continue;
+        }
+        const int64_t startMs = ev->start.milliseconds();
+        const int64_t endMs = ev->end.milliseconds();
+        if (startMs > framePts && startMs <= clamped && clamped < endMs) {
+            return frameIdx.firstFrameTimeAtOrAfterMs(clamped);
+        }
+    }
+    return clamped;
+}
+
 void MainWindow::setPlayheadMs(int64_t ms) {
+    m_manualScrubClock.restart();
     m_playheadMs = std::max<int64_t>(0, ms);
     m_timeline->setPlayheadMs(m_playheadMs);
     if (m_audioSyncWorkbench) {
@@ -535,7 +577,7 @@ void MainWindow::setPlayheadMs(int64_t ms) {
     if (m_effectControls) {
         m_effectControls->setPlayheadMs(m_playheadMs);
     }
-    m_programMonitor->seekMs(m_playheadMs);
+    m_programMonitor->seekMs(resolvePreviewSeekMs(m_playheadMs));
     m_programMonitor->setTimecode(QString::fromStdString(core::AssTime(m_playheadMs).toString()));
     syncSelectionToPlayhead();
 }

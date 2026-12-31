@@ -140,6 +140,7 @@ public:
     [[nodiscard]] VideoOverlayWidget* visualOverlay() const noexcept { return m_visualOverlay; }
     [[nodiscard]] QLabel* errorBanner() const noexcept { return m_errorBanner; }
     [[nodiscard]] QComboBox* audioTrackCombo() const noexcept { return m_audioTrackCombo; }
+    [[nodiscard]] QComboBox* zoomCombo() const noexcept { return m_zoomCombo; }
     [[nodiscard]] QLabel* frameBadge() const noexcept { return m_frameBadge; }
     [[nodiscard]] QLabel* mediaNameBadge() const noexcept { return m_mediaNameBadge; }
     [[nodiscard]] QLabel* fontsBadge() const noexcept { return m_fontsBadge; }

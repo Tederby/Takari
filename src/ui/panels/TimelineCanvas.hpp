@@ -229,6 +229,7 @@ public:
     [[nodiscard]] const core::OverlapLaneLayout& laneLayout() const noexcept { return m_laneLayout; }
     [[nodiscard]] static constexpr int headerWidth() noexcept { return kHeaderWidth; }
     [[nodiscard]] static constexpr int rulerHeight() noexcept { return kRulerHeight; }
+    [[nodiscard]] QString trackHeaderTooltipAt(const QPoint& pos) const;
 
 signals:
     void playheadScrubbed(int64_t ms);
@@ -265,6 +266,7 @@ signals:
     void snappingToggledRequested();
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -332,6 +334,9 @@ private:
         int64_t* snappedTargetOut = nullptr
     ) const;
     [[nodiscard]] int64_t applySnap(int64_t rawMs, const std::set<int>& ignoreRows, int64_t* snappedTargetOut = nullptr) const;
+    [[nodiscard]] bool effectiveSnapEnabled(Qt::KeyboardModifiers mods) const noexcept {
+        return ((mods & Qt::ShiftModifier) != 0) ? !m_snapEnabled : m_snapEnabled;
+    }
     [[nodiscard]] bool shouldRenderKaraokeDividers() const noexcept;
     [[nodiscard]] int assLayerAtY(int y) const;
     void drawDragHudBadge(QPainter& p) const;

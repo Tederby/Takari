@@ -1,4 +1,5 @@
 #include "core/AssDocument.hpp"
+#include "core/FrameTimeIndex.hpp"
 #include "core/KaraokeFxEngine.hpp"
 #include "core/KeyframeEngine.hpp"
 #include "core/QcAnalyzer.hpp"
@@ -827,6 +828,20 @@ TEST(SelectAndSortTest, MultiKeyStableSortAndSelectionQueries) {
     q4.setOp = SelectionSetOp::Subtract;
     sel = applySelectionQuery(doc, sel, q4);
     EXPECT_EQ(sel, (std::vector<size_t>{1u}));
+}
+
+TEST(FrameTimeIndexTest, FirstAtOrAfterAndLastBeforeBoundarySemantics) {
+    // Simulated ~19.2 fps frames around 32.45s boundary (frame 623 at 32448ms, frame 624 at 32500ms)
+    FrameTimeIndex idx({32396, 32448, 32500, 32552});
+    EXPECT_EQ(idx.frameIndexForTimeMs(32450), 1u); // active frame at 32450 is 32448
+    EXPECT_EQ(idx.firstFrameTimeAtOrAfterMs(32450), 32500);
+    EXPECT_EQ(idx.lastFrameTimeBeforeMs(32450), 32448);
+    // Exact hit on frame timestamp
+    EXPECT_EQ(idx.firstFrameTimeAtOrAfterMs(32448), 32448);
+    EXPECT_EQ(idx.lastFrameTimeBeforeMs(32448), 32396);
+    // Edge clamping
+    EXPECT_EQ(idx.firstFrameTimeAtOrAfterMs(40000), 32552);
+    EXPECT_EQ(idx.lastFrameTimeBeforeMs(10000), 32396);
 }
 
 

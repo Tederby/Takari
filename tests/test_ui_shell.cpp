@@ -3893,6 +3893,134 @@ private slots:
         QCOMPARE(extracted->eventAt(0).text, std::string("Muxed line 1"));
         QCOMPARE(extracted->eventAt(static_cast<size_t>(kLines - 1)).text, std::string("Muxed line 300"));
     }
+
+    void testG6ManualFrictionFixes() {
+        MainWindow win;
+        win.resize(1440, 900);
+        win.show();
+        QCoreApplication::processEvents();
+
+        // #2: Zoom combo syncs currentIndex when switching between presets and custom percentages
+        auto* zoomCombo = win.programMonitor()->zoomCombo();
+        QVERIFY(zoomCombo != nullptr);
+        win.programMonitor()->setZoomPercent(150.0);
+        QCOMPARE(zoomCombo->currentText(), QStringLiteral("150%"));
+        QCOMPARE(zoomCombo->itemData(zoomCombo->currentIndex()).toDouble(), 150.0);
+
+        win.programMonitor()->setZoomPercent(50.0);
+        QCOMPARE(zoomCombo->currentText(), QStringLiteral("50%"));
+        QCOMPARE(zoomCombo->itemData(zoomCombo->currentIndex()).toDouble(), 50.0);
+
+        win.programMonitor()->setZoomPercent(133.0);
+        QCOMPARE(zoomCombo->currentText(), QStringLiteral("133%"));
+        QCOMPARE(zoomCombo->currentIndex(), -1);
+
+        // #5: Boundary preview sync (32450ms seam with frames at 32448ms / 32500ms) + centisecond cut floor
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) doc.removeEvent(0);
+        AssEvent ev10;
+        ev10.layer = 0;
+        ev10.start = AssTime(29690);
+        ev10.end = AssTime(32450);
+        ev10.style = "Default";
+        ev10.text = "Hanya dengan simpati";
+        doc.insertEvent(0, ev10);
+
+        AssEvent ev11;
+        ev11.layer = 0;
+        ev11.start = AssTime(32450);
+        ev11.end = AssTime(40000);
+        ev11.style = "Default";
+        ev11.text = "Setajam jarum suntik, aku berharap.";
+        doc.insertEvent(1, ev11);
+
+        win.model()->setDocument(doc);
+        win.programMonitor()->setFrameTimeIndex(FrameTimeIndex({32396, 32448, 32500, 32552}));
+
+        // At exact seam 32450ms, preview seek advances to 32500ms (first frame where incoming line is visible)
+        QCOMPARE(win.resolvePreviewSeekMs(32450), int64_t{32500});
+        // Inside outgoing line (32449ms), preview stays on 32449ms (frame 32448ms)
+        QCOMPARE(win.resolvePreviewSeekMs(32449), int64_t{32449});
+
+        win.selectRow(1);
+        win.jumpVideoToLineBoundary(false); // Jump to Start -> first frame >= 32450
+        QCOMPARE(win.playheadMs(), int64_t{32500});
+        win.selectRow(0);
+        win.jumpVideoToLineBoundary(true); // Jump to End -> last frame < 32450
+        QCOMPARE(win.playheadMs(), int64_t{32448});
+
+        // #8: Ctrl+K strictly respects pinned track (Follow L1) without falling back to L0
+        win.timeline()->canvas()->addNewSubtitleTrack(); // Creates empty S2 L1
+        win.timeline()->setFollowTargetLayer(1);
+        win.setPlayheadMs(35000);
+        QCOMPARE(win.model()->rowCount(), 2);
+        win.liveSplitAtPlayhead();
+        // L1 has no clip at 35000ms -> MUST NOT cut L0!
+        QCOMPARE(win.model()->rowCount(), 2);
+
+        // Clearing pin allows Ctrl+K to split targeted L0, and floors non-centisecond playhead (35148 -> 35140)
+        win.timeline()->setFollowTargetLayer(-1);
+        win.setPlayheadMs(35148);
+        win.liveSplitAtPlayhead();
+        QCOMPARE(win.model()->rowCount(), 3);
+        QCOMPARE(win.model()->eventAt(1)->end.milliseconds(), int64_t{35140});
+        QCOMPARE(win.model()->eventAt(2)->start.milliseconds(), int64_t{35140});
+
+        // #6 & #7: Playhead mouse scrub is free by default; holding Shift snaps playhead to clip edges
+        auto* canvas = win.timeline()->canvas();
+        QVERIFY(canvas != nullptr);
+        win.timeline()->setSnappingEnabled(true);
+        canvas->setViewRange(29.0, 10.0); // 10s visible
+        QCoreApplication::processEvents();
+
+        // Find pixel near 32450ms boundary (offset by +4px so snap threshold would catch it if enabled)
+        const double pxPerSec = canvas->pixelsPerSecond();
+        const int edgeX = TimelineCanvasWidget::headerWidth() +
+                          static_cast<int>(std::lround((32.45 - canvas->viewStartSeconds()) * pxPerSec));
+        const QPoint rulerNearEdge(edgeX + 4, TimelineCanvasWidget::rulerHeight() / 2);
+
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, rulerNearEdge);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, rulerNearEdge);
+        QCoreApplication::processEvents();
+        QVERIFY2(
+            win.playheadMs() != 32450,
+            qPrintable(QStringLiteral("Unmodified playhead mouse scrub unexpectedly snapped to %1").arg(win.playheadMs()))
+        );
+
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::ShiftModifier, rulerNearEdge);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::ShiftModifier, rulerNearEdge);
+        QCoreApplication::processEvents();
+        QCOMPARE(win.playheadMs(), int64_t{32450});
+
+        // #9: Informative tooltips on S, M, L, T, V track header toggles and track label
+        const int headerW = TimelineCanvasWidget::headerWidth();
+        const int laneMidY = TimelineCanvasWidget::rulerHeight() + canvas->laneHeight() / 2;
+        QVERIFY(canvas->trackHeaderTooltipAt(QPoint(headerW - 94 + 4, laneMidY)).contains(QStringLiteral("Solo")));
+        QVERIFY(canvas->trackHeaderTooltipAt(QPoint(headerW - 76 + 4, laneMidY)).contains(QStringLiteral("Mute")));
+        QVERIFY(canvas->trackHeaderTooltipAt(QPoint(headerW - 58 + 4, laneMidY)).contains(QStringLiteral("Lock")));
+        QVERIFY(canvas->trackHeaderTooltipAt(QPoint(headerW - 40 + 4, laneMidY)).contains(QStringLiteral("Target")));
+        QVERIFY(canvas->trackHeaderTooltipAt(QPoint(headerW - 22 + 4, laneMidY)).contains(QStringLiteral("Visibility")));
+        QVERIFY(canvas->trackHeaderTooltipAt(QPoint(16, laneMidY)).contains(QStringLiteral("Track S1")));
+
+        // #10a: High-zoom & ultra-zoom procedural PCM waveform rendering executes cleanly
+        auto audioData = std::make_shared<aegicut::media::AudioAnalysisData>();
+        audioData->durationMs = 2000;
+        audioData->sampleRate = 16000;
+        audioData->peaksPerSecond = 200;
+        audioData->peakMin.assign(400, -0.3f);
+        audioData->peakMax.assign(400, 0.3f);
+        auto pcm = std::make_shared<std::vector<int16_t>>(32000, 0);
+        for (size_t s = 0; s < pcm->size(); ++s) {
+            (*pcm)[s] = static_cast<int16_t>(std::lround(std::sin(static_cast<double>(s) * 0.1) * 16000.0));
+        }
+        audioData->scrubPcm16 = pcm;
+        canvas->setAudioAnalysis(audioData);
+        canvas->setViewStartSeconds(0.0);
+        canvas->setPixelsPerSecond(600.0);
+        QVERIFY(!canvas->grab().isNull());
+        canvas->setPixelsPerSecond(24000.0);
+        QVERIFY(!canvas->grab().isNull());
+    }
 };
 
 QTEST_MAIN(TestUiShell)

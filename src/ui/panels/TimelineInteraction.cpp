@@ -6,9 +6,11 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QFocusEvent>
+#include <QHelpEvent>
 #include <QInputDialog>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QToolTip>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -320,6 +322,80 @@ bool TimelineCanvasWidget::handleTrackHeaderClick(const QPoint& pos) {
     return true;
 }
 
+QString TimelineCanvasWidget::trackHeaderTooltipAt(const QPoint& pos) const {
+    const int subTop = tracksTopY();
+    if (pos.x() > kHeaderWidth || pos.y() <= subTop) {
+        return {};
+    }
+    const int subBottom = subTop + subtitleViewportHeight();
+    if (pos.y() >= subBottom) {
+        return {};
+    }
+    rebuildLaneLayout();
+    const int virtualY = (pos.y() - subTop) + m_verticalScrollPx;
+    const int vIdx = virtualY / m_laneHeight;
+    if (vIdx < 0 || static_cast<size_t>(vIdx) >= m_laneLayout.visualLanes.size()) {
+        return {};
+    }
+    const auto& lane = m_laneLayout.visualLanes[static_cast<size_t>(vIdx)];
+    if (lane.subLane != 0) {
+        return QStringLiteral("<b>Overlap Sub-Lane (ASS Layer %1)</b><br>Automatically separates overlapping clips on the same layer.")
+            .arg(lane.assLayer);
+    }
+
+    const int y = subTop + vIdx * m_laneHeight - m_verticalScrollPx;
+    const int btnW = 16;
+    const int btnH = 18;
+    const int cy = y + (m_laneHeight - btnH) / 2;
+    const QRect soloRect(kHeaderWidth - 94, cy, btnW, btnH);
+    const QRect muteRect(kHeaderWidth - 76, cy, btnW, btnH);
+    const QRect syncLockRect(kHeaderWidth - 58, cy, btnW, btnH);
+    const QRect targetRect(kHeaderWidth - 40, cy, btnW, btnH);
+    const QRect eyeRect(kHeaderWidth - 22, cy, btnW, btnH);
+
+    if (soloRect.contains(pos)) {
+        return QStringLiteral("<b>Solo Track (S)</b> — %1<br>Isolate this subtitle track in the timeline.")
+            .arg(isLayerSoloed(lane.assLayer) ? QStringLiteral("ON") : QStringLiteral("OFF"));
+    }
+    if (muteRect.contains(pos)) {
+        return QStringLiteral("<b>Mute Track (M)</b> — %1<br>Mute this track during playback/audition.")
+            .arg(isLayerMuted(lane.assLayer) ? QStringLiteral("ON") : QStringLiteral("OFF"));
+    }
+    if (syncLockRect.contains(pos)) {
+        return QStringLiteral("<b>Lock / Sync-Lock Track (L)</b> — %1<br>Prevent edits and ripple shifts on this track.")
+            .arg((isLayerSyncLocked(lane.assLayer) || isLayerLocked(lane.assLayer)) ? QStringLiteral("ON") : QStringLiteral("OFF"));
+    }
+    if (targetRect.contains(pos)) {
+        return QStringLiteral("<b>Track Target (T)</b> — %1<br>Include this track when cutting with <b>Ctrl+K</b> (when no single track is pinned).")
+            .arg(isLayerTargeted(lane.assLayer) ? QStringLiteral("Targeted") : QStringLiteral("Untargeted"));
+    }
+    if (eyeRect.contains(pos)) {
+        return QStringLiteral("<b>Track Visibility (V)</b> — %1<br>Show or hide subtitles from this track in the Program Monitor.")
+            .arg(isLayerHidden(lane.assLayer) ? QStringLiteral("Hidden") : QStringLiteral("Visible"));
+    }
+
+    const bool pinned = (m_followTargetLayer == lane.assLayer);
+    return QStringLiteral("<b>Track S%1 (ASS Layer %2)</b> — %3<br>Click to pin Follow &amp; <b>Ctrl+K</b> exclusively to this track (click again to clear). Right-click for track options.")
+        .arg(lane.assLayer + 1)
+        .arg(lane.assLayer)
+        .arg(pinned ? QStringLiteral("Pinned") : QStringLiteral("Not pinned"));
+}
+
+bool TimelineCanvasWidget::event(QEvent* event) {
+    if (event && event->type() == QEvent::ToolTip) {
+        auto* he = static_cast<QHelpEvent*>(event);
+        const QString tip = trackHeaderTooltipAt(he->pos());
+        if (!tip.isEmpty()) {
+            QToolTip::showText(he->globalPos(), tip, this);
+        } else {
+            QToolTip::hideText();
+            event->ignore();
+        }
+        return true;
+    }
+    return QWidget::event(event);
+}
+
 int64_t TimelineCanvasWidget::snapTime(
     int64_t rawMs,
     const std::set<int>& ignoreRows,
@@ -552,7 +628,8 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         }
         m_selectedMarkerIdx = -1;
         m_dragMode = DragMode::ScrubPlayhead;
-        const bool snapOn = ((mods & Qt::ShiftModifier) != 0) ? !m_snapEnabled : m_snapEnabled;
+        // Playhead mouse scrub is free by default; hold Shift to snap playhead (Premiere Pro style)
+        const bool snapOn = ((mods & Qt::ShiftModifier) != 0);
         const int64_t rawMs = xToTime(pos.x());
         int64_t guide = -1;
         m_playheadMs = snapTime(rawMs, {}, snapOn, false, &guide);
@@ -594,7 +671,8 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
     // Empty V1 (Video/KF) or A1 (Audio) lane click/drag scrubs playhead (NEVER starts subtitle marquee!)
     if (pos.y() >= videoLaneY) {
         m_dragMode = DragMode::ScrubPlayhead;
-        const bool snapOn = ((mods & Qt::ShiftModifier) != 0) ? !m_snapEnabled : m_snapEnabled;
+        // Playhead mouse scrub is free by default; hold Shift to snap playhead
+        const bool snapOn = ((mods & Qt::ShiftModifier) != 0);
         const int64_t rawMs = xToTime(pos.x());
         int64_t guide = -1;
         m_playheadMs = snapTime(rawMs, {}, snapOn, false, &guide);
@@ -852,7 +930,8 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragMode == DragMode::ScrubPlayhead) {
-        const bool snapOn = ((event->modifiers() & Qt::ShiftModifier) != 0) ? !m_snapEnabled : m_snapEnabled;
+        // Playhead mouse scrub is free by default; hold Shift to snap playhead
+        const bool snapOn = ((event->modifiers() & Qt::ShiftModifier) != 0);
         const int64_t rawMs = xToTime(pos.x());
         int64_t guide = -1;
         m_playheadMs = snapTime(rawMs, {}, snapOn, false, &guide);
@@ -869,8 +948,9 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             m_dragThresholdCrossed = true;
         }
+        const bool snapOn = effectiveSnapEnabled(event->modifiers());
         int64_t guide = -1;
-        m_dragMarkerPreviewMs = applySnap(xToTime(pos.x()), {}, &guide);
+        m_dragMarkerPreviewMs = snapTime(xToTime(pos.x()), {}, snapOn, true, &guide);
         m_activeSnapGuideMs = guide;
         m_playheadMs = m_dragMarkerPreviewMs;
         emit playheadScrubbed(m_playheadMs);
@@ -930,8 +1010,9 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             m_dragThresholdCrossed = true;
         }
+        const bool snapOn = effectiveSnapEnabled(event->modifiers());
         int64_t guide = -1;
-        const int64_t snapped = applySnap(xToTime(pos.x()), {m_dragRow}, &guide);
+        const int64_t snapped = snapTime(xToTime(pos.x()), {m_dragRow}, snapOn, true, &guide);
         const int64_t origStart = m_dragOriginalEvent.start.milliseconds();
         const int64_t origEnd = m_dragOriginalEvent.end.milliseconds();
         if (m_dragMode == DragMode::RippleEditLeft) {
@@ -1054,8 +1135,9 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             m_dragThresholdCrossed = true;
         }
+        const bool snapOn = effectiveSnapEnabled(event->modifiers());
         int64_t guide = -1;
-        const int64_t snapped = applySnap(xToTime(pos.x()), {m_rollLeftRow, m_rollRightRow}, &guide);
+        const int64_t snapped = snapTime(xToTime(pos.x()), {m_rollLeftRow, m_rollRightRow}, snapOn, true, &guide);
         const auto* leftEv = m_model->eventAt(m_rollLeftRow);
         const auto* rightEv = m_model->eventAt(m_rollRightRow);
         if (leftEv && rightEv) {
@@ -1113,12 +1195,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             ignored.insert(r);
         }
 
+        const bool snapOn = effectiveSnapEnabled(event->modifiers());
         const int64_t candLeft = m_dragOriginalEvent.start.milliseconds() + rawDelta;
         const int64_t candRight = m_dragOriginalEvent.end.milliseconds() + rawDelta;
         int64_t guideLeft = -1;
         int64_t guideRight = -1;
-        const int64_t snappedLeft = applySnap(candLeft, ignored, &guideLeft);
-        const int64_t snappedRight = applySnap(candRight, ignored, &guideRight);
+        const int64_t snappedLeft = snapTime(candLeft, ignored, snapOn, true, &guideLeft);
+        const int64_t snappedRight = snapTime(candRight, ignored, snapOn, true, &guideRight);
 
         int64_t finalDelta = rawDelta;
         int64_t chosenGuide = -1;
@@ -1161,12 +1244,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             m_dragThresholdCrossed = true;
         }
         m_dragRateStretchOnRelease = ((event->modifiers() & Qt::AltModifier) != 0);
+        const bool snapOn = effectiveSnapEnabled(event->modifiers());
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
         std::set<int> ignored;
         for (const auto& kv : m_dragGroupOriginals) ignored.insert(kv.first);
         if (ignored.empty()) ignored.insert(m_dragRow);
-        const int64_t snapped = applySnap(raw, ignored, &snappedGuide);
+        const int64_t snapped = snapTime(raw, ignored, snapOn, true, &snappedGuide);
         m_previewStartMs = std::clamp<int64_t>(snapped, 0, std::max<int64_t>(0, m_dragOriginalEvent.end.milliseconds() - 10));
         m_previewEndMs = m_dragOriginalEvent.end.milliseconds();
         m_dragGroupDeltaMs = m_previewStartMs - m_dragOriginalEvent.start.milliseconds();
@@ -1190,12 +1274,13 @@ void TimelineCanvasWidget::mouseMoveEvent(QMouseEvent* event) {
             m_dragThresholdCrossed = true;
         }
         m_dragRateStretchOnRelease = ((event->modifiers() & Qt::AltModifier) != 0);
+        const bool snapOn = effectiveSnapEnabled(event->modifiers());
         int64_t snappedGuide = -1;
         const int64_t raw = xToTime(pos.x());
         std::set<int> ignored;
         for (const auto& kv : m_dragGroupOriginals) ignored.insert(kv.first);
         if (ignored.empty()) ignored.insert(m_dragRow);
-        const int64_t snapped = applySnap(raw, ignored, &snappedGuide);
+        const int64_t snapped = snapTime(raw, ignored, snapOn, true, &snappedGuide);
         m_previewStartMs = m_dragOriginalEvent.start.milliseconds();
         m_previewEndMs = std::max<int64_t>(m_dragOriginalEvent.start.milliseconds() + 10, snapped);
         m_dragGroupDeltaMs = m_previewEndMs - m_dragOriginalEvent.end.milliseconds();
