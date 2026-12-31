@@ -1,6 +1,6 @@
 # Takari User Guide
 
-> Verified against `d59bc01` (2026-12-30).
+> Verified against `a83853d` (2026-12-31).
 
 Takari is a native subtitle and karaoke editor supporting `.ass`/`.ssa` editing across timeline and subtitle grid views.
 

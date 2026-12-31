@@ -1,6 +1,6 @@
 # Takari Architecture
 
-> Verified against `f82525d` (2026-12-31).
+> Verified against `a83853d` (2026-12-31).
 
 Takari is a native C++20 and Qt 6 subtitle and karaoke Non-Linear Editor (NLE) supporting `.ass`/`.ssa` editing with timeline and grid views.
 

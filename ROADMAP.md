@@ -18,8 +18,8 @@ This is the only section the executor updates routinely. Change a row only when 
 |---|---|---|---|
 | G0 | Verification Floor | DONE | `133c9a0` |
 | G1 | Single Source of Truth (selection + commands) | DONE | `f82525d` |
-| G2 | Transcribe Loop | NOT STARTED | — |
-| G3 | Timing Loop | BLOCKED by G2 | — |
+| G2 | Transcribe Loop | DONE | `a83853d` |
+| G3 | Timing Loop | NOT STARTED | — |
 | G4 | `.takari` Project v1 | BLOCKED by G3 | — |
 | G5 | Translate Loop | BLOCKED by G4 | — |
 | G6 | Golden Workflow E2E | BLOCKED by G5 | — |
