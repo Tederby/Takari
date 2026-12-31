@@ -13,6 +13,7 @@
 #include "core/ResampleEngine.hpp"
 #include "core/SubtitleDiff.hpp"
 #include "core/SubtitleFormats.hpp"
+#include "core/TakariProject.hpp"
 
 #include <gtest/gtest.h>
 
@@ -927,6 +928,139 @@ TEST(ExportFilterPipelineTest, AllFiltersComposeNonDestructively) {
     EXPECT_FALSE(res.document.scriptInfo("Audio File").has_value());
     EXPECT_FALSE(res.document.scriptInfo("Video File").has_value());
     EXPECT_EQ(res.document.scriptInfo("Title"), "Pipeline Test");
+}
+
+TEST(TakariProjectCoreTest, LosslessEmbedExtractAllFixtures) {
+    // 1. BOM + CRLF + Unicode + [Fonts] + [Graphics] + [Aegisub Extradata]
+    const std::string v4pBomCrlf =
+        "\xEF\xBB\xBF"
+        "[Script Info]\r\n"
+        "; Comment line\r\n"
+        "Title: Project Roundtrip\r\n"
+        "ScriptType: v4.00+\r\n"
+        "\r\n"
+        "[Aegisub Project Garbage]\r\n"
+        "Audio File: clip.mkv\r\n"
+        "\r\n"
+        "[V4+ Styles]\r\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\r\n"
+        "Style: Default,Arial,54,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.5,1.5,2,40,40,30,1\r\n"
+        "\r\n"
+        "[Events]\r\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+        "Dialogue: 1,0:00:01.20,0:00:04.20,Default,Hero,0,0,0,,{\\an2\\pos(960,980)}こんにちは、世界！\\NLine 2\r\n"
+        "\r\n"
+        "[Fonts]\r\n"
+        "fontname: test_0.ttf\r\n"
+        "!!\"#$%&'()*+,-./0123456789:;<=>?@\r\n"
+        "\r\n"
+        "[Graphics]\r\n"
+        "filename: logo.png\r\n"
+        "ABCDEFGH\r\n"
+        "\r\n"
+        "[Aegisub Extradata]\r\n"
+        "Data: 1,a-mo,e{\\pos(1,2)}\r\n";
+
+    const auto doc1 = AssDocument::parse(v4pBomCrlf);
+    const auto emb1 = embedAssDocument(doc1);
+    EXPECT_TRUE(emb1.bom);
+    EXPECT_EQ(emb1.eol, "\r\n");
+    EXPECT_TRUE(emb1.trailingNewline);
+    EXPECT_FALSE(emb1.rawFallback.has_value());
+    EXPECT_EQ(extractAssBytes(emb1), v4pBomCrlf);
+    EXPECT_EQ(extractAssDocument(emb1).serialize(), v4pBomCrlf);
+
+    // 2. Classic SSA v4 (LF, no BOM)
+    const std::string ssaV4 =
+        "[Script Info]\n"
+        "Title: Classic SSA\n"
+        "ScriptType: v4.00\n"
+        "\n"
+        "[V4 Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding\n"
+        "Style: Default,Arial,20,16777215,65535,0,0,0,0,1,2,2,2,10,10,10,0,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: Marked=0,0:00:01.00,0:00:03.50,Default,Speaker,0,0,0,,Hello SSA\n";
+
+    const auto doc2 = AssDocument::parse(ssaV4);
+    const auto emb2 = embedAssDocument(doc2);
+    EXPECT_FALSE(emb2.bom);
+    EXPECT_EQ(emb2.eol, "\n");
+    EXPECT_FALSE(emb2.rawFallback.has_value());
+    EXPECT_EQ(extractAssBytes(emb2), ssaV4);
+
+    // 3. No trailing newline & empty edge cases
+    const std::string noTrailing = "[Script Info]\nTitle: Bare";
+    const auto embNoTrail = embedAssBytes(noTrailing);
+    EXPECT_FALSE(embNoTrail.trailingNewline);
+    EXPECT_FALSE(embNoTrail.rawFallback.has_value());
+    EXPECT_EQ(extractAssBytes(embNoTrail), noTrailing);
+
+    EXPECT_EQ(extractAssBytes(embedAssBytes("")), "");
+    EXPECT_EQ(extractAssBytes(embedAssBytes("\n")), "\n");
+    EXPECT_EQ(extractAssBytes(embedAssBytes("\xEF\xBB\xBF")), "\xEF\xBB\xBF");
+
+    // 4. Mixed EOL triggers rawFallback and stays byte-identical
+    const std::string mixed = "line1\r\nline2\nline3\r\n";
+    const auto embMixed = embedAssBytes(mixed);
+    EXPECT_TRUE(embMixed.rawFallback.has_value());
+    EXPECT_EQ(extractAssBytes(embMixed), mixed);
+
+    // 5. 12,000-line stress test
+    std::string stress =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    stress.reserve(size_t{12000} * 64);
+    for (int i = 0; i < 12000; ++i) {
+        const auto s = AssTime(static_cast<int64_t>(i) * 1000).toString();
+        const auto e = AssTime(static_cast<int64_t>(i + 1) * 1000).toString();
+        stress += "Dialogue: 0," + s + "," + e + ",Default,,0,0,0,,Stress line " + std::to_string(i) + "\n";
+    }
+    const auto stressDoc = AssDocument::parse(stress);
+    const auto embStress = embedAssDocument(stressDoc);
+    EXPECT_FALSE(embStress.rawFallback.has_value());
+    EXPECT_EQ(extractAssBytes(embStress), stress);
+}
+
+TEST(TakariProjectCoreTest, ValidationAndMediaLinkResolution) {
+    TakariProject proj;
+    proj.script = embedAssDocument(AssDocument::createDefault());
+    EXPECT_TRUE(validateTakariProject(proj).ok);
+
+    TakariProject futureProj = proj;
+    futureProj.schemaVersion = kTakariProjectSchemaVersion + 1;
+    const auto futureRes = validateTakariProject(futureProj);
+    EXPECT_FALSE(futureRes.ok);
+    EXPECT_EQ(futureRes.code, ProjectValidationError::UnsupportedFutureVersion);
+
+    TakariProject badVersion = proj;
+    badVersion.schemaVersion = 0;
+    EXPECT_EQ(validateTakariProject(badVersion).code, ProjectValidationError::InvalidSchemaVersion);
+
+    TakariProject badFormat = proj;
+    badFormat.format = "other-app";
+    EXPECT_EQ(validateTakariProject(badFormat).code, ProjectValidationError::InvalidFormat);
+
+    TakariProject badEol = proj;
+    badEol.script.eol = "\r";
+    EXPECT_EQ(validateTakariProject(badEol).code, ProjectValidationError::InvalidScriptEol);
+
+    TakariProject badView = proj;
+    badView.viewState.timelineVisibleSec = 0.0;
+    EXPECT_EQ(validateTakariProject(badView).code, ProjectValidationError::InvalidViewState);
+
+    ProjectMediaLink link;
+    link.relativePath = "../media/ep01.mkv";
+    link.absolutePath = "/abs/media/ep01.mkv";
+    const auto candidates = candidateMediaPaths(link, "/work/projects");
+    ASSERT_EQ(candidates.size(), 2u);
+    EXPECT_NE(candidates[0].find("media"), std::string::npos);
+    EXPECT_EQ(candidates[1], "/abs/media/ep01.mkv");
 }
 
 

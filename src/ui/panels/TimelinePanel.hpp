@@ -67,6 +67,7 @@ public:
     void setLoopRange(int64_t inMs, int64_t outMs);
 
     void addMarkerAt(int64_t ms, const QString& label = QString());
+    void setMarkers(std::vector<TimelineMarker> markers);
     bool deleteSelectedMarker();
     bool deleteMarkerAt(int index);
     bool deleteMarkerNear(int64_t ms, int64_t toleranceMs = 300);
@@ -126,6 +127,7 @@ signals:
     void clipToggleCommentRequested();
     void clipAssignStyleRequested(const QString& styleName);
     void quantizationModeChanged(aegicut::ui::QuantizationMode mode);
+    void markersChanged();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

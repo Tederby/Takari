@@ -55,7 +55,7 @@ void MainWindow::rebuildRecentFilesMenu() {
         const QString label = QStringLiteral("%1  (%2)").arg(fi.fileName(), fi.path());
         m_recentFilesMenu->addAction(label, this, [this, path]() {
             const QString ext = QFileInfo(path).suffix().toLower();
-            if (isSubtitleExtension(ext)) {
+            if (isProjectExtension(ext) || isSubtitleExtension(ext)) {
                 if (maybeSaveBeforeDiscard()) {
                     openFile(path);
                 }
@@ -78,12 +78,12 @@ void MainWindow::rebuildRecentFilesMenu() {
 void MainWindow::setupMenusAndToolbar() {
     // 1. &File
     auto* fileMenu = menuBar()->addMenu(QStringLiteral("&File"));
-    auto* newAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/new.svg")), QStringLiteral("&New Script"), QKeySequence::New, this, [this]() {
+    auto* newAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/new.svg")), QStringLiteral("&New Project"), QKeySequence::New, this, [this]() {
         if (maybeSaveBeforeDiscard()) {
             newDocument();
         }
     });
-    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open Subtitle..."), QKeySequence::Open, this, &MainWindow::openSubtitleFileDialog);
+    auto* openAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/open.svg")), QStringLiteral("&Open Project / Subtitle..."), QKeySequence::Open, this, &MainWindow::openSubtitleFileDialog);
     auto* openMediaAct = fileMenu->addAction(
         QIcon(QStringLiteral(":/icons/open-media.svg")),
         QStringLiteral("Open &Video / Audio..."),
@@ -95,11 +95,14 @@ void MainWindow::setupMenusAndToolbar() {
     rebuildRecentFilesMenu();
     auto* saveAct = fileMenu->addAction(QIcon(QStringLiteral(":/icons/save.svg")), QStringLiteral("&Save"), QKeySequence::Save, this, [this]() {
         if (m_currentFilePath.isEmpty()) {
+            const bool isProject = (m_documentMode == DocumentMode::Project);
             const QString path = QFileDialog::getSaveFileName(
                 this,
-                QStringLiteral("Save Subtitle Script"),
-                QStringLiteral("untitled.ass"),
-                QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+                isProject ? QStringLiteral("Save Takari Project") : QStringLiteral("Save Subtitle Script"),
+                isProject ? QStringLiteral("untitled.takari") : QStringLiteral("untitled.ass"),
+                isProject
+                    ? QStringLiteral("Takari Project (*.takari);;ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+                    : QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa);;Takari Project (*.takari)")
             );
             if (!path.isEmpty()) {
                 saveFile(path);
@@ -109,16 +112,23 @@ void MainWindow::setupMenusAndToolbar() {
         }
     });
     fileMenu->addAction(QStringLiteral("Save &As..."), QKeySequence::SaveAs, this, [this]() {
+        const bool isProject = (m_documentMode == DocumentMode::Project);
+        const QString defaultPath = m_currentFilePath.isEmpty()
+                                        ? (isProject ? QStringLiteral("untitled.takari") : QStringLiteral("untitled.ass"))
+                                        : m_currentFilePath;
         const QString path = QFileDialog::getSaveFileName(
             this,
-            QStringLiteral("Save Subtitle Script As"),
-            m_currentFilePath.isEmpty() ? QStringLiteral("untitled.ass") : m_currentFilePath,
-            QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+            QStringLiteral("Save As"),
+            defaultPath,
+            isProject
+                ? QStringLiteral("Takari Project (*.takari);;ASS Subtitle (*.ass);;SSA Subtitle (*.ssa)")
+                : QStringLiteral("ASS Subtitle (*.ass);;SSA Subtitle (*.ssa);;Takari Project (*.takari)")
         );
         if (!path.isEmpty()) {
             saveFile(path);
         }
     });
+    fileMenu->addAction(QStringLiteral("Save As &Project (.takari)..."), this, &MainWindow::saveProjectAsDialog);
     fileMenu->addSeparator();
     auto* importMenu = fileMenu->addMenu(QStringLiteral("&Import"));
     importMenu->addAction(QStringLiteral("Extract Subtitle from Video (.mkv / .mp4)..."), this, &MainWindow::extractSubtitleFromMediaDialog);
@@ -127,6 +137,8 @@ void MainWindow::setupMenusAndToolbar() {
     importMenu->addAction(QStringLiteral("Plain Text Lyrics / Transcript (.txt)..."), this, &MainWindow::importPlainTextDialog);
 
     auto* exportMenu = fileMenu->addMenu(QStringLiteral("&Export"));
+    exportMenu->addAction(QStringLiteral("ASS Subtitle (.ass)..."), this, &MainWindow::exportAssFileDialog);
+    exportMenu->addSeparator();
     exportMenu->addAction(QStringLiteral("Render Hardsub / Mux MKV Video (FFmpeg)..."), this, &MainWindow::openVideoExportDialog);
     exportMenu->addSeparator();
     exportMenu->addAction(QStringLiteral("YouTube Stylish (.ytt / .srv3)..."), this, &MainWindow::exportYttFileDialog);

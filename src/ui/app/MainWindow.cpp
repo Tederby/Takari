@@ -171,6 +171,12 @@ MainWindow::MainWindow(QWidget* parent)
     registerCoreCommands();
     setupMenusAndToolbar();
 
+    m_documentModeBadge = new QLabel(this);
+    m_documentModeBadge->setObjectName(QStringLiteral("DocumentModeBadge"));
+    m_documentModeBadge->setAlignment(Qt::AlignCenter);
+    updateDocumentModeBadge();
+    statusBar()->addPermanentWidget(m_documentModeBadge);
+
     m_keymapProfileChip = new QPushButton(this);
     m_keymapProfileChip->setObjectName(QStringLiteral("KeymapProfileChip"));
     m_keymapProfileChip->setFlat(true);
@@ -915,6 +921,12 @@ void MainWindow::setupDockWorkspace() {
     connect(m_timeline, &TimelinePanel::clipToggleCommentRequested, this, [this]() { dispatchCommand("edit/line/comment/toggle"); });
     connect(m_timeline, &TimelinePanel::appToolSelected, this, &MainWindow::setActiveTool);
     connect(m_timeline, &TimelinePanel::clipAssignStyleRequested, this, &MainWindow::assignStyleToSelected);
+    connect(m_timeline, &TimelinePanel::markersChanged, this, [this]() {
+        if (!m_loadingProject && m_documentMode == DocumentMode::Project) {
+            m_projectMetadataDirty = true;
+            updateWindowTitle();
+        }
+    });
     updateToolTooltips();
 }
 
@@ -1040,8 +1052,11 @@ void MainWindow::updateActivePanelFocus(QWidget* newFocusWidget) {
 }
 
 void MainWindow::updateWindowTitle() {
+    const QString fallbackName = (m_documentMode == DocumentMode::Project)
+                                     ? QStringLiteral("Untitled.takari")
+                                     : QStringLiteral("Untitled.ass");
     const QString name = m_currentFilePath.isEmpty()
-                             ? QStringLiteral("Untitled.ass")
+                             ? fallbackName
                              : QFileInfo(m_currentFilePath).fileName();
     const QString dirtyMark = hasUnsavedChanges() ? QStringLiteral("*") : QString();
     if (!m_currentMediaPath.isEmpty()) {
@@ -1196,8 +1211,10 @@ std::vector<CommandPaletteItem> MainWindow::buildCommandPaletteItems() {
     items.push_back({QStringLiteral("dlg.video_export"), QStringLiteral("Dialog"), QStringLiteral("Render Hardsub / Mux MKV Video..."), QString(), QString(), [this]() { openVideoExportDialog(); }});
     items.push_back({QStringLiteral("dlg.lua_studio"), QStringLiteral("Dialog"), QStringLiteral("Lua Studio & Automation..."), QString(), QString(), [this]() { openLuaScriptsDialog(); }});
     items.push_back({QStringLiteral("dlg.automation_mgr"), QStringLiteral("Dialog"), QStringLiteral("Automation Manager..."), QString(), QString(), [this]() { openAutomationManagerDialog(); }});
-    items.push_back({QStringLiteral("act.new"), QStringLiteral("Action"), QStringLiteral("New Script"), QString(), QStringLiteral("Ctrl+N"), [this]() { if (maybeSaveBeforeDiscard()) newDocument(); }});
-    items.push_back({QStringLiteral("act.open_sub"), QStringLiteral("Action"), QStringLiteral("Open Subtitle..."), QString(), QStringLiteral("Ctrl+O"), [this]() { openSubtitleFileDialog(); }});
+    items.push_back({QStringLiteral("act.new"), QStringLiteral("Action"), QStringLiteral("New Project"), QString(), QStringLiteral("Ctrl+N"), [this]() { if (maybeSaveBeforeDiscard()) newDocument(); }});
+    items.push_back({QStringLiteral("act.open_sub"), QStringLiteral("Action"), QStringLiteral("Open Project / Subtitle..."), QString(), QStringLiteral("Ctrl+O"), [this]() { openSubtitleFileDialog(); }});
+    items.push_back({QStringLiteral("act.save_project_as"), QStringLiteral("Action"), QStringLiteral("Save As Project (.takari)..."), QString(), QString(), [this]() { saveProjectAsDialog(); }});
+    items.push_back({QStringLiteral("act.export_ass"), QStringLiteral("Action"), QStringLiteral("Export ASS Subtitle (.ass)..."), QString(), QString(), [this]() { exportAssFileDialog(); }});
     items.push_back({QStringLiteral("act.open_media"), QStringLiteral("Action"), QStringLiteral("Open Video / Audio..."), QString(), QStringLiteral("Ctrl+Shift+O"), [this]() { openMediaFileDialog(); }});
     items.push_back({QStringLiteral("act.split_playhead"), QStringLiteral("Action"), QStringLiteral("Split Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+K"), [this]() { dispatchCommand("edit/line/split/playhead"); }});
     items.push_back({QStringLiteral("act.insert_playhead"), QStringLiteral("Action"), QStringLiteral("Insert Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+I"), [this]() { dispatchCommand("edit/line/insert/playhead"); }});

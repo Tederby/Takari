@@ -25,6 +25,7 @@
 #include "ui/panels/SubtitleGridPanel.hpp"
 #include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
+#include "ui/models/TakariProjectIO.hpp"
 #include "ui/panels/TimelinePanel.hpp"
 #include "ui/panels/ToolsPanel.hpp"
 #include "ui/dialogs/CommandPaletteDialog.hpp"
@@ -37,6 +38,7 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
+#include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
 #include <QPushButton>
@@ -88,6 +90,11 @@ struct DockEntry {
     bool preMaxVisible{false};
 };
 
+enum class DocumentMode {
+    Project = 0,
+    DirectAss = 1
+};
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
@@ -97,8 +104,16 @@ public:
 
     bool openFile(const QString& filePath);
     bool saveFile(const QString& filePath);
+    bool saveProjectAsDialog();
+    bool exportAssFile(const QString& filePath);
+    void exportAssFileDialog();
     bool openMediaFile(const QString& filePath);
     void newDocument();
+
+    [[nodiscard]] DocumentMode documentMode() const noexcept { return m_documentMode; }
+    [[nodiscard]] QLabel* documentModeBadge() const noexcept { return m_documentModeBadge; }
+    [[nodiscard]] const QString& currentMediaPath() const noexcept { return m_currentMediaPath; }
+    [[nodiscard]] const QString& missingMediaPath() const noexcept { return m_missingMediaPath; }
 
     // Unsaved changes & crash recovery lifecycle
     [[nodiscard]] bool hasUnsavedChanges() const noexcept;
@@ -337,10 +352,16 @@ private:
     [[nodiscard]] int findSubtitleAtTimeMs(int64_t ms) const;
     [[nodiscard]] std::vector<int64_t> effectiveKeyframesMs() const;
     [[nodiscard]] QString recoveryDirectoryPath() const;
+    [[nodiscard]] QString recoveryTakariPath() const;
     [[nodiscard]] QString recoveryAssPath() const;
     [[nodiscard]] QString recoveryMetaPath() const;
+    [[nodiscard]] static bool isProjectExtension(const QString& suffixLower);
     [[nodiscard]] static bool isSubtitleExtension(const QString& suffixLower);
     [[nodiscard]] static bool isMediaExtension(const QString& suffixLower);
+    [[nodiscard]] TakariProjectDocument captureProjectDocument(const QString& targetProjectPath) const;
+    void applyLoadedProjectDocument(const TakariProjectDocument& projDoc, const QString& projectFilePath, bool isRecovery);
+    void updateDocumentModeBadge();
+    void clearProjectEnvelopeState();
 
     SubtitleTableModel* m_model{nullptr};
     SubtitleSelectionModel* m_selectionModel{nullptr};
@@ -357,8 +378,17 @@ private:
     KeymapRegistry m_keymap;
     QString m_currentFilePath;
     QString m_currentMediaPath;
+    QString m_missingMediaPath;
     QString m_recoveryDirOverride;
+    DocumentMode m_documentMode{DocumentMode::Project};
     bool m_recoveredUnsaved{false};
+    bool m_projectMetadataDirty{false};
+    bool m_loadingProject{false};
+    QJsonObject m_preservedProjectRoot;
+    std::vector<QJsonObject> m_preservedReferenceTracks;
+    std::vector<core::ProjectReferenceTrack> m_projectReferenceTracks;
+    core::ProjectMediaLink m_pendingVideoMediaLink;
+    core::ProjectMediaLink m_audioMediaLink;
     bool m_selectionFollowsPlayhead{false};
     bool m_audioScrubbingEnabled{false};
     bool m_updatingFromPlayhead{false};
@@ -429,6 +459,7 @@ private:
     QAction* m_toggleSnapAct{nullptr};
     QAction* m_rippleDeleteAct{nullptr};
     QAction* m_hoverMaximizeAct{nullptr};
+    QLabel* m_documentModeBadge{nullptr};
     QPushButton* m_keymapProfileChip{nullptr};
 
     QWidget* m_emptyWorkspaceWidget{nullptr};

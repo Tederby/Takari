@@ -97,6 +97,7 @@ add_library(aegicut_core STATIC
     src/core/SubtitleDiff.cpp
     src/core/BatchReplace.cpp
     src/core/ExportFilterPipeline.cpp
+    src/core/TakariProject.cpp
 )
 target_include_directories(aegicut_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(aegicut_core PRIVATE aegicut_warnings)
@@ -164,6 +165,7 @@ add_library(aegicut_ui STATIC
     src/ui/automation/LuaWorkerRunner.cpp
     src/ui/models/SubtitleSelectionModel.cpp
     src/ui/models/SubtitleTableModel.cpp
+    src/ui/models/TakariProjectIO.cpp
     src/ui/models/UndoCommands.cpp
     src/ui/widgets/NleWidgets.cpp
     src/ui/widgets/VideoOverlayWidget.cpp

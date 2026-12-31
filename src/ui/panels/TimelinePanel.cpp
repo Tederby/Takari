@@ -627,6 +627,24 @@ void TimelinePanel::addMarkerAt(int64_t ms, const QString& label) {
     if (m_canvas) {
         m_canvas->setMarkers(m_markers);
     }
+    emit markersChanged();
+}
+
+void TimelinePanel::setMarkers(std::vector<TimelineMarker> markers) {
+    for (auto& m : markers) {
+        m.timeMs = std::max<int64_t>(0, m.timeMs);
+        if (!m.color.isValid()) {
+            m.color = QColor(88, 206, 138);
+        }
+    }
+    std::sort(markers.begin(), markers.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
+        return a.timeMs < b.timeMs;
+    });
+    m_markers = std::move(markers);
+    if (m_canvas) {
+        m_canvas->clearSelectedMarker();
+        m_canvas->setMarkers(m_markers);
+    }
 }
 
 bool TimelinePanel::deleteSelectedMarker() {
@@ -649,6 +667,7 @@ bool TimelinePanel::deleteMarkerAt(int index) {
         m_canvas->clearSelectedMarker();
         m_canvas->setMarkers(m_markers);
     }
+    emit markersChanged();
     return true;
 }
 
@@ -687,6 +706,7 @@ void TimelinePanel::moveMarker(int index, int64_t newMs) {
             m_canvas->setSelectedMarkerIndex(newIdx);
         }
     }
+    emit markersChanged();
 }
 
 void TimelinePanel::renameMarker(int index, const QString& label) {
@@ -697,6 +717,7 @@ void TimelinePanel::renameMarker(int index, const QString& label) {
     if (m_canvas) {
         m_canvas->setMarkers(m_markers);
     }
+    emit markersChanged();
 }
 
 void TimelinePanel::setMarkerColor(int index, const QColor& color) {
@@ -707,6 +728,7 @@ void TimelinePanel::setMarkerColor(int index, const QColor& color) {
     if (m_canvas) {
         m_canvas->setMarkers(m_markers);
     }
+    emit markersChanged();
 }
 
 void TimelinePanel::setMarkerComment(int index, const QString& comment) {
@@ -717,6 +739,7 @@ void TimelinePanel::setMarkerComment(int index, const QString& comment) {
     if (m_canvas) {
         m_canvas->setMarkers(m_markers);
     }
+    emit markersChanged();
 }
 
 void TimelinePanel::jumpToNextMarker() {
@@ -752,10 +775,14 @@ void TimelinePanel::jumpToPrevMarker() {
 }
 
 void TimelinePanel::clearMarkers() {
+    const bool hadMarkers = !m_markers.empty();
     m_markers.clear();
     if (m_canvas) {
         m_canvas->clearSelectedMarker();
         m_canvas->setMarkers(m_markers);
+    }
+    if (hadMarkers) {
+        emit markersChanged();
     }
 }
 

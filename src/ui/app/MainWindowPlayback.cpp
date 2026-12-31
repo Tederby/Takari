@@ -449,6 +449,11 @@ bool MainWindow::openMediaFile(const QString& filePath) {
         return false;
     }
     m_currentMediaPath = filePath;
+    m_missingMediaPath.clear();
+    m_pendingVideoMediaLink = makeProjectMediaLink(filePath, m_currentFilePath);
+    if (!m_loadingProject && m_documentMode == DocumentMode::Project) {
+        m_projectMetadataDirty = true;
+    }
     addRecentFile(filePath);
     updateWindowTitle();
     m_audioExtractor->analyzeFile(filePath);
