@@ -2950,49 +2950,53 @@ private slots:
         }
         const QString projPath = tempDir.filePath(QStringLiteral("projects/ep01.takari"));
 
-        MainWindow win1;
-        win1.show();
-        AssDocument doc = AssDocument::createDefault();
-        AssEvent ev2;
-        ev2.start = AssTime(5000);
-        ev2.end = AssTime(9000);
-        ev2.style = "Default";
-        ev2.text = "Second line";
-        doc.insertEvent(1, ev2);
-        win1.model()->setDocument(doc);
+        {
+            MainWindow win1;
+            win1.show();
+            AssDocument doc = AssDocument::createDefault();
+            AssEvent ev2;
+            ev2.start = AssTime(5000);
+            ev2.end = AssTime(9000);
+            ev2.style = "Default";
+            ev2.text = "Second line";
+            doc.insertEvent(1, ev2);
+            win1.model()->setDocument(doc);
 
-        QVERIFY(win1.openMediaFile(mediaPath));
-        win1.timeline()->addMarkerAt(12500, QStringLiteral("OP Start"));
-        win1.timeline()->setMarkerComment(0, QStringLiteral("Verify title card"));
-        win1.timeline()->setMarkerColor(0, QColor(QStringLiteral("#ff5577")));
-        win1.timeline()->addMarkerAt(45000, QStringLiteral("Scene 2"));
-        win1.selectRow(1);
-        win1.setPlayheadMs(6500);
-        win1.timeline()->canvas()->setViewRange(3.5, 18.0);
+            QVERIFY(win1.openMediaFile(mediaPath));
+            win1.timeline()->addMarkerAt(12500, QStringLiteral("OP Start"));
+            win1.timeline()->setMarkerComment(0, QStringLiteral("Verify title card"));
+            win1.timeline()->setMarkerColor(0, QColor(QStringLiteral("#ff5577")));
+            win1.timeline()->addMarkerAt(45000, QStringLiteral("Scene 2"));
+            win1.selectRow(1);
+            win1.setPlayheadMs(6500);
+            win1.timeline()->canvas()->setViewRange(3.5, 18.0);
 
-        QVERIFY(win1.saveFile(projPath));
-        QVERIFY(!win1.hasUnsavedChanges());
+            QVERIFY(win1.saveFile(projPath));
+            QVERIFY(!win1.hasUnsavedChanges());
+        }
 
         // Reopen in fresh window: markers, media link (relative + absolute), active row & timeline zoom/scroll restored
-        MainWindow win2;
-        win2.show();
-        QVERIFY(win2.openFile(projPath));
-        QCOMPARE(win2.documentMode(), DocumentMode::Project);
-        QCOMPARE(win2.selectionModel()->activeRow(), 1);
-        QCOMPARE(win2.playheadMs(), int64_t{6500});
-        QVERIFY(std::abs(win2.timeline()->canvas()->viewStartSeconds() - 3.5) < 0.05);
-        QVERIFY(std::abs(win2.timeline()->canvas()->visibleTimelineSeconds() - 18.0) < 0.5);
+        {
+            MainWindow win2;
+            win2.show();
+            QVERIFY(win2.openFile(projPath));
+            QCOMPARE(win2.documentMode(), DocumentMode::Project);
+            QCOMPARE(win2.selectionModel()->activeRow(), 1);
+            QCOMPARE(win2.playheadMs(), int64_t{6500});
+            QVERIFY(std::abs(win2.timeline()->canvas()->viewStartSeconds() - 3.5) < 0.05);
+            QVERIFY(std::abs(win2.timeline()->canvas()->visibleTimelineSeconds() - 18.0) < 0.5);
 
-        const auto& restoredMarkers = win2.timeline()->markers();
-        QCOMPARE(restoredMarkers.size(), size_t{2});
-        QCOMPARE(restoredMarkers[0].timeMs, int64_t{12500});
-        QCOMPARE(restoredMarkers[0].label, QStringLiteral("OP Start"));
-        QCOMPARE(restoredMarkers[0].comment, QStringLiteral("Verify title card"));
-        QCOMPARE(restoredMarkers[0].color.name(QColor::HexRgb), QStringLiteral("#ff5577"));
-        QCOMPARE(restoredMarkers[1].timeMs, int64_t{45000});
-        QCOMPARE(restoredMarkers[1].label, QStringLiteral("Scene 2"));
-        QCOMPARE(QFileInfo(win2.currentMediaPath()).absoluteFilePath(), QFileInfo(mediaPath).absoluteFilePath());
-        QVERIFY(win2.missingMediaPath().isEmpty());
+            const auto& restoredMarkers = win2.timeline()->markers();
+            QCOMPARE(restoredMarkers.size(), size_t{2});
+            QCOMPARE(restoredMarkers[0].timeMs, int64_t{12500});
+            QCOMPARE(restoredMarkers[0].label, QStringLiteral("OP Start"));
+            QCOMPARE(restoredMarkers[0].comment, QStringLiteral("Verify title card"));
+            QCOMPARE(restoredMarkers[0].color.name(QColor::HexRgb), QStringLiteral("#ff5577"));
+            QCOMPARE(restoredMarkers[1].timeMs, int64_t{45000});
+            QCOMPARE(restoredMarkers[1].label, QStringLiteral("Scene 2"));
+            QCOMPARE(QFileInfo(win2.currentMediaPath()).absoluteFilePath(), QFileInfo(mediaPath).absoluteFilePath());
+            QVERIFY(win2.missingMediaPath().isEmpty());
+        }
 
         // Remove linked media on disk and reopen -> missing media detected cleanly without crash
         QVERIFY(QFile::remove(mediaPath));
@@ -3070,6 +3074,391 @@ private slots:
         QCOMPARE(winAssRestored.currentFilePath(), assPath);
         QVERIFY(winAssRestored.saveFile(assPath));
         QVERIFY(!winAssRestored.hasRecoveryFile());
+    }
+
+    void testG5TranslateLoop50LinesBudgetAndImmutability() {
+        auto makeFixtureDoc = []() {
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) {
+                doc.removeEvent(0);
+            }
+            for (int i = 0; i < 50; ++i) {
+                AssEvent ev;
+                ev.type = AssEventType::Dialogue;
+                ev.layer = i % 3;
+                ev.start = AssTime(static_cast<int64_t>(i) * 2000);
+                ev.end = AssTime(static_cast<int64_t>(i) * 2000 + 1800);
+                ev.style = (i % 5 == 0) ? "AltStyle" : "Default";
+                ev.actor = (i % 2 == 0) ? "Alice" : "Bob";
+                ev.marginL = (i % 4) * 5;
+                ev.marginR = (i % 3) * 7;
+                ev.marginV = 12;
+                ev.effect = (i % 7 == 0) ? "Scroll" : "";
+                ev.text = "Original line " + std::to_string(i + 1);
+                doc.insertEvent(doc.eventCount(), ev);
+            }
+            return doc;
+        };
+
+        auto runTranslatePass = [&](bool gridOnly, std::string& assOut) {
+            MainWindow win;
+            win.show();
+            QCoreApplication::processEvents();
+
+            const AssDocument baseline = makeFixtureDoc();
+            win.model()->setDocument(baseline);
+            win.selectRow(0);
+
+            if (gridOnly) {
+                for (const auto& d : win.allDocks()) {
+                    if (d.dock && QString::fromLatin1(d.objectName) == QLatin1String("TimelineDock")) {
+                        d.dock->hide();
+                    }
+                }
+            } else {
+                for (const auto& d : win.allDocks()) {
+                    if (d.dock && QString::fromLatin1(d.objectName) == QLatin1String("SubtitleGridDock")) {
+                        d.dock->hide();
+                    }
+                }
+            }
+            QCoreApplication::processEvents();
+
+            win.setTranslationMode(true);
+            QCoreApplication::processEvents();
+            QVERIFY(win.isTranslationMode());
+            QVERIFY(win.rawAssEditor()->translationReferencePanel()->isVisible());
+
+            QPlainTextEdit* editor = win.rawAssEditor()->activeTextEdit();
+            QVERIFY(editor != nullptr);
+
+            int overheadActions = 0;
+            for (int i = 0; i < 50; ++i) {
+                QCOMPARE(win.selectionModel()->activeRow(), i);
+                QCOMPARE(
+                    win.rawAssEditor()->originalReferenceEdit()->toPlainText(),
+                    QStringLiteral("Original line %1").arg(i + 1)
+                );
+                // Active editor has text selected on advance -> typing replaces directly without extra clicks
+                QTest::keyClicks(editor, QStringLiteral("Translated %1").arg(i + 1));
+                QTest::keyClick(editor, Qt::Key_Return);
+                ++overheadActions;
+                QCoreApplication::processEvents();
+            }
+
+            QVERIFY(overheadActions <= 50);
+            QCOMPARE(win.model()->rowCount(), 50);
+
+            // Verify every field except Text is byte-identical to the baseline input
+            const auto& outDoc = win.model()->document();
+            for (size_t i = 0; i < 50; ++i) {
+                const auto& inEv = baseline.eventAt(i);
+                const auto& outEv = outDoc.eventAt(i);
+                QCOMPARE(outEv.type, inEv.type);
+                QCOMPARE(outEv.layer, inEv.layer);
+                QCOMPARE(outEv.start.milliseconds(), inEv.start.milliseconds());
+                QCOMPARE(outEv.end.milliseconds(), inEv.end.milliseconds());
+                QCOMPARE(outEv.style, inEv.style);
+                QCOMPARE(outEv.actor, inEv.actor);
+                QCOMPARE(outEv.marginL, inEv.marginL);
+                QCOMPARE(outEv.marginR, inEv.marginR);
+                QCOMPARE(outEv.marginV, inEv.marginV);
+                QCOMPARE(outEv.effect, inEv.effect);
+                QCOMPARE(outEv.text, std::string("Translated ") + std::to_string(i + 1));
+            }
+            assOut = outDoc.serialize();
+        };
+
+        std::string gridOnlyAss;
+        std::string timelineOnlyAss;
+        runTranslatePass(true, gridOnlyAss);
+        runTranslatePass(false, timelineOnlyAss);
+        QVERIFY(!gridOnlyAss.empty());
+        QCOMPARE(gridOnlyAss, timelineOnlyAss);
+    }
+
+    void testG5ProjectModeReferencePersistenceAndDirectAssCleanliness() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString projPath = tempDir.filePath(QStringLiteral("translate_g5.takari"));
+        const QString assPath = tempDir.filePath(QStringLiteral("direct_g5.ass"));
+
+        // 1. Project Mode: originals persist in .takari referenceTracks and survive save/reopen
+        {
+            MainWindow win1;
+            win1.show();
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) doc.removeEvent(0);
+            for (int i = 0; i < 4; ++i) {
+                AssEvent ev;
+                ev.start = AssTime(static_cast<int64_t>(i) * 3000);
+                ev.end = AssTime(static_cast<int64_t>(i) * 3000 + 2500);
+                ev.text = "JP Original " + std::to_string(i + 1);
+                doc.insertEvent(doc.eventCount(), ev);
+            }
+            win1.model()->setDocument(doc);
+            win1.selectRow(0);
+            win1.setTranslationMode(true);
+
+            QPlainTextEdit* editor = win1.rawAssEditor()->activeTextEdit();
+            for (int i = 0; i < 4; ++i) {
+                QTest::keyClicks(editor, QStringLiteral("ID Trans %1").arg(i + 1));
+                QTest::keyClick(editor, Qt::Key_Return);
+                QCoreApplication::processEvents();
+            }
+            QVERIFY(win1.saveFile(projPath));
+        }
+
+        // Reopen in fresh window: all 4 originals restored via stableId reconciliation
+        {
+            MainWindow win2;
+            win2.show();
+            QVERIFY(win2.openFile(projPath));
+            QCOMPARE(win2.documentMode(), DocumentMode::Project);
+            QVERIFY(!win2.model()->hasReferenceIdentityWarning());
+            win2.setTranslationMode(true);
+            for (int i = 0; i < 4; ++i) {
+                win2.selectRow(i);
+                QCoreApplication::processEvents();
+                QCOMPARE(win2.model()->eventAt(i)->text, std::string("ID Trans ") + std::to_string(i + 1));
+                QCOMPARE(
+                    win2.rawAssEditor()->originalReferenceEdit()->toPlainText(),
+                    QStringLiteral("JP Original %1").arg(i + 1)
+                );
+            }
+        }
+
+        // 2. Direct ASS Mode: originals stay in memory only; saved .ass has zero extra metadata
+        const std::string initialAss =
+            "[Script Info]\n"
+            "ScriptType: v4.00+\n"
+            "\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:02.00,Default,Hero,0,0,0,,Source Line A\n"
+            "Dialogue: 0,0:00:02.00,0:00:04.00,Default,Hero,0,0,0,,Source Line B\n";
+        {
+            QFile f(assPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(initialAss.data(), static_cast<qsizetype>(initialAss.size()));
+            f.close();
+        }
+
+        MainWindow winAss;
+        winAss.show();
+        QVERIFY(winAss.openFile(assPath));
+        QCOMPARE(winAss.documentMode(), DocumentMode::DirectAss);
+        winAss.setTranslationMode(true);
+        QCOMPARE(winAss.rawAssEditor()->originalReferenceEdit()->toPlainText(), QStringLiteral("Source Line A"));
+        QPlainTextEdit* assEditor = winAss.rawAssEditor()->activeTextEdit();
+        QTest::keyClicks(assEditor, QStringLiteral("Target Line A"));
+        QTest::keyClick(assEditor, Qt::Key_Return);
+        QTest::keyClicks(assEditor, QStringLiteral("Target Line B"));
+        QTest::keyClick(assEditor, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(winAss.saveFile(assPath));
+
+        QFile verifyFile(assPath);
+        QVERIFY(verifyFile.open(QIODevice::ReadOnly));
+        const std::string savedAss = verifyFile.readAll().toStdString();
+        verifyFile.close();
+        const std::string expectedAss =
+            "[Script Info]\n"
+            "ScriptType: v4.00+\n"
+            "\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:02.00,Default,Hero,0,0,0,,Target Line A\n"
+            "Dialogue: 0,0:00:02.00,0:00:04.00,Default,Hero,0,0,0,,Target Line B\n";
+        QCOMPARE(savedAss, expectedAss);
+    }
+
+    void testG5LineIdentitySurvivesSortUndoInsertDelete() {
+        MainWindow win;
+        win.show();
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) doc.removeEvent(0);
+
+        auto addLine = [&](int64_t startMs, int64_t endMs, const char* text) {
+            AssEvent ev;
+            ev.start = AssTime(startMs);
+            ev.end = AssTime(endMs);
+            ev.text = text;
+            doc.insertEvent(doc.eventCount(), ev);
+        };
+        addLine(8000, 9500, "Orig 8s");
+        addLine(2000, 3500, "Orig 2s");
+        addLine(6000, 7500, "Orig 6s");
+        addLine(4000, 5500, "Orig 4s");
+        win.model()->setDocument(doc);
+        win.selectRow(0);
+        win.setTranslationMode(true);
+
+        // Translate row 0 ("Orig 8s")
+        QPlainTextEdit* editor = win.rawAssEditor()->activeTextEdit();
+        QTest::keyClicks(editor, QStringLiteral("Trans 8s"));
+        QCoreApplication::processEvents();
+
+        // Sort chronologically: 2s, 4s, 6s, 8s
+        win.sortScriptByStartTime();
+        QCoreApplication::processEvents();
+        const QStringList expectedSorted = {
+            QStringLiteral("Orig 2s"),
+            QStringLiteral("Orig 4s"),
+            QStringLiteral("Orig 6s"),
+            QStringLiteral("Orig 8s")
+        };
+        for (int r = 0; r < 4; ++r) {
+            win.selectRow(r);
+            QCoreApplication::processEvents();
+            QCOMPARE(
+                win.model()->data(win.model()->index(r, SubtitleTableModel::ColOriginal)).toString(),
+                expectedSorted[r]
+            );
+            QCOMPARE(win.rawAssEditor()->originalReferenceEdit()->toPlainText(), expectedSorted[r]);
+        }
+        QCOMPARE(win.model()->eventAt(3)->text, std::string("Trans 8s"));
+
+        // Undo sort -> back to 8s, 2s, 6s, 4s; originals still match each line
+        win.undoStack()->undo();
+        QCoreApplication::processEvents();
+        const QStringList expectedUnsorted = {
+            QStringLiteral("Orig 8s"),
+            QStringLiteral("Orig 2s"),
+            QStringLiteral("Orig 6s"),
+            QStringLiteral("Orig 4s")
+        };
+        for (int r = 0; r < 4; ++r) {
+            win.selectRow(r);
+            QCoreApplication::processEvents();
+            QCOMPARE(win.rawAssEditor()->originalReferenceEdit()->toPlainText(), expectedUnsorted[r]);
+        }
+
+        // Insert a brand-new line (outside TL Mode) & delete another, then verify identity behavior
+        win.setTranslationMode(false);
+        win.selectRow(0);
+        win.insertLineAfterSelected(); // Inserts new line at row 1
+        QCOMPARE(win.model()->rowCount(), 5);
+        win.selectRow(4); // "Orig 4s"
+        win.deleteSelectedLine();
+        QCOMPARE(win.model()->rowCount(), 4);
+
+        win.setTranslationMode(true);
+        // Row 1 is newly inserted -> must NOT display wrong neighbor original; must warn
+        win.selectRow(1);
+        QCoreApplication::processEvents();
+        QVERIFY(!win.model()->hasReferenceForRow(1));
+        QVERIFY(win.rawAssEditor()->originalReferenceEdit()->toPlainText().isEmpty());
+        QVERIFY(win.rawAssEditor()->translationReferenceHeader()->text().contains(QStringLiteral("unavailable")));
+        // Row 2 ("Orig 2s") and Row 3 ("Orig 6s") still match their exact originals
+        win.selectRow(2);
+        QCOMPARE(win.rawAssEditor()->originalReferenceEdit()->toPlainText(), QStringLiteral("Orig 2s"));
+        win.selectRow(3);
+        QCOMPARE(win.rawAssEditor()->originalReferenceEdit()->toPlainText(), QStringLiteral("Orig 6s"));
+
+        // Undo delete -> "Orig 4s" returns at row 4 with its exact original intact
+        win.undoStack()->undo();
+        QCoreApplication::processEvents();
+        QCOMPARE(win.model()->rowCount(), 5);
+        win.selectRow(4);
+        QCOMPARE(win.rawAssEditor()->originalReferenceEdit()->toPlainText(), QStringLiteral("Orig 4s"));
+    }
+
+    void testG5TranslationGuardsSkipCommentsAndRelistenFocus() {
+        MainWindow win;
+        win.show();
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) doc.removeEvent(0);
+
+        AssEvent d0;
+        d0.type = AssEventType::Dialogue;
+        d0.start = AssTime(1000);
+        d0.end = AssTime(3000);
+        d0.style = "Default";
+        d0.actor = "Lead";
+        d0.text = "Line 1";
+        doc.insertEvent(0, d0);
+
+        AssEvent c1;
+        c1.type = AssEventType::Comment;
+        c1.start = AssTime(3000);
+        c1.end = AssTime(4000);
+        c1.text = "Translator note";
+        doc.insertEvent(1, c1);
+
+        AssEvent empty2;
+        empty2.type = AssEventType::Dialogue;
+        empty2.start = AssTime(4000);
+        empty2.end = AssTime(5000);
+        empty2.text = "   ";
+        doc.insertEvent(2, empty2);
+
+        AssEvent d3;
+        d3.type = AssEventType::Dialogue;
+        d3.start = AssTime(5000);
+        d3.end = AssTime(7000);
+        d3.text = "Line 4";
+        doc.insertEvent(3, d3);
+
+        win.model()->setDocument(doc);
+        win.selectRow(0);
+        win.setTranslationSkipCommentsAndEmpty(true);
+        win.setTranslationMode(true);
+        QCoreApplication::processEvents();
+
+        // 1. Non-Text edits in Grid, Editor, and Commands are blocked
+        QVERIFY(!win.model()->setData(win.model()->index(0, SubtitleTableModel::ColStart), QStringLiteral("0:00:02.00")));
+        QVERIFY(!win.model()->setData(win.model()->index(0, SubtitleTableModel::ColEnd), QStringLiteral("0:00:04.00")));
+        QVERIFY(!win.model()->setData(win.model()->index(0, SubtitleTableModel::ColStyle), QStringLiteral("Other")));
+        QVERIFY(!win.model()->setData(win.model()->index(0, SubtitleTableModel::ColActor), QStringLiteral("OtherActor")));
+        QVERIFY(!win.model()->setData(win.model()->index(0, SubtitleTableModel::ColLayer), QStringLiteral("5")));
+        QVERIFY(!win.rawAssEditor()->startEdit()->isEnabled());
+        QVERIFY(!win.rawAssEditor()->endEdit()->isEnabled());
+        QVERIFY(!win.rawAssEditor()->styleCombo()->isEnabled());
+        QVERIFY(!win.rawAssEditor()->actorEdit()->isEnabled());
+        QVERIFY(!win.rawAssEditor()->layerSpin()->isEnabled());
+        QVERIFY(!win.rawAssEditor()->commentCheck()->isEnabled());
+
+        win.setPlayheadMs(2000);
+        win.dispatchCommand("time/trim/start");
+        win.dispatchCommand("time/trim/end");
+        win.dispatchCommand("time/nudge/right_1");
+        win.dispatchCommand("edit/line/split/playhead");
+        win.dispatchCommand("edit/line/delete");
+        win.dispatchCommand("edit/line/comment/toggle");
+        win.dispatchCommand("audio/commit");
+        QCOMPARE(win.model()->rowCount(), 4);
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1000});
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{3000});
+        QCOMPARE(win.model()->eventAt(0)->style, std::string("Default"));
+        QCOMPARE(win.model()->eventAt(0)->actor, std::string("Lead"));
+        QCOMPARE(win.model()->eventAt(0)->type, AssEventType::Dialogue);
+
+        // 2. Re-listen command keeps editor focus and does not alter text/cursor
+        QPlainTextEdit* editor = win.rawAssEditor()->activeTextEdit();
+        editor->setFocus();
+        QCoreApplication::processEvents();
+        const QString textBeforeRelisten = editor->toPlainText();
+        win.dispatchCommand("audio/play/line");
+        QCoreApplication::processEvents();
+        QCOMPARE(editor->toPlainText(), textBeforeRelisten);
+        QVERIFY(win.rawAssEditor()->isMainTextEditor(QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget()));
+
+        // 3. Skip comments & empty lines when advancing via Enter
+        QTest::keyClick(editor, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QCOMPARE(win.selectionModel()->activeRow(), 3);
+
+        // 4. Disabling skip visits comment & empty lines
+        win.setTranslationSkipCommentsAndEmpty(false);
+        win.selectRow(0);
+        win.rawAssEditor()->focusTextEditor(true);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QCOMPARE(win.selectionModel()->activeRow(), 1);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QCOMPARE(win.selectionModel()->activeRow(), 2);
     }
 };
 

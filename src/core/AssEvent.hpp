@@ -3,11 +3,14 @@
 #include "core/AssTime.hpp"
 #include "core/OverrideTag.hpp"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace aegicut::core {
+
+[[nodiscard]] uint64_t allocateAssEventStableId() noexcept;
 
 enum class AssEventType {
     Dialogue,
@@ -35,6 +38,8 @@ struct AssEvent {
     // Lossless preservation
     std::string rawLine;
     bool dirty{true};
+    // Runtime-only stable line identity (never serialized to .ass; survives copy, sort, and undo)
+    uint64_t stableId{0};
 
     [[nodiscard]] static std::vector<std::string> defaultV4PlusFormat();
     [[nodiscard]] static AssEvent parseLine(

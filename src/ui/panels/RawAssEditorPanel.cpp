@@ -308,11 +308,11 @@ RawAssEditorPanel::RawAssEditorPanel(
         m_styleCombo->lineEdit()->setPlaceholderText(QStringLiteral("Style"));
     }
 
-    auto* editStyleBtn = new QPushButton(QStringLiteral("..."), this);
-    editStyleBtn->setProperty("compact", true);
-    editStyleBtn->setFixedWidth(24);
-    editStyleBtn->setToolTip(QStringLiteral("Open Style Manager"));
-    connect(editStyleBtn, &QPushButton::clicked, this, &RawAssEditorPanel::styleManagerRequested);
+    m_editStyleBtn = new QPushButton(QStringLiteral("..."), this);
+    m_editStyleBtn->setProperty("compact", true);
+    m_editStyleBtn->setFixedWidth(24);
+    m_editStyleBtn->setToolTip(QStringLiteral("Open Style Manager"));
+    connect(m_editStyleBtn, &QPushButton::clicked, this, &RawAssEditorPanel::styleManagerRequested);
 
     m_actorEdit = new QLineEdit(this);
     m_actorEdit->setPlaceholderText(QStringLiteral("Actor"));
@@ -326,7 +326,7 @@ RawAssEditorPanel::RawAssEditorPanel(
     metaBar->addWidget(m_durationLabel);
     metaBar->addSpacing(2);
     metaBar->addWidget(m_styleCombo, 1);
-    metaBar->addWidget(editStyleBtn);
+    metaBar->addWidget(m_editStyleBtn);
     metaBar->addWidget(m_actorEdit, 1);
 
     // Single shared conditional slim strip (hidden when inactive; shared between Prev preview & karaoke/override notices)
@@ -415,6 +415,61 @@ RawAssEditorPanel::RawAssEditorPanel(
     root->addWidget(m_contextStripLabel);
     root->addWidget(m_tagChipBar);
 
+    // G5 Translation Mode Reference Box (visible in both Grid-only and Timeline-only layouts)
+    m_translationRefPanel = new QWidget(this);
+    m_translationRefPanel->setObjectName(QStringLiteral("TranslationReferencePanel"));
+    auto* refLayout = new QVBoxLayout(m_translationRefPanel);
+    refLayout->setContentsMargins(0, 2, 0, 2);
+    refLayout->setSpacing(3);
+
+    auto* refTop = new QHBoxLayout();
+    refTop->setContentsMargins(0, 0, 0, 0);
+    refTop->setSpacing(6);
+
+    m_translationRefHeader = new QLabel(QStringLiteral("Original (Translation Mode — Timing & Style Locked)"), m_translationRefPanel);
+    m_translationRefHeader->setObjectName(QStringLiteral("TranslationRefHeader"));
+    m_translationRefHeader->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_translationRefHeader->setStyleSheet(QStringLiteral(
+        "QLabel#TranslationRefHeader { color: #9ecbff; font-size: 11px; font-weight: 600; }"
+    ));
+
+    m_skipCommentsEmptyCheck = new QCheckBox(QStringLiteral("Skip comments/empty"), m_translationRefPanel);
+    m_skipCommentsEmptyCheck->setChecked(m_skipCommentsAndEmpty);
+    m_skipCommentsEmptyCheck->setToolTip(QStringLiteral("Skip comment lines and empty lines when advancing in Translation Mode"));
+    connect(m_skipCommentsEmptyCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_skipCommentsAndEmpty != checked) {
+            m_skipCommentsAndEmpty = checked;
+            emit skipCommentsAndEmptyChanged(checked);
+        }
+    });
+
+    m_insertOriginalBtn = new QPushButton(QStringLiteral("Copy Original"), m_translationRefPanel);
+    m_insertOriginalBtn->setProperty("compact", true);
+    m_insertOriginalBtn->setFocusPolicy(Qt::NoFocus);
+    m_insertOriginalBtn->setToolTip(QStringLiteral("Insert the original reference text into the translation editor"));
+    connect(m_insertOriginalBtn, &QPushButton::clicked, this, &RawAssEditorPanel::insertOriginalRequested);
+
+    refTop->addWidget(m_translationRefHeader, 1);
+    refTop->addWidget(m_skipCommentsEmptyCheck);
+    refTop->addWidget(m_insertOriginalBtn);
+
+    m_originalRefEdit = new QPlainTextEdit(m_translationRefPanel);
+    m_originalRefEdit->setObjectName(QStringLiteral("TranslationOriginalEdit"));
+    m_originalRefEdit->setReadOnly(true);
+    m_originalRefEdit->setFocusPolicy(Qt::ClickFocus);
+    m_originalRefEdit->setUndoRedoEnabled(false);
+    m_originalRefEdit->setMinimumHeight(34);
+    m_originalRefEdit->setMaximumHeight(58);
+    m_originalRefEdit->setPlaceholderText(QStringLiteral("Original reference text"));
+    m_originalRefEdit->setStyleSheet(QStringLiteral(
+        "QPlainTextEdit#TranslationOriginalEdit { background-color: #1c222e; color: #c7d4ea; border: 1px solid #303a4f; border-radius: 3px; }"
+    ));
+
+    refLayout->addLayout(refTop);
+    refLayout->addWidget(m_originalRefEdit);
+    m_translationRefPanel->setVisible(false);
+    root->addWidget(m_translationRefPanel);
+
     // Stacked editor: Page 0 = Clean Dialogue Text, Page 1 = Raw ASS Syntax Editor
     m_editorStack = new QStackedWidget(this);
 
@@ -477,6 +532,12 @@ RawAssEditorPanel::RawAssEditorPanel(
             refreshStyleOptions();
             refreshFromModel();
         });
+        connect(m_model, &SubtitleTableModel::translatorModeChanged, this, [this](bool) {
+            refreshFromModel();
+        });
+        connect(m_model, &SubtitleTableModel::referenceTrackChanged, this, [this]() {
+            updateTranslationUi();
+        });
     }
 }
 
@@ -523,6 +584,17 @@ void RawAssEditorPanel::setTranslationReferenceVisible(bool visible) {
         m_refToggleBtn->setChecked(visible);
     }
     updateContextStrip();
+}
+
+void RawAssEditorPanel::setSkipCommentsAndEmpty(bool skip) {
+    if (m_skipCommentsAndEmpty == skip) {
+        return;
+    }
+    m_skipCommentsAndEmpty = skip;
+    if (m_skipCommentsEmptyCheck) {
+        const QSignalBlocker b(m_skipCommentsEmptyCheck);
+        m_skipCommentsEmptyCheck->setChecked(skip);
+    }
 }
 
 void RawAssEditorPanel::insertLineBreak() {
@@ -616,6 +688,7 @@ void RawAssEditorPanel::setEditorMode(SubtitleEditorMode mode) {
         m_editorStack->setCurrentIndex(mode == SubtitleEditorMode::CleanText ? 0 : 1);
     }
     updateContextStrip();
+    updateTranslationUi();
 }
 
 void RawAssEditorPanel::focusTextEditor(bool selectAll) {
@@ -652,6 +725,7 @@ void RawAssEditorPanel::refreshFromModel() {
         if (m_durationLabel) m_durationLabel->setText(QStringLiteral("0.00s"));
         m_guardNotice.clear();
         updateContextStrip();
+        updateTranslationUi();
         rebuildTagChips(nullptr);
         m_syncing = false;
         updateEditingPinState();
@@ -726,8 +800,98 @@ void RawAssEditorPanel::refreshFromModel() {
 
     updateStatusIndicators(*ev);
     updateContextStrip();
+    updateTranslationUi();
     rebuildTagChips(ev);
     m_syncing = false;
+}
+
+void RawAssEditorPanel::updateTranslationUi() {
+    const bool tlMode = m_model && m_model->isTranslatorMode();
+
+    // Lock all non-Text metadata and styling controls while Translation Mode is active (G5)
+    if (m_commentCheck) m_commentCheck->setEnabled(!tlMode);
+    if (m_layerSpin) m_layerSpin->setEnabled(!tlMode);
+    if (m_startEdit) m_startEdit->setEnabled(!tlMode);
+    if (m_endEdit) m_endEdit->setEnabled(!tlMode);
+    if (m_styleCombo) m_styleCombo->setEnabled(!tlMode);
+    if (m_editStyleBtn) m_editStyleBtn->setEnabled(!tlMode);
+    if (m_actorEdit) m_actorEdit->setEnabled(!tlMode);
+    if (m_addTagBtn) m_addTagBtn->setEnabled(!tlMode);
+
+    if (!m_translationRefPanel || !m_originalRefEdit || !m_translationRefHeader) {
+        return;
+    }
+    m_translationRefPanel->setVisible(tlMode);
+    if (!tlMode) {
+        return;
+    }
+
+    const int row = activeRow();
+    const GridTagDisplayMode displayMode =
+        (m_mode == SubtitleEditorMode::RawAss) ? GridTagDisplayMode::Raw : GridTagDisplayMode::Clean;
+    const auto refOpt = m_model->referenceTextForRow(row, displayMode);
+    const bool globalWarn = m_model->hasReferenceIdentityWarning();
+
+    if (row < 0 || !m_model->eventAt(row)) {
+        m_originalRefEdit->clear();
+        m_originalRefEdit->setPlaceholderText(QStringLiteral("No active line selected"));
+        m_translationRefHeader->setText(QStringLiteral("Original (Translation Mode — Timing & Style Locked)"));
+        m_translationRefHeader->setStyleSheet(QStringLiteral(
+            "QLabel#TranslationRefHeader { color: #9ecbff; font-size: 11px; font-weight: 600; }"
+        ));
+        if (m_insertOriginalBtn) m_insertOriginalBtn->setEnabled(false);
+        return;
+    }
+
+    if (!refOpt.has_value()) {
+        m_originalRefEdit->clear();
+        m_originalRefEdit->setPlaceholderText(
+            QStringLiteral("No matching original for line #%1 (newly inserted or line identity lost)").arg(row + 1)
+        );
+        const QString warnText = globalWarn && !m_model->referenceWarningMessage().isEmpty()
+                                     ? QStringLiteral("⚠ Original unavailable for #%1 — %2")
+                                           .arg(row + 1)
+                                           .arg(m_model->referenceWarningMessage())
+                                     : QStringLiteral("⚠ Original unavailable for #%1 — line identity missing or unmatched")
+                                           .arg(row + 1);
+        m_translationRefHeader->setText(warnText);
+        m_translationRefHeader->setToolTip(warnText);
+        m_translationRefHeader->setStyleSheet(QStringLiteral(
+            "QLabel#TranslationRefHeader { color: #ffb224; font-size: 11px; font-weight: 600; }"
+        ));
+        if (m_insertOriginalBtn) m_insertOriginalBtn->setEnabled(false);
+        return;
+    }
+
+    QString displayed = *refOpt;
+    if (m_mode == SubtitleEditorMode::CleanText) {
+        displayed.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
+    }
+    if (m_originalRefEdit->toPlainText() != displayed) {
+        m_originalRefEdit->setPlainText(displayed);
+    }
+    m_originalRefEdit->setPlaceholderText(QStringLiteral("(empty original line)"));
+
+    if (globalWarn) {
+        const QString hdr = QStringLiteral("Original #%1  •  ⚠ %2")
+                                .arg(row + 1)
+                                .arg(m_model->referenceWarningMessage().isEmpty()
+                                         ? QStringLiteral("Some lines lost reference identity")
+                                         : m_model->referenceWarningMessage());
+        m_translationRefHeader->setText(hdr);
+        m_translationRefHeader->setToolTip(hdr);
+        m_translationRefHeader->setStyleSheet(QStringLiteral(
+            "QLabel#TranslationRefHeader { color: #ffb224; font-size: 11px; font-weight: 600; }"
+        ));
+    } else {
+        const QString hdr = QStringLiteral("Original #%1  (Translation Mode — Timing & Style Locked)").arg(row + 1);
+        m_translationRefHeader->setText(hdr);
+        m_translationRefHeader->setToolTip(hdr);
+        m_translationRefHeader->setStyleSheet(QStringLiteral(
+            "QLabel#TranslationRefHeader { color: #9ecbff; font-size: 11px; font-weight: 600; }"
+        ));
+    }
+    if (m_insertOriginalBtn) m_insertOriginalBtn->setEnabled(true);
 }
 
 void RawAssEditorPanel::commitCleanTextChange() {
@@ -975,7 +1139,7 @@ void RawAssEditorPanel::commitTextChange() {
 }
 
 void RawAssEditorPanel::commitMetadataChange() {
-    if (m_syncing || !m_model || !m_undoStack) {
+    if (m_syncing || !m_model || !m_undoStack || m_model->isTranslatorMode()) {
         return;
     }
     const auto* current = m_model->eventAt(activeRow());
@@ -1132,6 +1296,7 @@ void RawAssEditorPanel::rebuildTagChips(const core::AssEvent* ev) {
                 auto* chip = new QPushButton(QStringLiteral("%1 ×").arg(rawTag), m_tagChipContainer);
                 chip->setObjectName(QStringLiteral("assTagChip"));
                 chip->setFixedHeight(19);
+                chip->setEnabled(!(m_model && m_model->isTranslatorMode()));
                 chip->setCursor(Qt::PointingHandCursor);
                 chip->setToolTip(QStringLiteral("Click to remove %1").arg(rawTag));
                 chip->setStyleSheet(QStringLiteral(
@@ -1161,7 +1326,7 @@ void RawAssEditorPanel::rebuildTagChips(const core::AssEvent* ev) {
 }
 
 bool RawAssEditorPanel::removeLeadingTag(const QString& tagName, int occurrenceIndex) {
-    if (!m_model || !m_undoStack) {
+    if (!m_model || !m_undoStack || m_model->isTranslatorMode()) {
         return false;
     }
     const auto* current = m_model->eventAt(activeRow());
@@ -1199,7 +1364,7 @@ bool RawAssEditorPanel::removeLeadingTag(const QString& tagName, int occurrenceI
 }
 
 void RawAssEditorPanel::insertQuickTag(const QString& tagName, const QString& tagValue) {
-    if (!m_model || !m_undoStack || tagName.isEmpty()) {
+    if (!m_model || !m_undoStack || m_model->isTranslatorMode() || tagName.isEmpty()) {
         return;
     }
     const auto* current = m_model->eventAt(activeRow());

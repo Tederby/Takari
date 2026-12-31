@@ -246,6 +246,30 @@ MainWindow::MainWindow(QWidget* parent)
     });
     connect(m_model, &QAbstractItemModel::rowsInserted, this, &MainWindow::scheduleLiveAssSync);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, &MainWindow::scheduleLiveAssSync);
+    connect(m_model, &SubtitleTableModel::translatorModeChanged, this, [this](bool enabled) {
+        if (m_translationModeAct) {
+            const QSignalBlocker b(m_translationModeAct);
+            m_translationModeAct->setChecked(enabled);
+        }
+        if (m_gridPanel && m_gridPanel->translatorModeButton()) {
+            const QSignalBlocker b(m_gridPanel->translatorModeButton());
+            m_gridPanel->translatorModeButton()->setChecked(enabled);
+        }
+        if (enabled && !m_model->hasReferenceEntries() && m_model->rowCount() > 0) {
+            m_model->snapshotCurrentAsReference();
+        }
+    });
+    connect(m_model, &SubtitleTableModel::referenceTrackChanged, this, [this]() {
+        if (!m_loadingProject && m_documentMode == DocumentMode::Project && m_model->hasReferenceEntries()) {
+            m_projectMetadataDirty = true;
+            updateWindowTitle();
+        }
+    });
+    if (m_rawAssEditor) {
+        m_rawAssEditor->setSkipCommentsAndEmpty(m_translationSkipCommentsAndEmpty);
+        connect(m_rawAssEditor, &RawAssEditorPanel::skipCommentsAndEmptyChanged, this, &MainWindow::setTranslationSkipCommentsAndEmpty);
+        connect(m_rawAssEditor, &RawAssEditorPanel::insertOriginalRequested, this, &MainWindow::insertOriginalReferenceText);
+    }
 
     connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisStarted, this, [this](const QString& path) {
         statusBar()->showMessage(QStringLiteral("Analyzing audio waveform, FFT spectrum & video frame index: %1...")
@@ -1461,6 +1485,38 @@ void MainWindow::registerCoreCommands() {
     });
     reg("time/nudge/right_5", "Nudge Right 5 Frames", "Timing", "Shift+Alt+Right", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->nudgeSelectedLines(5);
+    });
+
+    // Translation Loop (G5 — Aegisub Translation Assistant parity)
+    reg("tool/translation_assistant/toggle", "Toggle Translation Mode", "Translation", "", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->setTranslationMode(!ctx.window->isTranslationMode());
+    });
+    reg("tool/translation_assistant/commit", "Commit Translation & Next Line", "Translation", "Enter", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->commitTranslationAndAdvance(keepFocus);
+    });
+    reg("tool/translation_assistant/next", "Next Translatable Line", "Translation", "Tab", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->selectNextTranslationLine(keepFocus);
+    });
+    reg("tool/translation_assistant/prev", "Previous Translatable Line", "Translation", "Shift+Tab", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->selectPreviousTranslationLine(keepFocus);
+    });
+    reg("tool/translation_assistant/insert_original", "Insert Original Reference Text", "Translation", "", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->insertOriginalReferenceText();
     });
 }
 

@@ -80,6 +80,237 @@ void MainWindow::setAutoPlayNextOnCommit(bool enabled) {
     }
 }
 
+bool MainWindow::isTranslationMode() const noexcept {
+    return m_model && m_model->isTranslatorMode();
+}
+
+bool MainWindow::guardTranslationLock(const QString& actionLabel) {
+    if (isTranslationMode()) {
+        statusBar()->showMessage(
+            QStringLiteral("Translation Mode active: %1 is locked (only Text can change)").arg(actionLabel),
+            2500
+        );
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::isTranslationEligibleRow(int row) const noexcept {
+    if (!m_model) {
+        return false;
+    }
+    const auto* ev = m_model->eventAt(row);
+    if (!ev) {
+        return false;
+    }
+    if (!m_translationSkipCommentsAndEmpty) {
+        return true;
+    }
+    if (ev->type == core::AssEventType::Comment) {
+        return false;
+    }
+    auto isBlankText = [](const std::string& visible) noexcept {
+        for (const char ch : visible) {
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!isBlankText(ev->visibleText())) {
+        return true;
+    }
+    if (const auto rawRef = m_model->rawReferenceTextForRow(row)) {
+        const std::string refVisible = core::AssRichText::parse(*rawRef).plainText();
+        return !isBlankText(refVisible);
+    }
+    return false;
+}
+
+void MainWindow::setTranslationMode(bool enabled) {
+    if (!m_model) {
+        return;
+    }
+    if (enabled && !m_model->hasReferenceEntries() && m_model->rowCount() > 0) {
+        m_model->snapshotCurrentAsReference();
+        if (m_documentMode == DocumentMode::Project) {
+            m_projectMetadataDirty = true;
+            updateWindowTitle();
+        }
+    }
+    m_model->setTranslatorMode(enabled);
+    if (m_translationModeAct) {
+        const QSignalBlocker b(m_translationModeAct);
+        m_translationModeAct->setChecked(enabled);
+    }
+    if (m_gridPanel && m_gridPanel->translatorModeButton()) {
+        const QSignalBlocker b(m_gridPanel->translatorModeButton());
+        m_gridPanel->translatorModeButton()->setChecked(enabled);
+    }
+    if (enabled) {
+        const int n = m_model->rowCount();
+        int cur = currentGridSourceRow();
+        if (cur < 0 || cur >= n || !isTranslationEligibleRow(cur)) {
+            int firstEligible = -1;
+            const int startIdx = std::clamp(cur, 0, std::max(0, n - 1));
+            for (int i = startIdx; i < n; ++i) {
+                if (isTranslationEligibleRow(i)) {
+                    firstEligible = i;
+                    break;
+                }
+            }
+            if (firstEligible < 0) {
+                for (int i = 0; i < startIdx; ++i) {
+                    if (isTranslationEligibleRow(i)) {
+                        firstEligible = i;
+                        break;
+                    }
+                }
+            }
+            if (firstEligible >= 0) {
+                selectRow(firstEligible);
+            }
+        }
+        if (m_rawAssEditor) {
+            m_rawAssEditor->focusTextEditor(true);
+        }
+        statusBar()->showMessage(
+            m_documentMode == DocumentMode::Project
+                ? QStringLiteral("Translation Mode: ON (originals persisted in .takari referenceTracks; timing & style locked)")
+                : QStringLiteral("Translation Mode: ON (Direct ASS — originals snapshotted read-only in memory; timing & style locked)"),
+            3500
+        );
+    } else {
+        statusBar()->showMessage(QStringLiteral("Translation Mode: OFF"), 2000);
+    }
+}
+
+void MainWindow::setTranslationSkipCommentsAndEmpty(bool skip) {
+    if (m_translationSkipCommentsAndEmpty == skip) {
+        return;
+    }
+    m_translationSkipCommentsAndEmpty = skip;
+    if (m_translationSkipCommentsAct) {
+        const QSignalBlocker b(m_translationSkipCommentsAct);
+        m_translationSkipCommentsAct->setChecked(skip);
+    }
+    if (m_rawAssEditor) {
+        m_rawAssEditor->setSkipCommentsAndEmpty(skip);
+    }
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(QStringLiteral("translation/skipCommentsAndEmpty"), m_translationSkipCommentsAndEmpty);
+    }
+}
+
+void MainWindow::commitTranslationAndAdvance(bool keepTextFocus) {
+    if (!m_model) {
+        return;
+    }
+    const int n = m_model->rowCount();
+    if (n <= 0) {
+        return;
+    }
+
+    const int cur = currentGridSourceRow();
+    int targetRow = -1;
+    for (int i = (cur < 0 ? 0 : cur + 1); i < n; ++i) {
+        if (isTranslationEligibleRow(i)) {
+            targetRow = i;
+            break;
+        }
+    }
+
+    if (targetRow < 0) {
+        statusBar()->showMessage(QStringLiteral("Reached last translatable subtitle line"), 2000);
+        if (keepTextFocus && m_rawAssEditor) {
+            m_rawAssEditor->focusTextEditor(false);
+        }
+        return;
+    }
+
+    selectRow(targetRow);
+    if (const auto* ev = m_model->eventAt(targetRow)) {
+        if (m_timeline) {
+            m_timeline->ensureTimeVisible(ev->start.milliseconds());
+        }
+        if (m_programMonitor && m_programMonitor->isPaused()) {
+            setPlayheadMs(ev->start.milliseconds());
+        }
+    }
+    if (keepTextFocus && m_rawAssEditor) {
+        m_rawAssEditor->focusTextEditor(true);
+    }
+}
+
+void MainWindow::selectNextTranslationLine(bool keepTextFocus) {
+    commitTranslationAndAdvance(keepTextFocus);
+}
+
+void MainWindow::selectPreviousTranslationLine(bool keepTextFocus) {
+    if (!m_model) {
+        return;
+    }
+    const int n = m_model->rowCount();
+    if (n <= 0) {
+        return;
+    }
+
+    const int cur = currentGridSourceRow();
+    int targetRow = -1;
+    const int startIdx = (cur < 0) ? (n - 1) : (cur - 1);
+    for (int i = startIdx; i >= 0; --i) {
+        if (isTranslationEligibleRow(i)) {
+            targetRow = i;
+            break;
+        }
+    }
+
+    if (targetRow < 0) {
+        statusBar()->showMessage(QStringLiteral("At first translatable subtitle line"), 1500);
+        return;
+    }
+
+    selectRow(targetRow);
+    if (const auto* ev = m_model->eventAt(targetRow)) {
+        if (m_timeline) {
+            m_timeline->ensureTimeVisible(ev->start.milliseconds());
+        }
+        if (m_programMonitor && m_programMonitor->isPaused()) {
+            setPlayheadMs(ev->start.milliseconds());
+        }
+    }
+    if (keepTextFocus && m_rawAssEditor) {
+        m_rawAssEditor->focusTextEditor(true);
+    }
+}
+
+void MainWindow::insertOriginalReferenceText() {
+    if (!m_model || !m_rawAssEditor) {
+        return;
+    }
+    const int row = currentGridSourceRow();
+    const GridTagDisplayMode mode =
+        (m_rawAssEditor->editorMode() == SubtitleEditorMode::RawAss)
+            ? GridTagDisplayMode::Raw
+            : GridTagDisplayMode::Clean;
+    const auto refText = m_model->referenceTextForRow(row, mode);
+    if (!refText.has_value()) {
+        statusBar()->showMessage(QStringLiteral("No original reference text available for this line"), 2000);
+        return;
+    }
+    QString textToInsert = *refText;
+    if (mode == GridTagDisplayMode::Clean) {
+        textToInsert.replace(QStringLiteral("\\N"), QStringLiteral("\n"));
+    }
+    if (QPlainTextEdit* editor = m_rawAssEditor->activeTextEdit()) {
+        if (!editor->isReadOnly()) {
+            editor->setPlainText(textToInsert);
+            m_rawAssEditor->focusTextEditor(false);
+        }
+    }
+}
+
 void MainWindow::selectNextSubtitle(bool keepTextFocus) {
     const int n = m_model->rowCount();
     if (n <= 0) {
@@ -104,6 +335,10 @@ void MainWindow::selectNextSubtitle(bool keepTextFocus) {
 }
 
 void MainWindow::selectNextOrCreateSubtitle(bool keepTextFocus) {
+    if (isTranslationMode()) {
+        commitTranslationAndAdvance(keepTextFocus);
+        return;
+    }
     if (!m_model || !m_undoStack) {
         return;
     }
@@ -157,6 +392,9 @@ void MainWindow::selectNextOrCreateSubtitle(bool keepTextFocus) {
 }
 
 void MainWindow::commitTimingAndAdvance(bool keepTextFocus) {
+    if (guardTranslationLock(QStringLiteral("timing commit"))) {
+        return;
+    }
     if (!m_model || !m_undoStack) {
         return;
     }

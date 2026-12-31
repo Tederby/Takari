@@ -7,6 +7,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace aegicut::ui {
@@ -47,9 +50,25 @@ public:
     void setDocument(core::AssDocument document);
     [[nodiscard]] const core::AssDocument& document() const noexcept { return m_document; }
 
-    // Translator Side-by-Side Mode & Reference Document
+    // Translator Side-by-Side Mode & Reference Track (keyed by AssEvent::stableId)
     void setReferenceDocument(std::shared_ptr<const core::AssDocument> refDoc);
     [[nodiscard]] std::shared_ptr<const core::AssDocument> referenceDocument() const noexcept { return m_refDoc; }
+    void snapshotCurrentAsReference();
+    void setReferenceMap(
+        std::unordered_map<uint64_t, std::string> byStableId,
+        bool identityWarning = false,
+        QString warningMessage = {}
+    );
+    void clearReferenceMap();
+    [[nodiscard]] const std::unordered_map<uint64_t, std::string>& referenceMap() const noexcept {
+        return m_referenceByStableId;
+    }
+    [[nodiscard]] bool hasReferenceEntries() const noexcept { return !m_referenceByStableId.empty(); }
+    [[nodiscard]] bool hasReferenceForRow(int row) const noexcept;
+    [[nodiscard]] std::optional<std::string> rawReferenceTextForRow(int row) const;
+    [[nodiscard]] std::optional<QString> referenceTextForRow(int row, GridTagDisplayMode mode) const;
+    [[nodiscard]] bool hasReferenceIdentityWarning() const noexcept { return m_referenceIdentityWarning; }
+    [[nodiscard]] const QString& referenceWarningMessage() const noexcept { return m_referenceWarningMessage; }
     void setTranslatorMode(bool enabled);
     [[nodiscard]] bool isTranslatorMode() const noexcept { return m_translatorMode; }
     void setEditOriginalEnabled(bool enabled);
@@ -79,6 +98,7 @@ signals:
     void eventModified(int row);
     void documentReset();
     void translatorModeChanged(bool enabled);
+    void referenceTrackChanged();
 
 private:
     struct RowDisplayCache {
@@ -97,6 +117,9 @@ private:
 
     core::AssDocument m_document;
     std::shared_ptr<const core::AssDocument> m_refDoc;
+    std::unordered_map<uint64_t, std::string> m_referenceByStableId;
+    bool m_referenceIdentityWarning{false};
+    QString m_referenceWarningMessage;
     mutable std::vector<RowDisplayCache> m_rowCache;
     mutable std::vector<bool> m_overlapRows;
     mutable bool m_overlapCacheValid{false};

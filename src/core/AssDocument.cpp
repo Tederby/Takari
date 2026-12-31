@@ -647,6 +647,10 @@ std::optional<size_t> AssDocument::duplicateStyle(size_t index, std::string_view
 }
 
 void AssDocument::setEvent(size_t index, AssEvent event) {
+    if (event.stableId == 0) {
+        const uint64_t existingId = m_events.at(index).stableId;
+        event.stableId = (existingId != 0) ? existingId : allocateAssEventStableId();
+    }
     event.dirty = true;
     m_events.at(index) = std::move(event);
 }
@@ -654,6 +658,9 @@ void AssDocument::setEvent(size_t index, AssEvent event) {
 void AssDocument::insertEvent(size_t index, AssEvent event) {
     if (index > m_events.size()) {
         index = m_events.size();
+    }
+    if (event.stableId == 0) {
+        event.stableId = allocateAssEventStableId();
     }
     event.dirty = true;
     m_events.insert(m_events.begin() + static_cast<std::ptrdiff_t>(index), std::move(event));

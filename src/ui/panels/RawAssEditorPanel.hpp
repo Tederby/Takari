@@ -89,6 +89,8 @@ public:
     [[nodiscard]] SubtitleEditorMode editorMode() const noexcept { return m_mode; }
     void setTranslationReferenceVisible(bool visible);
     [[nodiscard]] bool isTranslationReferenceVisible() const noexcept { return m_showRef; }
+    void setSkipCommentsAndEmpty(bool skip);
+    [[nodiscard]] bool skipCommentsAndEmpty() const noexcept { return m_skipCommentsAndEmpty; }
     void insertLineBreak();
     [[nodiscard]] bool isMainTextEditor(const QWidget* widget) const noexcept;
     [[nodiscard]] bool hasActiveTextPreedit() const;
@@ -96,6 +98,8 @@ public:
 signals:
     void styleManagerRequested();
     void editingActiveRowChanged(int sourceRow);
+    void skipCommentsAndEmptyChanged(bool skip);
+    void insertOriginalRequested();
 
 public:
     // Accessors for headless Qt widget tests
@@ -104,6 +108,11 @@ public:
     [[nodiscard]] QPlainTextEdit* activeTextEdit() const noexcept {
         return (m_mode == SubtitleEditorMode::CleanText && m_cleanTextEdit) ? m_cleanTextEdit : m_textEdit;
     }
+    [[nodiscard]] QWidget* translationReferencePanel() const noexcept { return m_translationRefPanel; }
+    [[nodiscard]] QPlainTextEdit* originalReferenceEdit() const noexcept { return m_originalRefEdit; }
+    [[nodiscard]] QLabel* translationReferenceHeader() const noexcept { return m_translationRefHeader; }
+    [[nodiscard]] QCheckBox* skipCommentsEmptyCheck() const noexcept { return m_skipCommentsEmptyCheck; }
+    [[nodiscard]] QPushButton* insertOriginalButton() const noexcept { return m_insertOriginalBtn; }
     [[nodiscard]] QLineEdit* startEdit() const noexcept { return m_startEdit; }
     [[nodiscard]] QLineEdit* endEdit() const noexcept { return m_endEdit; }
     [[nodiscard]] QComboBox* styleCombo() const noexcept { return m_styleCombo; }
@@ -135,6 +144,7 @@ private:
     void commitMetadataChange();
     void updateStatusIndicators(const core::AssEvent& ev);
     void updateContextStrip();
+    void updateTranslationUi();
     void rebuildTagChips(const core::AssEvent* ev);
 
     SubtitleTableModel* m_model{nullptr};
@@ -144,6 +154,7 @@ private:
     bool m_syncing{false};
     ActiveCommitSource m_commitSource{ActiveCommitSource::None};
     bool m_showRef{false};
+    bool m_skipCommentsAndEmpty{true};
     SubtitleEditorMode m_mode{SubtitleEditorMode::CleanText};
     QString m_guardNotice;
     QString m_prevLineText;
@@ -158,8 +169,14 @@ private:
     QLineEdit* m_endEdit{nullptr};
     QLabel* m_durationLabel{nullptr};
     QComboBox* m_styleCombo{nullptr};
+    QPushButton* m_editStyleBtn{nullptr};
     QLineEdit* m_actorEdit{nullptr};
     QLabel* m_contextStripLabel{nullptr};
+    QWidget* m_translationRefPanel{nullptr};
+    QLabel* m_translationRefHeader{nullptr};
+    QCheckBox* m_skipCommentsEmptyCheck{nullptr};
+    QPushButton* m_insertOriginalBtn{nullptr};
+    QPlainTextEdit* m_originalRefEdit{nullptr};
     QWidget* m_tagChipBar{nullptr};
     QWidget* m_tagChipContainer{nullptr};
     QHBoxLayout* m_tagChipLayout{nullptr};

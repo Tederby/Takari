@@ -229,7 +229,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 2b. Inside main Subtitle text editor (Text or Raw ASS):
-    //     - Enter runs grid/line/next/create and keeps focus in the editor (G2 Transcribe Loop)
+    //     - In Translation Mode (G5): Enter runs tool/translation_assistant/commit and keeps editor focus
+    //     - Otherwise (G2 Transcribe Loop): Enter runs grid/line/next/create and keeps focus in the editor
     //     - Shift+Enter inserts \N without advancing (Aegisub subs_edit_ctrl.cpp parity)
     if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) && !hasCtrl && !hasAlt) {
         QWidget* activeFocus = QApplication::focusWidget();
@@ -244,7 +245,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             if (hasShift) {
                 m_rawAssEditor->insertLineBreak();
             } else {
-                dispatchCommand("grid/line/next/create");
+                dispatchCommand(isTranslationMode() ? "tool/translation_assistant/commit" : "grid/line/next/create");
                 QWidget* postFocus = QApplication::focusWidget();
                 if (!postFocus) {
                     postFocus = focusWidget();
@@ -379,7 +380,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             dispatchCommand("video/play/toggle");
             break;
         case ShortcutAction::CommitAndNextWhileTyping:
-            dispatchCommand("grid/line/next/create");
+            dispatchCommand(isTranslationMode() ? "tool/translation_assistant/commit" : "grid/line/next/create");
             if (m_rawAssEditor) {
                 m_rawAssEditor->focusTextEditor(true);
             }

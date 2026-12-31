@@ -246,6 +246,22 @@ void MainWindow::setupMenusAndToolbar() {
     m_autoPlayNextOnCommitAct->setCheckable(true);
     m_autoPlayNextOnCommitAct->setChecked(m_autoPlayNextOnCommit);
     connect(m_autoPlayNextOnCommitAct, &QAction::toggled, this, &MainWindow::setAutoPlayNextOnCommit);
+    subtitleMenu->addSeparator();
+    m_translationModeAct = subtitleMenu->addAction(QStringLiteral("&Translation Mode (Lock Timing && Style)"));
+    m_translationModeAct->setCheckable(true);
+    m_translationModeAct->setChecked(isTranslationMode());
+    connect(m_translationModeAct, &QAction::toggled, this, &MainWindow::setTranslationMode);
+    m_translationSkipCommentsAct = subtitleMenu->addAction(QStringLiteral("Translation: Skip Comments && Empty Lines"));
+    m_translationSkipCommentsAct->setCheckable(true);
+    m_translationSkipCommentsAct->setChecked(m_translationSkipCommentsAndEmpty);
+    connect(m_translationSkipCommentsAct, &QAction::toggled, this, &MainWindow::setTranslationSkipCommentsAndEmpty);
+    subtitleMenu->addAction(QStringLiteral("Commit Translation && Next Line"), this, [this]() {
+        dispatchCommand("tool/translation_assistant/commit");
+    });
+    subtitleMenu->addAction(QStringLiteral("Insert Original Reference Text"), this, [this]() {
+        dispatchCommand("tool/translation_assistant/insert_original");
+    });
+    subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { dispatchCommand("time/snap/start_video"); });
     subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { dispatchCommand("time/snap/end_video"); });
     subtitleMenu->addAction(QStringLiteral("Snap to Scene (Keyframes)\tCtrl+5"), this, [this]() { dispatchCommand("time/snap/scene"); });

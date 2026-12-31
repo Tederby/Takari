@@ -788,6 +788,9 @@ void MainWindow::applySmartOnsetPreSplit(bool batchSelected) {
 }
 
 void MainWindow::snapActiveLineToKeyframe(bool snapEnd) {
+    if (guardTranslationLock(QStringLiteral("keyframe snap"))) {
+        return;
+    }
     const int row = currentGridSourceRow();
     const auto* orig = m_model ? m_model->eventAt(row) : nullptr;
     const auto keyframes = effectiveKeyframesMs();

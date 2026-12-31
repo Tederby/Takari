@@ -191,6 +191,9 @@ std::vector<int64_t> MainWindow::effectiveKeyframesMs() const {
 }
 
 void MainWindow::snapLineBoundaryToPlayhead(bool snapEnd) {
+    if (guardTranslationLock(QStringLiteral("timing snap"))) {
+        return;
+    }
     if (!m_model || !m_undoStack) {
         return;
     }
@@ -256,6 +259,9 @@ void MainWindow::snapLineBoundaryToPlayhead(bool snapEnd) {
 }
 
 void MainWindow::snapSelectedToScene() {
+    if (guardTranslationLock(QStringLiteral("scene snap"))) {
+        return;
+    }
     if (!m_model || !m_undoStack) {
         return;
     }
@@ -337,6 +343,9 @@ void MainWindow::snapSelectedToScene() {
 }
 
 void MainWindow::makeTimingContinuous(bool changeStart) {
+    if (guardTranslationLock(QStringLiteral("continuous timing"))) {
+        return;
+    }
     if (!m_model || !m_undoStack) {
         return;
     }

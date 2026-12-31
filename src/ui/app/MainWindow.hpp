@@ -139,6 +139,14 @@ public:
     [[nodiscard]] int64_t defaultLineDurationMs() const noexcept { return m_defaultLineDurationMs; }
     void setAutoPlayNextOnCommit(bool enabled);
     [[nodiscard]] bool isAutoPlayNextOnCommit() const noexcept { return m_autoPlayNextOnCommit; }
+    void setTranslationMode(bool enabled);
+    [[nodiscard]] bool isTranslationMode() const noexcept;
+    void setTranslationSkipCommentsAndEmpty(bool skip);
+    [[nodiscard]] bool translationSkipCommentsAndEmpty() const noexcept { return m_translationSkipCommentsAndEmpty; }
+    void commitTranslationAndAdvance(bool keepTextFocus = true);
+    void selectNextTranslationLine(bool keepTextFocus = false);
+    void selectPreviousTranslationLine(bool keepTextFocus = false);
+    void insertOriginalReferenceText();
     void selectClipAtPlayhead();
     void setSelectionFollowsPlayhead(bool enabled);
     [[nodiscard]] bool isSelectionFollowsPlayhead() const noexcept { return m_selectionFollowsPlayhead; }
@@ -348,6 +356,8 @@ private:
     void executeShortcutAction(ShortcutAction action);
     [[nodiscard]] bool isTextInputFocused() const;
     [[nodiscard]] static bool isTextInputWidget(const QWidget* widget);
+    [[nodiscard]] bool isTranslationEligibleRow(int row) const noexcept;
+    [[nodiscard]] bool guardTranslationLock(const QString& actionLabel);
     [[nodiscard]] int resolveTargetRowForPlayhead(bool requireSpanningForSplit = false) const;
     [[nodiscard]] int findSubtitleAtTimeMs(int64_t ms) const;
     [[nodiscard]] std::vector<int64_t> effectiveKeyframesMs() const;
@@ -412,6 +422,7 @@ private:
     int64_t m_playheadMs{0};
     int64_t m_defaultLineDurationMs{3000};
     bool m_autoPlayNextOnCommit{false};
+    bool m_translationSkipCommentsAndEmpty{true};
     int64_t m_loopInMs{-1};
     int64_t m_loopOutMs{-1};
     int m_shuttleStep{0};
@@ -449,6 +460,8 @@ private:
     QMenu* m_automationMenu{nullptr};
     QAction* m_followPlayheadAction{nullptr};
     QAction* m_autoPlayNextOnCommitAct{nullptr};
+    QAction* m_translationModeAct{nullptr};
+    QAction* m_translationSkipCommentsAct{nullptr};
     QAction* m_audioScrubAction{nullptr};
     QAction* m_collisionMoveTrackAct{nullptr};
     QAction* m_collisionOverwriteAct{nullptr};

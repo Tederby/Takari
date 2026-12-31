@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace aegicut::core {
@@ -13,6 +14,7 @@ namespace aegicut::core {
 inline constexpr std::string_view kTakariProjectFormat = "takari-project";
 inline constexpr int kTakariProjectSchemaVersion = 1;
 inline constexpr std::string_view kTakariAppVersion = "0.3.0";
+inline constexpr std::string_view kOriginalReferenceTrackId = "original";
 
 struct EmbeddedAssScript {
     bool bom{false};
@@ -101,6 +103,45 @@ struct ProjectValidationResult {
 [[nodiscard]] std::vector<std::string> candidateMediaPaths(
     const ProjectMediaLink& link,
     std::string_view projectDirUtf8
+);
+
+struct ParsedReferenceLineId {
+    size_t rowIndex{0};
+    uint64_t signature{0};
+};
+
+struct ReferenceReconcileResult {
+    std::unordered_map<uint64_t, std::string> matchedByStableId;
+    size_t unmatchedEntryCount{0};
+    size_t ambiguousEntryCount{0};
+    bool identityWarning{false};
+};
+
+// Computes a deterministic 64-bit FNV-1a signature over all non-Text fields of an AssEvent
+// (type, layer, start, end, style, actor, margins, effect).
+[[nodiscard]] uint64_t computeEventNonTextSignature(const AssEvent& ev) noexcept;
+
+// Encodes/parses the schema v1 reference entry lineId ("row:<index>:sig:<16-hex>").
+[[nodiscard]] std::string makeReferenceLineId(size_t rowIndex, const AssEvent& ev);
+[[nodiscard]] std::optional<ParsedReferenceLineId> parseReferenceLineId(std::string_view lineId);
+
+// Builds schema v1 reference track entries from the current document and in-memory stableId -> text map.
+[[nodiscard]] std::vector<ProjectReferenceEntry> buildReferenceTrackEntries(
+    const AssDocument& doc,
+    const std::unordered_map<uint64_t, std::string>& originalByStableId
+);
+
+// Reconciles a persisted reference track back onto a loaded document's runtime stableIds.
+// Never guesses on ambiguous or mismatched entries; sets identityWarning when any entry cannot be resolved.
+[[nodiscard]] ReferenceReconcileResult reconcileReferenceTrack(
+    const AssDocument& doc,
+    const ProjectReferenceTrack& track
+);
+
+// Reconciles an external reference AssDocument onto targetDoc using non-Text signatures.
+[[nodiscard]] ReferenceReconcileResult reconcileReferenceDocument(
+    const AssDocument& targetDoc,
+    const AssDocument& refDoc
 );
 
 } // namespace aegicut::core

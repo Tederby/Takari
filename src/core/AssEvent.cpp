@@ -3,8 +3,14 @@
 #include "core/LocaleSafeText.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 namespace aegicut::core {
+
+uint64_t allocateAssEventStableId() noexcept {
+    static std::atomic<uint64_t> s_nextId{1};
+    return s_nextId.fetch_add(1, std::memory_order_relaxed);
+}
 
 namespace {
 
@@ -135,6 +141,7 @@ AssEvent AssEvent::parseLine(
     AssEvent ev;
     ev.rawLine = std::string(fullLine);
     ev.dirty = false;
+    ev.stableId = allocateAssEventStableId();
 
     const size_t colon = fullLine.find(':');
     if (colon == std::string_view::npos) {

@@ -604,8 +604,11 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
+    const bool tlLocked = m_model && m_model->isTranslatorMode();
+
     // Rolling Edit Tool (N) or Ctrl+Drag shared boundary (Aegisub bridge)
-    if (m_tool == TimelineTool::RollingEdit || ((mods & Qt::ControlModifier) != 0 && m_tool == TimelineTool::Select)) {
+    if (!tlLocked &&
+        (m_tool == TimelineTool::RollingEdit || ((mods & Qt::ControlModifier) != 0 && m_tool == TimelineTool::Select))) {
         const auto rollHit = hitTestRollingBoundary(pos);
         if (rollHit.leftRow >= 0 && rollHit.rightRow >= 0) {
             m_dragMode = DragMode::RollingEdit;
@@ -623,7 +626,7 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
     const bool toggleMod = (mods & (Qt::ControlModifier | Qt::ShiftModifier)) != 0;
 
     // Razor Tool (C): Shift+Click slices across all unlocked tracks
-    if (m_tool == TimelineTool::Razor && (mods & Qt::ShiftModifier) != 0) {
+    if (!tlLocked && m_tool == TimelineTool::Razor && (mods & Qt::ShiftModifier) != 0) {
         const int64_t splitMs = applySnap(xToTime(pos.x()), {});
         emit razorSplitAllRequested(splitMs);
         return;
@@ -647,6 +650,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         if (m_tool == TimelineTool::Razor) {
             setSelectedRow(hit.row);
             emitSelectionSnapshot();
+            if (tlLocked) {
+                return;
+            }
             const int64_t rawMs = xToTime(pos.x());
             const int64_t splitMs = applySnap(rawMs, {hit.row});
             emit razorSplitRequested(hit.row, splitMs);
@@ -656,6 +662,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         if (m_tool == TimelineTool::RippleEdit && hitEv) {
             setSelectedRow(hit.row);
             emitSelectionSnapshot();
+            if (tlLocked) {
+                return;
+            }
             const int x1 = timeToX(hitEv->start.milliseconds());
             const int x2 = timeToX(hitEv->end.milliseconds());
             const bool nearerStart = (std::abs(pos.x() - x1) < std::abs(pos.x() - x2));
@@ -676,6 +685,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         if (m_tool == TimelineTool::Slip && hitEv) {
             setSelectedRow(hit.row);
             emitSelectionSnapshot();
+            if (tlLocked) {
+                return;
+            }
             m_dragMode = DragMode::SlipClip;
             m_dragRow = hit.row;
             m_dragStartPos = pos;
@@ -692,6 +704,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         if (m_tool == TimelineTool::Slide && hitEv) {
             setSelectedRow(hit.row);
             emitSelectionSnapshot();
+            if (tlLocked) {
+                return;
+            }
             m_dragMode = DragMode::SlideClip;
             m_dragRow = hit.row;
             m_dragStartPos = pos;
@@ -750,6 +765,10 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         } else {
             writeSelectionToModel(selectedRows(), hit.row);
             emitSelectionSnapshot();
+        }
+
+        if (tlLocked) {
+            return;
         }
 
         if (const auto* ev = m_model->eventAt(hit.row)) {

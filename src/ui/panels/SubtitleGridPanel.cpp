@@ -802,33 +802,36 @@ void SubtitleGridPanel::showContextMenu(const QPoint& pos) {
     const auto selected = selectedSourceRows();
     const bool hasSelection = !selected.empty();
     const bool multiSelected = selected.size() >= 2;
+    const bool tlLocked = m_model && m_model->isTranslatorMode();
 
     QMenu menu(this);
-    menu.addAction(QStringLiteral("Insert Subtitle at Playhead"), this, &SubtitleGridPanel::insertAtPlayheadRequested);
-    menu.addAction(QStringLiteral("Insert After Selected"), this, &SubtitleGridPanel::insertAfterSelectedRequested);
+    auto* insPlayheadAct = menu.addAction(QStringLiteral("Insert Subtitle at Playhead"), this, &SubtitleGridPanel::insertAtPlayheadRequested);
+    insPlayheadAct->setEnabled(!tlLocked);
+    auto* insAfterAct = menu.addAction(QStringLiteral("Insert After Selected"), this, &SubtitleGridPanel::insertAfterSelectedRequested);
+    insAfterAct->setEnabled(!tlLocked);
     menu.addSeparator();
 
     auto* dupAct = menu.addAction(QStringLiteral("Duplicate Selected"), this, &SubtitleGridPanel::duplicateRequested);
-    dupAct->setEnabled(hasSelection);
+    dupAct->setEnabled(hasSelection && !tlLocked);
     auto* splitAct = menu.addAction(QStringLiteral("Split at Playhead (Ctrl+K)"), this, &SubtitleGridPanel::splitAtPlayheadRequested);
-    splitAct->setEnabled(hasSelection);
+    splitAct->setEnabled(hasSelection && !tlLocked);
 
     auto* joinBreakAct = menu.addAction(QStringLiteral("Join Selected (\\N Line Break)"), this, [this]() {
         emit joinSelectedRequested(QStringLiteral("\\N"));
     });
-    joinBreakAct->setEnabled(multiSelected);
+    joinBreakAct->setEnabled(multiSelected && !tlLocked);
     auto* joinSpaceAct = menu.addAction(QStringLiteral("Join Selected (Space)"), this, [this]() {
         emit joinSelectedRequested(QStringLiteral(" "));
     });
-    joinSpaceAct->setEnabled(multiSelected);
+    joinSpaceAct->setEnabled(multiSelected && !tlLocked);
 
     menu.addSeparator();
     auto* commentAct = menu.addAction(QStringLiteral("Toggle Comment / Dialogue (Shift+E)"), this, &SubtitleGridPanel::toggleCommentRequested);
-    commentAct->setEnabled(hasSelection);
+    commentAct->setEnabled(hasSelection && !tlLocked);
 
     if (m_model && !m_model->document().styles().empty()) {
         auto* styleMenu = menu.addMenu(QStringLiteral("Assign Style"));
-        styleMenu->setEnabled(hasSelection);
+        styleMenu->setEnabled(hasSelection && !tlLocked);
         for (const auto& s : m_model->document().styles()) {
             const QString sName = QString::fromStdString(s.name);
             styleMenu->addAction(sName, this, [this, sName]() {
@@ -843,9 +846,9 @@ void SubtitleGridPanel::showContextMenu(const QPoint& pos) {
 
     menu.addSeparator();
     auto* delAct = menu.addAction(QStringLiteral("Delete Selected"), this, &SubtitleGridPanel::deleteRequested);
-    delAct->setEnabled(hasSelection);
+    delAct->setEnabled(hasSelection && !tlLocked);
     auto* ripDelAct = menu.addAction(QStringLiteral("Ripple Delete Selected (Shift+Del)"), this, &SubtitleGridPanel::rippleDeleteRequested);
-    ripDelAct->setEnabled(hasSelection);
+    ripDelAct->setEnabled(hasSelection && !tlLocked);
 
     menu.exec(m_tableView->viewport()->mapToGlobal(pos));
 }

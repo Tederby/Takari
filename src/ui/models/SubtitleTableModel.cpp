@@ -1,5 +1,6 @@
 #include "ui/models/SubtitleTableModel.hpp"
 
+#include "core/TakariProject.hpp"
 #include "ui/models/UndoCommands.hpp"
 
 #include <QBrush>
@@ -41,15 +42,14 @@ double computeWpm(const core::AssEvent& ev) noexcept {
     return (static_cast<double>(words) * 60000.0) / static_cast<double>(durMs);
 }
 
-QString formatGridTextForDisplay(const core::AssEvent& ev, GridTagDisplayMode mode) {
+QString formatRawTextForDisplay(const std::string& raw, GridTagDisplayMode mode) {
     if (mode == GridTagDisplayMode::Raw) {
-        return QString::fromStdString(ev.text);
+        return QString::fromStdString(raw);
     }
     if (mode == GridTagDisplayMode::Clean) {
-        return QString::fromStdString(ev.visibleText());
+        return QString::fromStdString(core::AssRichText::parse(raw).plainText());
     }
     // Icon mode (Aegisub-style): collapse each {...} block into a single subtle ◆ marker (UTF-8 safe)
-    const std::string& raw = ev.text;
     std::string utf8Out;
     utf8Out.reserve(raw.size());
     bool inBrace = false;
@@ -64,6 +64,13 @@ QString formatGridTextForDisplay(const core::AssEvent& ev, GridTagDisplayMode mo
         }
     }
     return QString::fromUtf8(utf8Out.data(), static_cast<qsizetype>(utf8Out.size()));
+}
+
+QString formatGridTextForDisplay(const core::AssEvent& ev, GridTagDisplayMode mode) {
+    if (mode == GridTagDisplayMode::Clean) {
+        return QString::fromStdString(ev.visibleText());
+    }
+    return formatRawTextForDisplay(ev.text, mode);
 }
 
 } // namespace
@@ -162,9 +169,112 @@ double SubtitleTableModel::rowWpm(int row) const {
 
 void SubtitleTableModel::setReferenceDocument(std::shared_ptr<const core::AssDocument> refDoc) {
     m_refDoc = std::move(refDoc);
+    m_referenceByStableId.clear();
+    m_referenceIdentityWarning = false;
+    m_referenceWarningMessage.clear();
+
+    if (m_refDoc) {
+        const auto reconciled = core::reconcileReferenceDocument(m_document, *m_refDoc);
+        m_referenceByStableId = reconciled.matchedByStableId;
+
+        // For external reference .ass files whose timing/actor metadata may differ from target,
+        // bind remaining rows positionally up to min(eventCount), while flagging count mismatches.
+        const size_t pairCount = std::min(m_document.eventCount(), m_refDoc->eventCount());
+        for (size_t i = 0; i < pairCount; ++i) {
+            const uint64_t sid = m_document.eventAt(i).stableId;
+            if (sid != 0 && !m_referenceByStableId.contains(sid)) {
+                m_referenceByStableId.emplace(sid, m_refDoc->eventAt(i).text);
+            }
+        }
+        if (m_refDoc->eventCount() != m_document.eventCount()) {
+            m_referenceIdentityWarning = true;
+            m_referenceWarningMessage = QStringLiteral(
+                "Reference script line count (%1) differs from active script (%2)."
+            ).arg(m_refDoc->eventCount()).arg(m_document.eventCount());
+        }
+    }
+
     if (m_translatorMode && rowCount() > 0) {
         emit dataChanged(index(0, ColOriginal), index(rowCount() - 1, ColOriginal), {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole});
     }
+    emit referenceTrackChanged();
+}
+
+void SubtitleTableModel::snapshotCurrentAsReference() {
+    m_refDoc.reset();
+    m_referenceByStableId.clear();
+    m_referenceIdentityWarning = false;
+    m_referenceWarningMessage.clear();
+
+    const size_t n = m_document.eventCount();
+    m_referenceByStableId.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const auto& ev = m_document.eventAt(i);
+        if (ev.stableId != 0) {
+            m_referenceByStableId.emplace(ev.stableId, ev.text);
+        }
+    }
+    if (m_translatorMode && rowCount() > 0) {
+        emit dataChanged(index(0, ColOriginal), index(rowCount() - 1, ColOriginal), {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole});
+    }
+    emit referenceTrackChanged();
+}
+
+void SubtitleTableModel::setReferenceMap(
+    std::unordered_map<uint64_t, std::string> byStableId,
+    bool identityWarning,
+    QString warningMessage
+) {
+    m_refDoc.reset();
+    m_referenceByStableId = std::move(byStableId);
+    m_referenceIdentityWarning = identityWarning;
+    m_referenceWarningMessage = std::move(warningMessage);
+    if (m_translatorMode && rowCount() > 0) {
+        emit dataChanged(index(0, ColOriginal), index(rowCount() - 1, ColOriginal), {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole});
+    }
+    emit referenceTrackChanged();
+}
+
+void SubtitleTableModel::clearReferenceMap() {
+    m_refDoc.reset();
+    m_referenceByStableId.clear();
+    m_referenceIdentityWarning = false;
+    m_referenceWarningMessage.clear();
+    if (m_translatorMode && rowCount() > 0) {
+        emit dataChanged(index(0, ColOriginal), index(rowCount() - 1, ColOriginal), {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole});
+    }
+    emit referenceTrackChanged();
+}
+
+bool SubtitleTableModel::hasReferenceForRow(int row) const noexcept {
+    if (row < 0 || static_cast<size_t>(row) >= m_document.eventCount()) {
+        return false;
+    }
+    const uint64_t sid = m_document.eventAt(static_cast<size_t>(row)).stableId;
+    return sid != 0 && m_referenceByStableId.contains(sid);
+}
+
+std::optional<std::string> SubtitleTableModel::rawReferenceTextForRow(int row) const {
+    if (row < 0 || static_cast<size_t>(row) >= m_document.eventCount()) {
+        return std::nullopt;
+    }
+    const uint64_t sid = m_document.eventAt(static_cast<size_t>(row)).stableId;
+    if (sid == 0) {
+        return std::nullopt;
+    }
+    const auto it = m_referenceByStableId.find(sid);
+    if (it == m_referenceByStableId.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+std::optional<QString> SubtitleTableModel::referenceTextForRow(int row, GridTagDisplayMode mode) const {
+    const auto raw = rawReferenceTextForRow(row);
+    if (!raw.has_value()) {
+        return std::nullopt;
+    }
+    return formatRawTextForDisplay(*raw, mode);
 }
 
 void SubtitleTableModel::setTranslatorMode(bool enabled) {
@@ -257,14 +367,14 @@ QVariant SubtitleTableModel::data(const QModelIndex& index, int role) const {
                            ? rowCache(index.row()).cleanText
                            : rowCache(index.row()).iconText;
             case ColOriginal: {
-                if (!m_refDoc || static_cast<size_t>(index.row()) >= m_refDoc->eventCount()) {
+                const auto rawRef = rawReferenceTextForRow(index.row());
+                if (!rawRef.has_value()) {
                     return QString();
                 }
-                const auto& refEv = m_refDoc->eventAt(static_cast<size_t>(index.row()));
                 if (role == Qt::EditRole || m_tagDisplayMode == GridTagDisplayMode::Raw) {
-                    return QString::fromStdString(refEv.text);
+                    return QString::fromStdString(*rawRef);
                 }
-                return formatGridTextForDisplay(refEv, m_tagDisplayMode);
+                return formatRawTextForDisplay(*rawRef, m_tagDisplayMode);
             }
             default:
                 return {};
@@ -349,6 +459,16 @@ Qt::ItemFlags SubtitleTableModel::flags(const QModelIndex& index) const {
     if (!index.isValid()) {
         return base;
     }
+    // G5 Translate Loop safety: only Text can be edited in Translation Mode (timing/style/layer/actor locked).
+    if (m_translatorMode) {
+        if (index.column() == ColText) {
+            return base | Qt::ItemIsEditable;
+        }
+        if (index.column() == ColOriginal && m_editOriginalEnabled) {
+            return base | Qt::ItemIsEditable;
+        }
+        return base;
+    }
     switch (index.column()) {
         case ColLayer:
         case ColStart:
@@ -373,24 +493,36 @@ bool SubtitleTableModel::setData(const QModelIndex& index, const QVariant& value
 
     const int row = index.row();
     if (index.column() == ColOriginal) {
-        if (!m_editOriginalEnabled || !m_refDoc || static_cast<size_t>(row) >= m_refDoc->eventCount()) {
+        if (!m_editOriginalEnabled) {
             return false;
         }
-        auto nextRef = std::make_shared<core::AssDocument>(*m_refDoc);
-        core::AssEvent refEv = nextRef->eventAt(static_cast<size_t>(row));
+        const uint64_t sid = m_document.eventAt(static_cast<size_t>(row)).stableId;
+        if (sid == 0 || !m_referenceByStableId.contains(sid)) {
+            return false;
+        }
         QString raw = value.toString();
         raw.replace(QStringLiteral("\r\n"), QStringLiteral("\\N"));
         raw.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
         raw.replace(QLatin1Char('\r'), QStringLiteral("\\N"));
         const std::string newText = raw.toStdString();
-        if (refEv.text == newText) {
+        if (m_referenceByStableId[sid] == newText) {
             return false;
         }
-        refEv.text = newText;
-        nextRef->setEvent(static_cast<size_t>(row), refEv);
-        m_refDoc = std::move(nextRef);
+        m_referenceByStableId[sid] = newText;
+        if (m_refDoc && static_cast<size_t>(row) < m_refDoc->eventCount()) {
+            auto nextRef = std::make_shared<core::AssDocument>(*m_refDoc);
+            core::AssEvent refEv = nextRef->eventAt(static_cast<size_t>(row));
+            refEv.text = newText;
+            nextRef->setEvent(static_cast<size_t>(row), refEv);
+            m_refDoc = std::move(nextRef);
+        }
         emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
+        emit referenceTrackChanged();
         return true;
+    }
+
+    if (m_translatorMode && index.column() != ColText) {
+        return false;
     }
 
     const core::AssEvent before = m_document.eventAt(static_cast<size_t>(row));

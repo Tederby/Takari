@@ -17,6 +17,9 @@
 namespace aegicut::ui {
 
 void MainWindow::rippleDeleteSelectedLines() {
+    if (guardTranslationLock(QStringLiteral("ripple delete"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty()) {
         return;
@@ -77,6 +80,9 @@ int MainWindow::resolveTargetRowForPlayhead(bool requireSpanningForSplit) const 
 }
 
 void MainWindow::handleRazorSplit(int row, int64_t ms) {
+    if (guardTranslationLock(QStringLiteral("clip split"))) {
+        return;
+    }
     if (row < 0 || row >= m_model->rowCount()) {
         return;
     }
@@ -92,6 +98,9 @@ void MainWindow::handleRazorSplit(int row, int64_t ms) {
 }
 
 void MainWindow::liveSplitAtPlayhead() {
+    if (guardTranslationLock(QStringLiteral("split at playhead"))) {
+        return;
+    }
     // Premiere Pro track-targeting Ctrl+K:
     // When Follow is OFF, slice all clips strictly spanning playhead on Targeted ([T]) & Unlocked tracks.
     if (!m_selectionFollowsPlayhead && m_timeline && m_timeline->canvas() && m_model) {
@@ -135,6 +144,9 @@ void MainWindow::liveSplitAllTracksAtPlayhead() {
 }
 
 void MainWindow::liveSplitAllTracksAtTime(int64_t ms) {
+    if (guardTranslationLock(QStringLiteral("split all tracks"))) {
+        return;
+    }
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
     bool changed = false;
@@ -161,6 +173,9 @@ void MainWindow::liveSplitAllTracksAtTime(int64_t ms) {
 }
 
 void MainWindow::liveTrimStartAtPlayhead() {
+    if (guardTranslationLock(QStringLiteral("trim start"))) {
+        return;
+    }
     const int row = resolveTargetRowForPlayhead(false);
     if (row < 0) {
         return;
@@ -177,6 +192,9 @@ void MainWindow::liveTrimStartAtPlayhead() {
 }
 
 void MainWindow::liveTrimEndAtPlayhead() {
+    if (guardTranslationLock(QStringLiteral("trim end"))) {
+        return;
+    }
     const int row = resolveTargetRowForPlayhead(false);
     if (row < 0) {
         return;
@@ -193,6 +211,9 @@ void MainWindow::liveTrimEndAtPlayhead() {
 }
 
 void MainWindow::nudgeSelectedLines(int frameDelta) {
+    if (guardTranslationLock(QStringLiteral("timing nudge"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty() || frameDelta == 0) {
         return;
@@ -268,6 +289,9 @@ void MainWindow::nudgeSelectedLines(int frameDelta) {
 }
 
 void MainWindow::changeSelectedLayer(int deltaLayer) {
+    if (guardTranslationLock(QStringLiteral("layer change"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty() || deltaLayer == 0) {
         return;
@@ -304,6 +328,9 @@ void MainWindow::changeSelectedLayer(int deltaLayer) {
 }
 
 void MainWindow::deleteTrackLayer(int assLayer) {
+    if (guardTranslationLock(QStringLiteral("delete track layer"))) {
+        return;
+    }
     if (!m_model || assLayer < 0) {
         return;
     }
@@ -345,6 +372,9 @@ void MainWindow::deleteMarkerAtPlayhead() {
 }
 
 void MainWindow::toggleSelectedComment() {
+    if (guardTranslationLock(QStringLiteral("comment toggle"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty()) {
         return;
@@ -392,6 +422,9 @@ void MainWindow::toggleSelectedComment() {
 }
 
 void MainWindow::duplicateSelectedLines() {
+    if (guardTranslationLock(QStringLiteral("duplicate line"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty()) {
         return;
@@ -401,9 +434,10 @@ void MainWindow::duplicateSelectedLines() {
     const size_t insertBase = static_cast<size_t>(rows.back()) + 1;
     std::set<int> newSelection;
     for (size_t i = 0; i < rows.size(); ++i) {
-        const core::AssEvent& copy = before.eventAt(static_cast<size_t>(rows[i]));
+        core::AssEvent copy = before.eventAt(static_cast<size_t>(rows[i]));
+        copy.stableId = 0; // Assign fresh identity so duplicate does not alias original's reference
         const size_t dst = insertBase + i;
-        after.insertEvent(dst, copy);
+        after.insertEvent(dst, std::move(copy));
         newSelection.insert(static_cast<int>(dst));
     }
     m_undoStack->push(new DocumentSnapshotCommand(
@@ -416,6 +450,9 @@ void MainWindow::duplicateSelectedLines() {
 }
 
 void MainWindow::joinSelectedLines(const QString& separator) {
+    if (guardTranslationLock(QStringLiteral("join lines"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.size() < 2) {
         statusBar()->showMessage(QStringLiteral("Select at least 2 subtitle lines to join"), 2000);
@@ -496,6 +533,9 @@ void MainWindow::sortScriptByStartTime() {
 }
 
 void MainWindow::assignStyleToSelected(const QString& styleName) {
+    if (guardTranslationLock(QStringLiteral("style assignment"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty() || styleName.trimmed().isEmpty()) {
         return;
@@ -549,6 +589,9 @@ void MainWindow::focusGridFilter() {
 }
 
 void MainWindow::insertLineAtPlayhead() {
+    if (guardTranslationLock(QStringLiteral("line insertion"))) {
+        return;
+    }
     const int current = currentGridSourceRow();
     core::AssEvent ev;
     ev.start = core::AssTime(m_playheadMs);
@@ -594,6 +637,9 @@ void MainWindow::insertLineAtPlayhead() {
 }
 
 void MainWindow::insertLineForLoopRange() {
+    if (guardTranslationLock(QStringLiteral("line insertion"))) {
+        return;
+    }
     if (m_loopInMs < 0 || m_loopOutMs <= m_loopInMs) {
         statusBar()->showMessage(QStringLiteral("Set Loop In (I) and Loop Out (O) first"), 2500);
         return;
@@ -623,6 +669,9 @@ void MainWindow::insertLineForLoopRange() {
 }
 
 void MainWindow::insertLineAfterSelected() {
+    if (guardTranslationLock(QStringLiteral("line insertion"))) {
+        return;
+    }
     const int current = currentGridSourceRow();
     const int insertAt = (current >= 0) ? (current + 1) : m_model->rowCount();
 
@@ -652,6 +701,9 @@ void MainWindow::insertLineAfterSelected() {
 }
 
 void MainWindow::deleteSelectedLine() {
+    if (guardTranslationLock(QStringLiteral("delete line"))) {
+        return;
+    }
     const auto rows = selectedRows();
     if (rows.empty()) {
         return;

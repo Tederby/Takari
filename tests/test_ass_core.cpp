@@ -1063,4 +1063,86 @@ TEST(TakariProjectCoreTest, ValidationAndMediaLinkResolution) {
     EXPECT_EQ(candidates[1], "/abs/media/ep01.mkv");
 }
 
+TEST(TakariProjectCoreTest, StableEventIdsAndReferenceTrackReconciliation) {
+    const std::string rawAss =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:01.00,0:00:03.00,Default,Alice,0,0,0,,Orig 1\n"
+        "Dialogue: 0,0:00:04.00,0:00:06.00,Default,Bob,0,0,0,,Orig 2\n"
+        "Dialogue: 1,0:00:07.00,0:00:09.00,Sign,Narrator,10,10,20,fx,Orig 3\n";
+
+    auto doc = AssDocument::parse(rawAss);
+    ASSERT_EQ(doc.eventCount(), 3u);
+    EXPECT_EQ(doc.serialize(), rawAss); // stableId must never pollute lossless .ass serialization
+
+    const uint64_t id0 = doc.eventAt(0).stableId;
+    const uint64_t id1 = doc.eventAt(1).stableId;
+    const uint64_t id2 = doc.eventAt(2).stableId;
+    EXPECT_NE(id0, 0u);
+    EXPECT_NE(id1, 0u);
+    EXPECT_NE(id2, 0u);
+    EXPECT_NE(id0, id1);
+    EXPECT_NE(id1, id2);
+    EXPECT_NE(id0, id2);
+
+    // Snapshot original text keyed by stableId, then translate Text only
+    std::unordered_map<uint64_t, std::string> origMap{
+        {id0, doc.eventAt(0).text},
+        {id1, doc.eventAt(1).text},
+        {id2, doc.eventAt(2).text}
+    };
+    for (size_t i = 0; i < doc.eventCount(); ++i) {
+        AssEvent ev = doc.eventAt(i);
+        ev.text = "Translated " + std::to_string(i + 1);
+        doc.setEvent(i, ev);
+    }
+    EXPECT_EQ(doc.eventAt(0).stableId, id0);
+    EXPECT_EQ(doc.eventAt(1).stableId, id1);
+    EXPECT_EQ(doc.eventAt(2).stableId, id2);
+
+    // Persist to schema v1 reference track entries and reconcile onto freshly parsed doc
+    ProjectReferenceTrack track;
+    track.id = std::string(kOriginalReferenceTrackId);
+    track.label = "Original";
+    track.entries = buildReferenceTrackEntries(doc, origMap);
+    ASSERT_EQ(track.entries.size(), 3u);
+
+    const auto reloaded = AssDocument::parse(doc.serialize());
+    const auto rec = reconcileReferenceTrack(reloaded, track);
+    EXPECT_FALSE(rec.identityWarning);
+    EXPECT_EQ(rec.unmatchedEntryCount, 0u);
+    EXPECT_EQ(rec.ambiguousEntryCount, 0u);
+    ASSERT_EQ(rec.matchedByStableId.size(), 3u);
+    EXPECT_EQ(rec.matchedByStableId.at(reloaded.eventAt(0).stableId), "Orig 1");
+    EXPECT_EQ(rec.matchedByStableId.at(reloaded.eventAt(1).stableId), "Orig 2");
+    EXPECT_EQ(rec.matchedByStableId.at(reloaded.eventAt(2).stableId), "Orig 3");
+
+    // Reordered lines with unique non-Text signatures still recover accurately
+    auto reordered = AssDocument::parse(doc.serialize());
+    AssEvent e0 = reordered.eventAt(0);
+    AssEvent e2 = reordered.eventAt(2);
+    reordered.setEvent(0, e2);
+    reordered.setEvent(2, e0);
+    const auto recReordered = reconcileReferenceTrack(reordered, track);
+    EXPECT_FALSE(recReordered.identityWarning);
+    EXPECT_EQ(recReordered.matchedByStableId.at(reordered.eventAt(0).stableId), "Orig 3");
+    EXPECT_EQ(recReordered.matchedByStableId.at(reordered.eventAt(1).stableId), "Orig 2");
+    EXPECT_EQ(recReordered.matchedByStableId.at(reordered.eventAt(2).stableId), "Orig 1");
+
+    // Corrupted / mismatched lineId triggers identityWarning and never maps wrong original
+    ProjectReferenceTrack corrupted = track;
+    corrupted.entries[1].lineId = "row:1:sig:0000000000000000";
+    const auto recCorrupt = reconcileReferenceTrack(reloaded, corrupted);
+    EXPECT_TRUE(recCorrupt.identityWarning);
+    EXPECT_EQ(recCorrupt.unmatchedEntryCount, 1u);
+    EXPECT_EQ(recCorrupt.matchedByStableId.count(reloaded.eventAt(1).stableId), 0u);
+    EXPECT_EQ(recCorrupt.matchedByStableId.at(reloaded.eventAt(0).stableId), "Orig 1");
+    EXPECT_EQ(recCorrupt.matchedByStableId.at(reloaded.eventAt(2).stableId), "Orig 3");
+}
+
+
+
 

@@ -120,6 +120,10 @@ void MainWindow::clearProjectEnvelopeState() {
     m_audioMediaLink = core::ProjectMediaLink{};
     m_missingMediaPath.clear();
     m_projectMetadataDirty = false;
+    if (m_model) {
+        m_model->setTranslatorMode(false);
+        m_model->clearReferenceMap();
+    }
 }
 
 TakariProjectDocument MainWindow::captureProjectDocument(const QString& targetProjectPath) const {
@@ -157,6 +161,23 @@ TakariProjectDocument MainWindow::captureProjectDocument(const QString& targetPr
     }
 
     out.project.referenceTracks = m_projectReferenceTracks;
+    if (m_model && m_model->hasReferenceEntries()) {
+        auto entries = core::buildReferenceTrackEntries(m_model->document(), m_model->referenceMap());
+        auto it = std::find_if(
+            out.project.referenceTracks.begin(),
+            out.project.referenceTracks.end(),
+            [](const core::ProjectReferenceTrack& t) { return t.id == core::kOriginalReferenceTrackId; }
+        );
+        if (it != out.project.referenceTracks.end()) {
+            it->entries = std::move(entries);
+        } else {
+            core::ProjectReferenceTrack origTrack;
+            origTrack.id = std::string(core::kOriginalReferenceTrackId);
+            origTrack.label = "Original";
+            origTrack.entries = std::move(entries);
+            out.project.referenceTracks.push_back(std::move(origTrack));
+        }
+    }
 
     out.project.viewState.activeRow = currentGridSourceRow();
     out.project.viewState.playheadMs = std::max<int64_t>(0, m_playheadMs);
@@ -194,6 +215,35 @@ void MainWindow::applyLoadedProjectDocument(
     m_audioMediaLink = projDoc.project.audioMedia;
     m_missingMediaPath.clear();
     m_karaokeSession.reset();
+
+    // Reconcile persisted reference track onto loaded AssEvent runtime stableIds (G5)
+    m_model->clearReferenceMap();
+    const core::ProjectReferenceTrack* origRefTrack = nullptr;
+    for (const auto& track : projDoc.project.referenceTracks) {
+        if (track.id == core::kOriginalReferenceTrackId) {
+            origRefTrack = &track;
+            break;
+        }
+    }
+    if (!origRefTrack) {
+        for (const auto& track : projDoc.project.referenceTracks) {
+            if (!track.entries.empty()) {
+                origRefTrack = &track;
+                break;
+            }
+        }
+    }
+    if (origRefTrack && !origRefTrack->entries.empty()) {
+        const auto reconciled = core::reconcileReferenceTrack(m_model->document(), *origRefTrack);
+        QString warnMsg;
+        if (reconciled.identityWarning) {
+            warnMsg = QStringLiteral("Reference identity warning: %1 unmatched, %2 ambiguous line(s)")
+                          .arg(reconciled.unmatchedEntryCount)
+                          .arg(reconciled.ambiguousEntryCount);
+            statusBar()->showMessage(warnMsg, 6000);
+        }
+        m_model->setReferenceMap(reconciled.matchedByStableId, reconciled.identityWarning, warnMsg);
+    }
 
     if (m_timeline) {
         std::vector<TimelineMarker> restoredMarkers;
