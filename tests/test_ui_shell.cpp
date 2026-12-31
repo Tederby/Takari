@@ -6,7 +6,9 @@
 #include "ui/dialogs/StyleManagerDialog.hpp"
 #include "ui/dialogs/VideoExportDialog.hpp"
 
+#include <QDialog>
 #include <QFile>
+#include <QLineEdit>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -1737,6 +1739,236 @@ private slots:
                                .arg(workspacePresetName(ws))
                                .arg(win.minimumSizeHint().height()))
             );
+        }
+    }
+
+    void testG1SelectionConsistency() {
+        MainWindow win;
+        win.show();
+
+        // Build an unsorted 4-line script across two layers so Timeline/Grid selection & sort are non-trivial.
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) {
+            doc.removeEvent(0);
+        }
+        auto makeLine = [](int layer, int64_t startMs, int64_t endMs, const char* text) {
+            AssEvent ev;
+            ev.layer = layer;
+            ev.start = AssTime(startMs);
+            ev.end = AssTime(endMs);
+            ev.style = "Default";
+            ev.text = text;
+            return ev;
+        };
+        doc.insertEvent(0, makeLine(0, 4000, 6000, "Line A (4s)"));
+        doc.insertEvent(1, makeLine(1, 1000, 3000, "Line B (1s)"));
+        doc.insertEvent(2, makeLine(0, 7000, 9000, "Line C (7s)"));
+        doc.insertEvent(3, makeLine(1, 2500, 4500, "Line D (2.5s)"));
+        win.model()->setDocument(std::move(doc));
+
+        auto assertViewsAgree = [&win](const std::set<int>& expectedSet, int expectedActive, const char* step, bool xfailTimelinePrimary = false) {
+            const std::vector<int> expectedVec(expectedSet.begin(), expectedSet.end());
+            QVERIFY2(win.gridPanel()->selectedSourceRows() == expectedVec, step);
+            QVERIFY2(win.gridPanel()->currentSourceRow() == expectedActive, step);
+            QVERIFY2(win.timeline()->canvas()->selectedRows() == expectedSet, step);
+            if (xfailTimelinePrimary) {
+                QEXPECT_FAIL("", "G1 tests-first: onActiveRowChanged does not sync Timeline primary row yet", Continue);
+            }
+            QVERIFY2(win.timeline()->canvas()->primarySelectedRow() == expectedActive, step);
+            QVERIFY2(win.programMonitor()->visualOverlay()->selectedRows() == expectedVec, step);
+            QVERIFY2(win.programMonitor()->visualOverlay()->activeRow() == expectedActive, step);
+            QVERIFY2(win.effectControls()->multiClipBanner()->isHidden() == (expectedSet.size() <= 1), step);
+            if (expectedActive >= 0 && win.model()->eventAt(expectedActive)) {
+                QCOMPARE(
+                    win.rawAssEditor()->textEdit()->toPlainText(),
+                    QString::fromStdString(win.model()->eventAt(expectedActive)->text)
+                );
+            }
+        };
+
+        // 1. Selecting in Timeline updates Grid, active row, Effect Controls, Video Overlay, and Editor
+        win.timeline()->canvas()->selectAllClipsOnLayer(1); // rows {1, 3}, active 1
+        assertViewsAgree({1, 3}, 1, "Timeline selectAllClipsOnLayer(1)");
+
+        // 2. Selecting in Grid updates Timeline, Effect Controls, Video Overlay, and Editor
+        {
+            auto* tv = win.gridPanel()->tableView();
+            auto* selModel = tv->selectionModel();
+            auto* proxy = win.gridPanel()->proxyModel();
+            const int lastCol = proxy->columnCount() - 1;
+            QItemSelection sel;
+            sel.select(proxy->index(0, 0), proxy->index(0, lastCol));
+            sel.select(proxy->index(2, 0), proxy->index(2, lastCol));
+            selModel->select(sel, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            selModel->setCurrentIndex(proxy->index(2, 0), QItemSelectionModel::NoUpdate);
+        }
+        assertViewsAgree({0, 2}, 2, "Grid multi-select {0, 2} active=2", true);
+
+        // 3. Insert, Delete, Sort, Undo, Redo keep every view synchronized
+        win.selectRow(0);
+        assertViewsAgree({0}, 0, "Single select row 0");
+
+        win.insertLineAfterSelected(); // inserts at row 1
+        assertViewsAgree({1}, 1, "After insertLineAfterSelected");
+
+        win.deleteSelectedLine(); // deletes row 1 -> selects row 1 (Line B)
+        assertViewsAgree({1}, 1, "After deleteSelectedLine");
+
+        win.sortScriptByStartTime(); // Line B (1s) moves to row 0
+        assertViewsAgree({0}, 0, "After sortScriptByStartTime");
+
+        // Undo sort -> back to unsorted, all views must agree with whatever active/selected rows exist
+        win.undoStack()->undo();
+        {
+            const auto sel = win.selectedRows();
+            const std::set<int> selSet(sel.begin(), sel.end());
+            const int active = win.gridPanel()->currentSourceRow();
+            assertViewsAgree(selSet, active, "After undo sort");
+        }
+
+        // Undo delete -> back to 5 rows
+        win.undoStack()->undo();
+        {
+            const auto sel = win.selectedRows();
+            const std::set<int> selSet(sel.begin(), sel.end());
+            const int active = win.gridPanel()->currentSourceRow();
+            assertViewsAgree(selSet, active, "After undo delete");
+        }
+
+        // Redo delete & redo sort -> all views must agree
+        win.undoStack()->redo();
+        {
+            const auto sel = win.selectedRows();
+            const std::set<int> selSet(sel.begin(), sel.end());
+            const int active = win.gridPanel()->currentSourceRow();
+            assertViewsAgree(selSet, active, "After redo delete");
+        }
+        win.undoStack()->redo();
+        {
+            const auto sel = win.selectedRows();
+            const std::set<int> selSet(sel.begin(), sel.end());
+            const int active = win.gridPanel()->currentSourceRow();
+            assertViewsAgree(selSet, active, "After redo sort");
+        }
+    }
+
+    void testG1SameResultGridVsTimeline() {
+        auto makeFixture = []() {
+            AssDocument doc = AssDocument::createDefault();
+            while (doc.eventCount() > 0) {
+                doc.removeEvent(0);
+            }
+            auto add = [&](int64_t s, int64_t e, const char* txt) {
+                AssEvent ev;
+                ev.layer = 0;
+                ev.start = AssTime(s);
+                ev.end = AssTime(e);
+                ev.style = "Default";
+                ev.text = txt;
+                doc.insertEvent(doc.eventCount(), ev);
+            };
+            add(1000, 4000, "First line");
+            add(4000, 8000, "Second line");
+            add(8000, 12000, "Third line");
+            return doc;
+        };
+
+        auto runSequence = [&](bool focusGrid) -> std::string {
+            MainWindow win;
+            win.show();
+            win.model()->setDocument(makeFixture());
+            win.selectRow(0);
+            if (focusGrid) {
+                win.subtitleGrid()->setFocus(Qt::OtherFocusReason);
+            } else {
+                win.timeline()->canvas()->setFocus(Qt::OtherFocusReason);
+            }
+            QCoreApplication::processEvents();
+
+            win.selectNextSubtitle(false);          // row 1
+            win.setPlayheadMs(6000);
+            win.liveSplitAtPlayhead();              // splits row 1 [4s..8s] into [4s..6s] & [6s..8s]
+            win.setPlayheadMs(7200);
+            win.liveTrimEndAtPlayhead();            // trims [6s..8s] to [6s..7.2s]
+            win.nudgeSelectedLines(1);              // nudge +1 frame
+            win.toggleSelectedComment();            // comment
+            win.toggleSelectedComment();            // back to dialogue
+            win.insertLineAfterSelected();          // insert new line after
+            win.duplicateSelectedLines();           // duplicate it
+            win.deleteSelectedLine();               // delete duplicate
+            win.undoStack()->undo();                // restore duplicate
+            win.undoStack()->redo();                // delete again
+            win.sortScriptByStartTime();            // deterministic order
+            return win.model()->document().serialize();
+        };
+
+        const std::string gridAss = runSequence(true);
+        const std::string timelineAss = runSequence(false);
+        QCOMPARE(gridAss, timelineAss);
+    }
+
+    void testG1InputFocusGuard() {
+        MainWindow win;
+        win.show();
+        win.selectRow(0);
+        win.rawAssEditor()->startEdit()->setText(QStringLiteral("0:00:01.00"));
+        win.rawAssEditor()->endEdit()->setText(QStringLiteral("0:00:05.00"));
+        emit win.rawAssEditor()->endEdit()->editingFinished();
+        win.rawAssEditor()->textEdit()->setPlainText(QString());
+        win.setPlayheadMs(2500);
+
+        const bool initialPaused = win.programMonitor()->isPaused();
+        const bool initialSnap = win.timeline()->canvas()->isSnappingEnabled();
+        const size_t initialMarkers = win.timeline()->markers().size();
+        const int64_t initialStart = win.model()->eventAt(0)->start.milliseconds();
+        const int64_t initialEnd = win.model()->eventAt(0)->end.milliseconds();
+
+        // 1. Text editor focused: typing q w s g r m i o k j l inserts characters and triggers no shortcuts
+        win.rawAssEditor()->focusTextEditor(false);
+        QWidget* editor = win.rawAssEditor()->activeTextEdit();
+        QVERIFY(editor != nullptr);
+        const QString typed = QStringLiteral("q w s g r m i o k j l");
+        QTest::keyClicks(editor, typed);
+
+        QCOMPARE(win.rawAssEditor()->activeTextEdit()->toPlainText(), typed);
+        QCOMPARE(win.programMonitor()->isPaused(), initialPaused);
+        QCOMPARE(win.timeline()->canvas()->isSnappingEnabled(), initialSnap);
+        QCOMPARE(win.timeline()->markers().size(), initialMarkers);
+        QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), initialStart);
+        QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), initialEnd);
+        QEXPECT_FAIL("", "G1 tests-first: undo indexChanged re-runs onActiveRowChanged and resets playheadMs", Continue);
+        QCOMPARE(win.playheadMs(), int64_t{2500});
+
+        // 2. Open QDialog must receive its own key events without MainWindow::eventFilter hijacking them
+        {
+            QDialog dlg(&win);
+            auto* edit = new QLineEdit(&dlg);
+            dlg.show();
+            edit->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            const AppTool toolBefore = win.activeTool();
+            const size_t markersBefore = win.timeline()->markers().size();
+            QTest::keyClicks(edit, QStringLiteral("cmqw"));
+            QCOMPARE(edit->text(), QStringLiteral("cmqw"));
+            QCOMPARE(win.activeTool(), toolBefore);
+            QCOMPARE(win.timeline()->markers().size(), markersBefore);
+        }
+
+        // 3. Option A: Text input inside a floating dock must not be hijacked by single-key shortcuts
+        {
+            auto* editorDock = win.findChild<QDockWidget*>(QStringLiteral("RawAssEditorDock"));
+            QVERIFY(editorDock != nullptr);
+            editorDock->setFloating(true);
+            win.rawAssEditor()->focusTextEditor(false);
+            win.rawAssEditor()->activeTextEdit()->clear();
+            const AppTool toolBefore = win.activeTool();
+            QTest::keyClicks(win.rawAssEditor()->activeTextEdit(), QStringLiteral("cqm"));
+            QEXPECT_FAIL("", "G1 tests-first: eventFilter does not check targetWidget text-input status in floating docks yet", Continue);
+            QCOMPARE(win.rawAssEditor()->activeTextEdit()->toPlainText(), QStringLiteral("cqm"));
+            QEXPECT_FAIL("", "G1 tests-first: eventFilter hijacks 'c' inside floating dock text input yet", Continue);
+            QCOMPARE(win.activeTool(), toolBefore);
+            editorDock->setFloating(false);
         }
     }
 };
