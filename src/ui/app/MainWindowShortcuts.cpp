@@ -228,6 +228,35 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         return QMainWindow::eventFilter(watched, event);
     }
 
+    // 2b. Inside main Subtitle text editor (Text or Raw ASS):
+    //     - Enter runs grid/line/next/create and keeps focus in the editor (G2 Transcribe Loop)
+    //     - Shift+Enter inserts \N without advancing (Aegisub subs_edit_ctrl.cpp parity)
+    if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) && !hasCtrl && !hasAlt) {
+        QWidget* activeFocus = QApplication::focusWidget();
+        if (!activeFocus) {
+            activeFocus = focusWidget();
+        }
+        const bool inMainTextEdit = m_rawAssEditor && (
+            m_rawAssEditor->isMainTextEditor(activeFocus) ||
+            m_rawAssEditor->isMainTextEditor(targetWidget)
+        );
+        if (inMainTextEdit && !m_rawAssEditor->hasActiveTextPreedit()) {
+            if (hasShift) {
+                m_rawAssEditor->insertLineBreak();
+            } else {
+                dispatchCommand("grid/line/next/create");
+                QWidget* postFocus = QApplication::focusWidget();
+                if (!postFocus) {
+                    postFocus = focusWidget();
+                }
+                if (m_rawAssEditor && !m_rawAssEditor->isMainTextEditor(postFocus)) {
+                    m_rawAssEditor->focusTextEditor(true);
+                }
+            }
+            return true;
+        }
+    }
+
     // 3. Inside main Subtitle text editor (Text or Raw ASS), route Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y directly to QUndoStack
     {
         QWidget* activeFocus = QApplication::focusWidget();
@@ -350,7 +379,10 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             dispatchCommand("video/play/toggle");
             break;
         case ShortcutAction::CommitAndNextWhileTyping:
-            dispatchCommand("grid/line/next/typing");
+            dispatchCommand("grid/line/next/create");
+            if (m_rawAssEditor) {
+                m_rawAssEditor->focusTextEditor(true);
+            }
             break;
         case ShortcutAction::ShuttleReverse:
             applyShuttleKey(-1, false);

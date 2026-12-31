@@ -893,7 +893,7 @@ void MainWindow::setupDockWorkspace() {
         if (!m_model || !m_undoStack) return;
         core::AssEvent ev;
         ev.start = core::AssTime(std::max<int64_t>(0, atMs));
-        ev.end = ev.start + 3000;
+        ev.end = ev.start + m_defaultLineDurationMs;
         ev.layer = std::max(0, assLayer);
         if (const auto* cur = m_model->eventAt(currentGridSourceRow())) {
             ev.style = cur->style;
@@ -1323,10 +1323,18 @@ void MainWindow::registerCoreCommands() {
     reg("grid/line/next", "Next Subtitle", "Selection", "Tab", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->selectNextSubtitle(false);
     });
+    reg("grid/line/next/create", "Next Line (Create at End)", "Selection", "Enter", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        QWidget* fw = QApplication::focusWidget();
+        if (!fw) fw = ctx.window->focusWidget();
+        const bool keepFocus = ctx.window->rawAssEditor() &&
+                               ctx.window->rawAssEditor()->isMainTextEditor(fw);
+        ctx.window->selectNextOrCreateSubtitle(keepFocus);
+    });
     reg("grid/line/prev", "Previous Subtitle", "Selection", "Shift+Tab", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->selectPreviousSubtitle(false);
     });
-    reg("grid/line/next/typing", "Commit & Next Subtitle (Keep Focus)", "Selection", "Ctrl+Enter", [](CommandContext& ctx) {
+    reg("grid/line/next/typing", "Next Subtitle (Keep Focus)", "Selection", "Tab", [](CommandContext& ctx) {
         if (ctx.window) ctx.window->selectNextSubtitle(true);
     });
     reg("grid/line/prev/typing", "Previous Subtitle (Keep Focus)", "Selection", "Shift+Tab", [](CommandContext& ctx) {

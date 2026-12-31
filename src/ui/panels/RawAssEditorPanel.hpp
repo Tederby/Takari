@@ -89,6 +89,9 @@ public:
     [[nodiscard]] SubtitleEditorMode editorMode() const noexcept { return m_mode; }
     void setTranslationReferenceVisible(bool visible);
     [[nodiscard]] bool isTranslationReferenceVisible() const noexcept { return m_showRef; }
+    void insertLineBreak();
+    [[nodiscard]] bool isMainTextEditor(const QWidget* widget) const noexcept;
+    [[nodiscard]] bool hasActiveTextPreedit() const;
 
 signals:
     void styleManagerRequested();
@@ -127,7 +130,6 @@ private:
     };
 
     void updateEditingPinState();
-    void insertLineBreak();
     void commitTextChange();
     void commitCleanTextChange();
     void commitMetadataChange();

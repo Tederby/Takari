@@ -419,12 +419,12 @@ RawAssEditorPanel::RawAssEditorPanel(
     m_editorStack = new QStackedWidget(this);
 
     m_cleanTextEdit = new QPlainTextEdit(m_editorStack);
-    m_cleanTextEdit->setPlaceholderText(QStringLiteral("Type subtitle dialogue... (Enter = \\N • Tab: Next Line • Ctrl+Enter: Commit & Next • Esc: Timeline)"));
+    m_cleanTextEdit->setPlaceholderText(QStringLiteral("Type subtitle dialogue... (Enter: Next/Create • Shift+Enter: \\N • Tab: Next Line • Esc: Timeline)"));
     m_cleanTextEdit->setMinimumHeight(44);
     m_cleanTextEdit->setUndoRedoEnabled(false);
 
     m_textEdit = new QPlainTextEdit(m_editorStack);
-    m_textEdit->setPlaceholderText(QStringLiteral("Raw ASS dialogue and {\\override} tags... (Tab: Next Line • Esc: Timeline)"));
+    m_textEdit->setPlaceholderText(QStringLiteral("Raw ASS dialogue and {\\override} tags... (Enter: Next/Create • Shift+Enter: \\N • Tab: Next Line • Esc: Timeline)"));
     m_textEdit->setMinimumHeight(44);
     // Let application QUndoStack own Undo/Redo so Ctrl+Z / Ctrl+Shift+Z stay 100% consistent
     m_textEdit->setUndoRedoEnabled(false);
@@ -527,11 +527,19 @@ void RawAssEditorPanel::setTranslationReferenceVisible(bool visible) {
 
 void RawAssEditorPanel::insertLineBreak() {
     QPlainTextEdit* editor = activeTextEdit();
-    if (!editor || !isEnabled()) {
+    if (!editor || !isEnabled() || editor->isReadOnly()) {
         return;
     }
     editor->insertPlainText(m_mode == SubtitleEditorMode::CleanText ? QStringLiteral("\n") : QStringLiteral("\\N"));
     editor->setFocus();
+}
+
+bool RawAssEditorPanel::isMainTextEditor(const QWidget* widget) const noexcept {
+    return widget != nullptr && (widget == m_cleanTextEdit || widget == m_textEdit);
+}
+
+bool RawAssEditorPanel::hasActiveTextPreedit() const {
+    return hasActiveImePreedit(activeTextEdit());
 }
 
 void RawAssEditorPanel::updateContextStrip() {

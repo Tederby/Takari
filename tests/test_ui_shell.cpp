@@ -1008,8 +1008,8 @@ private slots:
         QVERIFY(luaDoc.findStyle("Dialogue_Anime") != nullptr);
         QCOMPARE(QString::fromStdString(luaDoc.eventAt(0).style), QStringLiteral("Dialogue_Anime"));
 
-        // 8. Issues Overhaul checks:
-        //    - Subtitling workspace tabifies Timeline & Subtitle Grid together
+        // 8. Issues Overhaul & G2 Side-by-Side checks:
+        //    - Subtitling workspace shows Subtitle Grid & Timeline side-by-side (not tabified together)
         //    - Karaoke button removed from Timeline header
         //    - Dynamic minPixelsPerSecond() scales below 8.0 for long sequences
         //    - Track-targeted Follow & Premiere-style Ctrl+K track targeting
@@ -1019,7 +1019,10 @@ private slots:
         auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
         QVERIFY(gridDock != nullptr);
         QVERIFY(timelineDock != nullptr);
-        QVERIFY(win.tabifiedDockWidgets(timelineDock).contains(gridDock));
+        QVERIFY(!gridDock->isHidden());
+        QVERIFY(!timelineDock->isHidden());
+        QVERIFY(!win.tabifiedDockWidgets(timelineDock).contains(gridDock));
+        QVERIFY(!win.tabifiedDockWidgets(gridDock).contains(timelineDock));
         QVERIFY(win.timeline()->findChild<QPushButton*>(QStringLiteral("karaokeToggleBtn")) == nullptr);
 
         // Long sequence -> zoomToFit can scale below 8.0 px/s
@@ -1979,6 +1982,230 @@ private slots:
             QCOMPARE(win.activeTool(), toolBefore);
             editorDock->setFloating(false);
         }
+    }
+
+    void testG2GridLineNextCreateSemantics() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) {
+            doc.removeEvent(0);
+        }
+        auto addLine = [&](int64_t s, int64_t e, const char* style, const char* txt) {
+            AssEvent ev;
+            ev.layer = 1;
+            ev.start = AssTime(s);
+            ev.end = AssTime(e);
+            ev.style = style;
+            ev.text = txt;
+            doc.insertEvent(doc.eventCount(), ev);
+        };
+        addLine(1000, 3500, "Signs", "First");
+        addLine(3500, 6200, "DialogueAlt", "Second");
+        win.model()->setDocument(doc);
+        win.undoStack()->clear();
+        win.selectRow(0);
+        QCOMPARE(win.defaultLineDurationMs(), int64_t{3000});
+
+        // 1. On a middle line: advances without inserting
+        QVERIFY(win.dispatchCommand("grid/line/next/create"));
+        QCOMPARE(win.model()->rowCount(), 2);
+        QCOMPARE(win.selectionModel()->activeRow(), 1);
+        QCOMPARE(win.gridPanel()->currentSourceRow(), 1);
+        QCOMPARE(win.timeline()->canvas()->primarySelectedRow(), 1);
+
+        // 2. On the last line: inserts new line with Start=prev.End, End=prev.End+3000, same Style
+        QVERIFY(win.dispatchCommand("grid/line/next/create"));
+        QCOMPARE(win.model()->rowCount(), 3);
+        QCOMPARE(win.selectionModel()->activeRow(), 2);
+        QCOMPARE(win.gridPanel()->currentSourceRow(), 2);
+        QCOMPARE(win.timeline()->canvas()->primarySelectedRow(), 2);
+        QCOMPARE(win.model()->eventAt(2)->start.milliseconds(), int64_t{6200});
+        QCOMPARE(win.model()->eventAt(2)->end.milliseconds(), int64_t{9200});
+        QCOMPARE(win.model()->eventAt(2)->style, std::string("DialogueAlt"));
+        QCOMPARE(win.model()->eventAt(2)->layer, 1);
+
+        // 3. Custom default duration is respected
+        win.setDefaultLineDurationMs(2500);
+        QCOMPARE(win.defaultLineDurationMs(), int64_t{2500});
+        QVERIFY(win.dispatchCommand("grid/line/next/create"));
+        QCOMPARE(win.model()->rowCount(), 4);
+        QCOMPARE(win.model()->eventAt(3)->start.milliseconds(), int64_t{9200});
+        QCOMPARE(win.model()->eventAt(3)->end.milliseconds(), int64_t{11700});
+        QCOMPARE(win.model()->eventAt(3)->style, std::string("DialogueAlt"));
+
+        // 4. Undo granularity: typing text on line 3 then creating line 4 via Enter are separate undo steps
+        win.rawAssEditor()->focusTextEditor(false);
+        QTest::keyClicks(win.rawAssEditor()->activeTextEdit(), QStringLiteral("Typed line"));
+        QCOMPARE(win.model()->eventAt(3)->text, std::string("Typed line"));
+
+        QTest::keyClick(win.rawAssEditor()->activeTextEdit(), Qt::Key_Return);
+        QCOMPARE(win.model()->rowCount(), 5);
+        QCOMPARE(win.selectionModel()->activeRow(), 4);
+        QWidget* focusedAfterEnter = QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget();
+        QVERIFY(win.rawAssEditor()->isMainTextEditor(focusedAfterEnter));
+
+        win.undoStack()->undo();
+        QCOMPARE(win.model()->rowCount(), 4);
+        QCOMPARE(win.model()->eventAt(3)->text, std::string("Typed line"));
+
+        win.undoStack()->redo();
+        QCOMPARE(win.model()->rowCount(), 5);
+
+        // 5. Ctrl+Enter alias also creates on last line and keeps text focus
+        win.selectRow(4);
+        win.rawAssEditor()->focusTextEditor(false);
+        QTest::keyClick(win.rawAssEditor()->activeTextEdit(), Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(win.model()->rowCount(), 6);
+        QCOMPARE(win.selectionModel()->activeRow(), 5);
+        QWidget* focusedAfterCtrlEnter = QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget();
+        QVERIFY(win.rawAssEditor()->isMainTextEditor(focusedAfterCtrlEnter));
+    }
+
+    void testG2TranscribeLoopBudgetGridVsTimeline() {
+        auto runTranscribe50 = [](bool gridOnly, std::string& outAss, int& overheadActions) {
+            MainWindow win;
+            win.show();
+
+            // Start from a truly empty document (0 events)
+            AssDocument emptyDoc = AssDocument::createDefault();
+            while (emptyDoc.eventCount() > 0) {
+                emptyDoc.removeEvent(0);
+            }
+            win.model()->setDocument(emptyDoc);
+            win.undoStack()->clear();
+            win.setPlayheadMs(1000);
+
+            auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+            auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+            QVERIFY(gridDock != nullptr);
+            QVERIFY(timelineDock != nullptr);
+
+            if (gridOnly) {
+                timelineDock->hide();
+                gridDock->show();
+                win.subtitleGrid()->setFocus(Qt::OtherFocusReason);
+            } else {
+                gridDock->hide();
+                timelineDock->show();
+                win.timeline()->canvas()->setFocus(Qt::OtherFocusReason);
+            }
+            QCoreApplication::processEvents();
+
+            overheadActions = 0;
+
+            // Create first line at playhead without touching the mouse (Ctrl+I -> edit/line/insert/playhead)
+            QWidget* surface = gridOnly ? static_cast<QWidget*>(win.subtitleGrid())
+                                        : static_cast<QWidget*>(win.timeline()->canvas());
+            QTest::keyClick(surface, Qt::Key_I, Qt::ControlModifier);
+            ++overheadActions;
+            QCoreApplication::processEvents();
+
+            QCOMPARE(win.model()->rowCount(), 1);
+            QCOMPARE(win.selectionModel()->activeRow(), 0);
+            QVERIFY(win.rawAssEditor()->isMainTextEditor(QApplication::focusWidget()));
+
+            constexpr int kLineCount = 50;
+            for (int i = 0; i < kLineCount; ++i) {
+                QPlainTextEdit* editor = win.rawAssEditor()->activeTextEdit();
+                QVERIFY(editor != nullptr);
+                QVERIFY(win.rawAssEditor()->isMainTextEditor(QApplication::focusWidget()));
+                QTest::keyClicks(editor, QStringLiteral("Line %1").arg(i + 1));
+                if (i + 1 < kLineCount) {
+                    QTest::keyClick(editor, Qt::Key_Return);
+                    ++overheadActions;
+                }
+            }
+
+            QCOMPARE(win.model()->rowCount(), kLineCount);
+            QCOMPARE(win.selectionModel()->activeRow(), kLineCount - 1);
+            QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{1000});
+            QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{4000});
+            QCOMPARE(win.model()->eventAt(0)->text, std::string("Line 1"));
+            QCOMPARE(win.model()->eventAt(kLineCount - 1)->start.milliseconds(), int64_t{1000 + (kLineCount - 1) * 3000});
+            QCOMPARE(win.model()->eventAt(kLineCount - 1)->end.milliseconds(), int64_t{1000 + kLineCount * 3000});
+            QCOMPARE(win.model()->eventAt(kLineCount - 1)->text, std::string("Line 50"));
+
+            if (!gridOnly) {
+                // Timeline must have scrolled right to keep line 50 (148s) visible
+                QVERIFY(win.timeline()->canvas()->viewStartSeconds() > 0.0);
+            }
+
+            outAss = win.model()->document().serialize();
+        };
+
+        std::string gridAss;
+        std::string timelineAss;
+        int gridOverhead = 0;
+        int timelineOverhead = 0;
+
+        runTranscribe50(true, gridAss, gridOverhead);
+        runTranscribe50(false, timelineAss, timelineOverhead);
+
+        QVERIFY2(gridOverhead <= 50, qPrintable(QStringLiteral("Grid overhead %1 > 50").arg(gridOverhead)));
+        QVERIFY2(timelineOverhead <= 50, qPrintable(QStringLiteral("Timeline overhead %1 > 50").arg(timelineOverhead)));
+        QVERIFY(!gridAss.empty());
+        QCOMPARE(gridAss, timelineAss);
+    }
+
+    void testG2ShiftEnterInsertsLineBreak() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+        win.selectRow(0);
+        const int initialRows = win.model()->rowCount();
+
+        // 1. Clean Text mode: Shift+Enter inserts \N and does not advance
+        win.rawAssEditor()->setEditorMode(SubtitleEditorMode::CleanText);
+        win.rawAssEditor()->focusTextEditor(true);
+        win.rawAssEditor()->cleanTextEdit()->clear();
+        QTest::keyClicks(win.rawAssEditor()->cleanTextEdit(), QStringLiteral("First"));
+        QTest::keyClick(win.rawAssEditor()->cleanTextEdit(), Qt::Key_Return, Qt::ShiftModifier);
+        QTest::keyClicks(win.rawAssEditor()->cleanTextEdit(), QStringLiteral("Second"));
+
+        QCOMPARE(win.model()->rowCount(), initialRows);
+        QCOMPARE(win.selectionModel()->activeRow(), 0);
+        QCOMPARE(win.model()->eventAt(0)->text, std::string("First\\NSecond"));
+        QWidget* cleanFocus = QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget();
+        QVERIFY(win.rawAssEditor()->isMainTextEditor(cleanFocus));
+
+        // 2. Raw ASS mode: Shift+Enter inserts \N and does not advance
+        win.rawAssEditor()->setEditorMode(SubtitleEditorMode::RawAss);
+        win.rawAssEditor()->focusTextEditor(true);
+        win.rawAssEditor()->textEdit()->clear();
+        QTest::keyClicks(win.rawAssEditor()->textEdit(), QStringLiteral("{\\i1}Alpha"));
+        QTest::keyClick(win.rawAssEditor()->textEdit(), Qt::Key_Return, Qt::ShiftModifier);
+        QTest::keyClicks(win.rawAssEditor()->textEdit(), QStringLiteral("Beta"));
+
+        QCOMPARE(win.model()->rowCount(), initialRows);
+        QCOMPARE(win.selectionModel()->activeRow(), 0);
+        QCOMPARE(win.model()->eventAt(0)->text, std::string("{\\i1}Alpha\\NBeta"));
+        QWidget* rawFocus = QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget();
+        QVERIFY(win.rawAssEditor()->isMainTextEditor(rawFocus));
+    }
+
+    void testG2SubtitlingSideBySideDefaultLayout() {
+        MainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(win.activeWorkspace(), WorkspacePreset::Subtitling);
+        auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+        auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+        QVERIFY(gridDock != nullptr);
+        QVERIFY(timelineDock != nullptr);
+
+        QVERIFY(gridDock->isVisible());
+        QVERIFY(timelineDock->isVisible());
+        QVERIFY(!win.tabifiedDockWidgets(gridDock).contains(timelineDock));
+        QVERIFY(!win.tabifiedDockWidgets(timelineDock).contains(gridDock));
+
+        // Users can still manually tab them together if desired
+        win.tabifyDockWidget(gridDock, timelineDock);
+        QCoreApplication::processEvents();
+        QVERIFY(win.tabifiedDockWidgets(gridDock).contains(timelineDock));
     }
 };
 

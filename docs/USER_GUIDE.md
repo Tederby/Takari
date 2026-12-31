@@ -15,7 +15,7 @@ Takari is a native subtitle and karaoke editor supporting `.ass`/`.ssa` editing 
 
 ### Workspace Presets
 Switch workspaces from the centered **Workspace Switcher** bar in the top toolbar, via **Window → Workspaces**, or with `Alt+Shift+1` through `Alt+Shift+5`:
-1. **Subtitling** *(Default, `Alt+Shift+1`)* — Properties (left), Program Monitor (center), Subtitle Editor (right), and full-width tabbed **Timeline / Subtitle Grid** across the bottom.
+1. **Subtitling** *(Default, `Alt+Shift+1`)* — Properties (left), Program Monitor (center), Subtitle Editor (right), and full-width side-by-side **Subtitle Grid** and **Timeline** across the bottom (both visible at once; you can still drag one dock onto the other to tab them manually).
 2. **Typesetting** *(`Alt+Shift+2`)* — Enlarged Program Monitor with the **Visual Typesetting** tool rail expanded, stacked Properties and Subtitle Editor on the right, and tabbed **Timeline / Subtitle Grid** below.
 3. **Audio & Sync** *(`Alt+Shift+3`)* — Program Monitor paired with the **Audio & Sync** dock (Waveform / Vocal Spectrogram / Hybrid Overlay stage plus `Dialogue Sync` and `Timed Unit Sync` tabs) tabbed alongside Subtitle Editor, and **Timeline / Subtitle Grid** below.
 4. **Lua & FX** *(`Alt+Shift+4`)* — **Lua Library & Reactive Parameters** (left), **Program Monitor** with live non-destructive preview (center), **Lua Studio** (`Code Mode` editor + `Visual Builder` + Console on the right), and tabbed **Timeline / Subtitle Grid** below.
@@ -29,13 +29,20 @@ Each workspace remembers its custom dock sizes and visibility across sessions. A
 
 Takari enforces a **Strict Text Focus Guard**: while your cursor is inside a text box (Subtitle Editor, Grid Filter, SpinBox), single-letter shortcuts never hijack typing. Press **`Esc`** at any time to exit text input and return immediately to Timeline shortcut mode.
 
+### Transcribe Loop (Keyboard-Only)
+1. Start in either the **Subtitle Grid**, the **Timeline**, or both side-by-side. From an empty script, press **`Ctrl+I`** to insert the first line at the playhead and focus the Subtitle Editor.
+2. Type dialogue text and press **`Enter`** (`grid/line/next/create`). On a middle line, Takari moves to the next line; on the last line, it appends a new line with `Start = previous End`, `End = previous End + default duration` (default 3000 ms, persisted in `timing/defaultDurationMs`), and the same Style.
+3. Both the Subtitle Grid and the Timeline select and scroll to the new active line while focus stays in the Subtitle Editor. Press **`Shift+Enter`** to insert a hard line break (`\N`) without advancing. Undoing once (`Ctrl+Z`) reverts the line insertion separately from text edits.
+
 ### Typing-Safe Global Shortcuts (Work Even While Typing)
 *(Applies to both profiles; sourced from `src/ui/app/KeymapRegistry.cpp` and `src/ui/app/MainWindowShortcuts.cpp`.)*
 
 | Shortcut | Action |
 | :--- | :--- |
+| `Enter` *(in Subtitle Editor)* | Commit current subtitle, advance to next line, or create a new line at the end (`grid/line/next/create`, keeps text focus) |
+| `Shift+Enter` *(in Subtitle Editor)* | Insert ASS hard line break (`\N`) without advancing |
+| `Ctrl+Enter` | Alias for `grid/line/next/create` (advance or create at end, keeps text focus) |
 | `Ctrl+Space` | Play / Pause video without leaving the text box |
-| `Ctrl+Enter` | Commit current subtitle and jump to next line (keeps text focus) |
 | `Tab` / `Shift+Tab` | Jump to Next / Previous subtitle |
 | `Ctrl+1` / `Ctrl+2` | Jump video playhead to active line Start / End |
 | `Ctrl+3` / `Ctrl+4` | Snap active line Start / End to current video frame |

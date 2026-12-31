@@ -18,7 +18,7 @@ void MainWindow::resetPremiereLayout() {
 void MainWindow::resetActiveWorkspaceLayout() {
     if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
         QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-        settings.remove(QStringLiteral("workspaces/v6/%1/state").arg(workspacePresetKey(m_workspace)));
+        settings.remove(QStringLiteral("workspaces/v7/%1/state").arg(workspacePresetKey(m_workspace)));
     }
     applyWorkspaceLayout(m_workspace);
     statusBar()->showMessage(QStringLiteral("Reset %1 workspace layout").arg(workspacePresetName(m_workspace)), 2000);
@@ -123,35 +123,35 @@ void MainWindow::applyWorkspaceLayout(WorkspacePreset preset) {
     switch (preset) {
         case WorkspacePreset::Subtitling: {
             // Top: Properties | Preview | Subtitle Editor (ToolsDock hidden by default; reclaimed width)
-            // Bottom (100% width): Tabbed Timeline & Subtitle Grid
+            // Bottom (100% width): Side-by-side Subtitle Grid | Timeline (both visible simultaneously, D2)
             addDockWidget(Qt::TopDockWidgetArea, m_effectDock);
             addDockWidget(Qt::TopDockWidgetArea, m_programMonitorDock);
             addDockWidget(Qt::TopDockWidgetArea, m_rawEditorDock);
             splitDockWidget(m_effectDock, m_programMonitorDock, Qt::Horizontal);
             splitDockWidget(m_programMonitorDock, m_rawEditorDock, Qt::Horizontal);
-            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
             addDockWidget(Qt::BottomDockWidgetArea, m_gridDock);
+            addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+            splitDockWidget(m_gridDock, m_timelineDock, Qt::Horizontal);
             addDockWidget(Qt::RightDockWidgetArea, m_karaokeDock);
             addDockWidget(Qt::LeftDockWidgetArea, m_qcDock);
             addDockWidget(Qt::RightDockWidgetArea, m_exportDock);
             addDockWidget(Qt::LeftDockWidgetArea, m_luaLibraryDock);
             addDockWidget(Qt::RightDockWidgetArea, m_luaStudioDock);
-            tabifyDockWidget(m_timelineDock, m_gridDock);
 
             if (m_toolsDock) m_toolsDock->hide();
             m_programMonitorDock->show();
             m_effectDock->show();
             m_rawEditorDock->show();
-            m_timelineDock->show();
             m_gridDock->show();
+            m_timelineDock->show();
             m_karaokeDock->hide();
             m_qcDock->hide();
             m_exportDock->hide();
             if (m_luaLibraryDock) m_luaLibraryDock->hide();
             if (m_luaStudioDock) m_luaStudioDock->hide();
-            m_timelineDock->raise();
 
             resizeDocks({m_effectDock, m_programMonitorDock, m_rawEditorDock}, {290, 566, 396}, Qt::Horizontal);
+            resizeDocks({m_gridDock, m_timelineDock}, {560, 692}, Qt::Horizontal);
             resizeDocks({m_programMonitorDock, m_timelineDock}, {360, 230}, Qt::Vertical);
             break;
         }
@@ -297,7 +297,7 @@ void MainWindow::saveWorkspaceState() const {
         return;
     }
     QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-    settings.setValue(QStringLiteral("workspaces/v6/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
+    settings.setValue(QStringLiteral("workspaces/v7/%1/state").arg(workspacePresetKey(m_workspace)), saveState());
 }
 
 bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
@@ -305,7 +305,7 @@ bool MainWindow::restoreWorkspaceState(WorkspacePreset preset) {
         return false;
     }
     QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
-    const QByteArray state = settings.value(QStringLiteral("workspaces/v6/%1/state").arg(workspacePresetKey(preset))).toByteArray();
+    const QByteArray state = settings.value(QStringLiteral("workspaces/v7/%1/state").arg(workspacePresetKey(preset))).toByteArray();
     if (state.isEmpty()) {
         return false;
     }
@@ -382,6 +382,8 @@ void MainWindow::loadSessionSettings() {
     setWorkspacePreset(savedWs, true);
     const bool savedScrub = settings.value(QStringLiteral("playback/audioScrubbing"), false).toBool();
     setAudioScrubbingEnabled(savedScrub);
+    const int64_t savedDur = settings.value(QStringLiteral("timing/defaultDurationMs"), 3000).toLongLong();
+    m_defaultLineDurationMs = std::clamp<int64_t>(savedDur, 100, 3'600'000);
     const QString savedCol = settings.value(QStringLiteral("timeline/collisionMode"), QStringLiteral("move_track")).toString();
     setClipCollisionMode(
         savedCol == QLatin1String("overwrite")
@@ -399,6 +401,7 @@ void MainWindow::saveSessionSettings() const {
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("workspaces/active"), workspacePresetKey(m_workspace));
     settings.setValue(QStringLiteral("files/recent"), m_recentFiles);
+    settings.setValue(QStringLiteral("timing/defaultDurationMs"), static_cast<qlonglong>(m_defaultLineDurationMs));
     saveWorkspaceState();
 }
 

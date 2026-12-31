@@ -552,7 +552,7 @@ void MainWindow::insertLineAtPlayhead() {
     const int current = currentGridSourceRow();
     core::AssEvent ev;
     ev.start = core::AssTime(m_playheadMs);
-    ev.end = ev.start + 3000;
+    ev.end = ev.start + m_defaultLineDurationMs;
     if (const auto* cur = m_model->eventAt(current)) {
         ev.style = cur->style;
         ev.layer = cur->layer;
@@ -585,6 +585,9 @@ void MainWindow::insertLineAtPlayhead() {
         QStringLiteral("Insert Subtitle at Playhead")
     ));
     selectRow(insertAt);
+    if (m_timeline) {
+        m_timeline->ensureTimeVisible(ev.start.milliseconds());
+    }
     if (m_rawAssEditor) {
         m_rawAssEditor->focusTextEditor(false);
     }
@@ -626,12 +629,12 @@ void MainWindow::insertLineAfterSelected() {
     core::AssEvent ev;
     if (const auto* prev = m_model->eventAt(current)) {
         ev.start = prev->end;
-        ev.end = prev->end + 3000;
+        ev.end = prev->end + m_defaultLineDurationMs;
         ev.style = prev->style;
         ev.layer = prev->layer;
     } else {
         ev.start = core::AssTime(0);
-        ev.end = core::AssTime(3000);
+        ev.end = core::AssTime(m_defaultLineDurationMs);
     }
 
     if (m_timeline && m_timeline->canvas() && m_timeline->canvas()->isLayerLocked(ev.layer)) {

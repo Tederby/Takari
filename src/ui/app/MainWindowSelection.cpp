@@ -1,5 +1,9 @@
 #include "ui/app/MainWindow.hpp"
 
+#include "ui/models/UndoCommands.hpp"
+
+#include <QGuiApplication>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QStatusBar>
 
@@ -49,6 +53,18 @@ std::vector<int> MainWindow::selectedRows() const {
     return m_selectionModel ? m_selectionModel->selectedRowsVector() : std::vector<int>{};
 }
 
+void MainWindow::setDefaultLineDurationMs(int64_t durationMs) {
+    const int64_t clamped = std::clamp<int64_t>(durationMs, 100, 3'600'000);
+    if (m_defaultLineDurationMs == clamped) {
+        return;
+    }
+    m_defaultLineDurationMs = clamped;
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        QSettings settings(QStringLiteral("Takari"), QStringLiteral("Takari"));
+        settings.setValue(QStringLiteral("timing/defaultDurationMs"), static_cast<qlonglong>(m_defaultLineDurationMs));
+    }
+}
+
 void MainWindow::selectNextSubtitle(bool keepTextFocus) {
     const int n = m_model->rowCount();
     if (n <= 0) {
@@ -64,6 +80,59 @@ void MainWindow::selectNextSubtitle(bool keepTextFocus) {
     if (const auto* ev = m_model->eventAt(next)) {
         m_timeline->ensureTimeVisible(ev->start.milliseconds());
         if (m_programMonitor->isPaused()) {
+            setPlayheadMs(ev->start.milliseconds());
+        }
+    }
+    if (keepTextFocus && m_rawAssEditor) {
+        m_rawAssEditor->focusTextEditor(true);
+    }
+}
+
+void MainWindow::selectNextOrCreateSubtitle(bool keepTextFocus) {
+    if (!m_model || !m_undoStack) {
+        return;
+    }
+    const int n = m_model->rowCount();
+    if (n <= 0) {
+        insertLineAtPlayhead();
+        return;
+    }
+
+    const int cur = currentGridSourceRow();
+    int targetRow = 0;
+    if (cur < 0) {
+        targetRow = 0;
+    } else if (cur < n - 1) {
+        targetRow = cur + 1;
+    } else {
+        // Aegisub grid/line/next/create semantics:
+        // Start = previous End, End = previous End + Timing/Default Duration (default 3000 ms), same Style.
+        core::AssEvent newline;
+        if (const auto* prev = m_model->eventAt(cur)) {
+            newline.start = prev->end;
+            newline.end = prev->end + m_defaultLineDurationMs;
+            newline.style = prev->style;
+            newline.layer = prev->layer;
+        } else {
+            newline.start = core::AssTime(0);
+            newline.end = core::AssTime(m_defaultLineDurationMs);
+        }
+        const int insertAt = cur + 1;
+        m_undoStack->push(new InsertEventCommand(
+            m_model,
+            insertAt,
+            newline,
+            QStringLiteral("Line Insertion")
+        ));
+        targetRow = insertAt;
+    }
+
+    selectRow(targetRow);
+    if (const auto* ev = m_model->eventAt(targetRow)) {
+        if (m_timeline) {
+            m_timeline->ensureTimeVisible(ev->start.milliseconds());
+        }
+        if (m_programMonitor && m_programMonitor->isPaused()) {
             setPlayheadMs(ev->start.milliseconds());
         }
     }
