@@ -472,6 +472,10 @@ Add entries freely. Do **not** implement them. The source documents for the exis
 | `.takari` v2 extras: multi-point Bezier curves, `.takaripkg` bundle, `{takari:kf:...}` migration (the non-destructive FX stack itself is **scheduled in G8**) | `10-rfc-takari-project-format.md` |
 | Vector clip / `\p1` drawing editor, 3D rotation gizmos | legacy `VideoOverlayWidget` (see G10) |
 | Spell checker (ID/EN), Styling Assistant | previous roadmap |
+| Preview playback resolution downscale (`Full / 1/2 / 1/4`) for 4K media on lower-spec hardware | G6 manual friction #1 |
+| YouTube-style quick-add subtitle up to playhead (snap start to previous line end when gap `<= 2 × defaultDurationMs` / ~6 s, else default duration) | G6 manual friction #3 |
+| High-zoom on-demand viewport STFT spectrogram rendering from `scrubPcm16` (replacing stretched 100 col/s bitmap tiles) | G6 manual friction #10b (see G3 out-of-scope) |
+| Formatted typography icons/glyphs for `Bold` / `Italic` / `Underline` / `Strikethrough` toggles | G6 manual friction (input for **G8** Look System rebuild) |
 
 ---
 

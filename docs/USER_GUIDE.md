@@ -104,7 +104,7 @@ Choose between **Premiere Pro (Default)** and **Aegisub Classic** (`src/ui/app/K
 ### Live-Cut, Editing & Markers
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+K` / `Ctrl+Shift+K` | Split targeted (`[T]`) unlocked tracks at playhead (or followed/active clip) / Split all unlocked tracks at playhead |
+| `Ctrl+K` / `Ctrl+Shift+K` | Split pinned track (if a track header is pinned) or targeted (`[T]`) unlocked tracks at playhead / Split all unlocked tracks at playhead |
 | `Q` or `[` | Trim Start to playhead (and trim overlapping predecessor) |
 | `W` or `]` | Trim End to playhead (discard tail) |
 | `Ctrl+I` / `Ctrl+Shift+I` | Insert Subtitle at Playhead / Insert After Selected |
@@ -151,9 +151,10 @@ When any Visual Typesetting tool is active in the Program Monitor (and not typin
 ## 3. Timeline & Audio Waveform Editing
 
 - **Multi-Layer & Overlap Sub-Lanes**: Subtitles are organized by ASS `Layer`. Overlapping clips on the same ASS layer automatically expand into clean non-overlapping visual sub-lanes without altering their ASS layer numbers.
-- **Track Headers**: Click a track label (`S1 L0`, `S2 L1`, …) to pin **Follow** to that track (click again to reset to default), toggle `[T]` Target (for `Ctrl+K`), `[L]` Lock, `[V]` Visibility, add empty tracks, or right-click to select all clips on a layer or delete empty tracks.
+- **Track Headers**: Click a track label (`S1 L0`, `S2 L1`, …) to pin **Follow** and `Ctrl+K` exclusively to that track (click again to clear the pin), toggle `[S]` Solo, `[M]` Mute, `[L]` Lock/Sync-Lock, `[T]` Target (for `Ctrl+K`), `[V]` Visibility (hover any toggle for its tooltip), add empty tracks, or right-click to select all clips on a layer or delete empty tracks.
+- **Snapping & Playhead Scrubbing**: Dragging the playhead on the ruler, `V1`, or `A1` scrubs smoothly without snapping by default; hold `Shift` while scrubbing to snap the playhead to clip edges, markers, and keyframes. While dragging clips or markers, hold `Shift` to temporarily invert the **Snap** (`S`) toggle.
 - **Timeline Tool Strip & Tools Panel**: The Timeline header includes a 9-tool strip (secondary trim tools collapse into a menu at narrow widths), and **Window → Tools** opens a dockable 14-tool palette covering both timeline and visual tools:
-  - **Select (`V`)**: Move clips across time and ASS layers, trim single or multi-selected clip edges, `Alt+Drag` to duplicate, or drag empty subtitle space for marquee multi-selection.
+  - **Select (`V`)**: Move clips across time and ASS layers, trim single or multi-selected clip edges, `Alt+Drag` to duplicate (leaves a dashed ghost outline at the source position with a `+` badge on the copy), or drag empty subtitle space for marquee multi-selection.
   - **Track Select Forward (`A`) & Track Select Backward (`Shift+A`)**: Click a clip to select it and all downstream (`A`) or upstream (`Shift+A`) clips across unlocked tracks (`Shift+Click` restricts to a single layer; `Alt+Click` temporarily flips direction).
   - **Ripple Edit (`B`)**: Drag a clip edge to trim it while automatically shifting downstream unlocked clips without gaps or overlaps (yellow preview + live delta HUD).
   - **Rolling Edit (`N`)**: Drag the shared boundary between two adjacent subtitles simultaneously without introducing gaps.
