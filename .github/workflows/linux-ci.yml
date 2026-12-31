@@ -30,6 +30,7 @@ jobs:
             libgl1-mesa-dev \
             libass-dev \
             libmpv-dev \
+            ffmpeg \
             libavformat-dev \
             libavcodec-dev \
             libavutil-dev \
@@ -52,7 +53,7 @@ jobs:
       - name: Run clang-tidy
         run: |
           set -euo pipefail
-          printf '%s\0' src/core/*.cpp src/media/*.cpp src/automation/*.cpp src/ui/*/*.cpp \
+          printf '%s\0' src/main.cpp src/cli/main.cpp src/core/*.cpp src/media/*.cpp src/automation/*.cpp src/ui/*/*.cpp \
             | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p build/linux-debug
 
   linux-asan:
@@ -76,6 +77,7 @@ jobs:
             libgl1-mesa-dev \
             libass-dev \
             libmpv-dev \
+            ffmpeg \
             libavformat-dev \
             libavcodec-dev \
             libavutil-dev \
