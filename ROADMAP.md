@@ -23,6 +23,13 @@ This is the only section the executor updates routinely. Change a row only when 
 | G4 | `.takari` Project v1 | BLOCKED by G3 | — |
 | G5 | Translate Loop | BLOCKED by G4 | — |
 | G6 | Golden Workflow E2E | BLOCKED by G5 | — |
+| **Phase 2 — Look** | | | |
+| G7 | Target Model & Capability Guard | BLOCKED by G6 | — |
+| G8 | Look System (presets + FX stack) | BLOCKED by G7 | — |
+| G9 | Karaoke Rebuild | BLOCKED by G8 | — |
+| G10 | Typesetting Rebuild | BLOCKED by G9 | — |
+| G11 | Lua as Effect Engine | BLOCKED by G10 | — |
+| G12 | Look Golden E2E (MV `.ytt` + fansub `.ass`) | BLOCKED by G11 | — |
 
 ---
 
@@ -67,6 +74,11 @@ Between 2026-12-28 and 2026-12-30 the codebase grew to about 64k LOC over 89 com
 | D5 | **The gated keymap is Premiere Default.** Aegisub Classic remains available and must not crash, but it is not required to meet the gate budgets. |
 | D6 | **Features outside the golden workflow are Frozen, not deleted** (§3.2). |
 | D7 | **Verification first.** Nothing moves until the code builds and tests run on the development machine (G0). |
+| D8 | **Two primary users, served in two phases.** Phase 1 (G0–G6) builds the editing foundation for the fansub/film subtitler (D1). Phase 2 (G7–G12) adds the **look**: karaoke, effects, typesetting, and `.ytt`. It serves the **MV lyric creator** (for example Vocaloid/J-pop MVs on YouTube) and the general fansubber equally. Phase 2 does not start before G6 closes. |
+| D9 | **Author once, compile to targets.** Looks (styles, effects, karaoke, positioning) are stored target-neutrally in `.takari` and compiled to each output: `.ass` with full fidelity through libass, and `.ytt`/srv3 as a declared approximation. Every effect declares a per-target capability: *Supported*, *Approximated*, or *Unsupported*. ASS and YTT support are built **together, feature by feature**. |
+| D10 | **One Look system replaces four tangled ones.** The current Effect Controls/keyframes, visual typesetting gizmos, Karaoke Studio/FX, and Lua Studio/Visual Lua Builder are **rebuilt** as one system in G8–G11, not repaired. |
+| D11 | **Aegisub Automation 4 compatibility is kept.** The existing LuaJIT runtime (`src/automation/`, covered by tests) stays and becomes the engine under the Look system (G11). Lua Studio and the Visual Lua Builder are rebuilt or removed. |
+| D12 | **Replace, then remove.** A legacy panel stays Frozen until its replacement passes its gate. It is then removed, with the user confirming **each panel individually**. |
 
 ### 2.1 Keystroke budget (the QoL contract)
 An **overhead action** is any key press or mouse click that is not typing subtitle text characters. Budgets are per subtitle line, measured in automated tests that count injected input events. Reference targets come from Aegisub's default hotkeys (`refs/Aegisub-master/src/libresrc/default_hotkey.json`) and commands.
@@ -88,17 +100,20 @@ Text focus must never trigger single-letter shortcuts. Typing `q` in the editor 
 Lossless ASS/SSA I/O, the subtitle grid, the timeline (as a navigation and editing surface), the text editor, video preview with live subtitles, the audio waveform, the undo stack, timing commands, the `.takari` project, translation mode, `.ass` export, and softsub MKV mux (needed by G6).
 
 ### 3.2 Frozen (exists, reachable, not developed)
-Allowed changes are limited to rule 1.2.2. Frozen features thaw one at a time **after G6**, through the Promotion Checklist (§6).
+Allowed changes are limited to rule 1.2.2. Features listed below as *Replaced in* are rebuilt by that Phase 2 gate, and their legacy code is removed afterwards (D12). All other Frozen features thaw one at a time **after G6**, through the Promotion Checklist (§6).
 
-| Area | Main locations (baseline) |
-|---|---|
-| Karaoke Studio, Tap-to-Syllable, Fansub Karaoke FX | `src/core/KaraokeEngine.*`, `src/core/KaraokeFxEngine.*`, `src/ui/app/MainWindowKaraoke.cpp`, Karaoke workbench panels |
-| Audio & Sync Workbench extras (word-sync, furigana, vocal EQ, analyzers) | `src/ui/panels/AudioSyncWorkbenchPanel.*`, `src/core/AudioSyncAnalyzer.*` |
-| Lua Studio, Visual Lua Builder, Lua Library, Automation 4 runtime | `src/automation/*`, `src/ui/panels/LuaStudioPanel.*`, `src/ui/panels/VisualLuaBuilderWidget.*`, `src/ui/widgets/LuaCodeEditor.*` |
-| Visual typesetting gizmos, Effect Controls keyframes, vector clip, 3D rotation | `src/ui/widgets/VideoOverlayWidget.*`, `src/ui/panels/EffectControls*`, `src/core/KeyframeEngine.*` |
-| QC Auditor, Export Hub, hardsub/GPU encoders, `.ytt`/other format exporters | `src/core/QcAnalyzer.*`, `src/ui/panels/ExportHubPanel.*`, `src/ui/dialogs/VideoExportDialog.*`, `src/core/SubtitleFormats.*` |
-| Command Palette, SubtitleDiff, BatchReplace, ExportFilterPipeline, scene detect, `takari-cli` | various (see `git show 3bb542c 9a02517 --stat`) |
-| Aegisub Classic keymap profile | `src/ui/app/KeymapRegistry.*` |
+| Area | Main locations (baseline) | Replaced in |
+|---|---|---|
+| Karaoke Studio, Tap-to-Syllable, Fansub Karaoke FX | `src/core/KaraokeEngine.*`, `src/core/KaraokeFxEngine.*`, `src/ui/app/MainWindowKaraoke.cpp`, Karaoke workbench panels | G9 |
+| Audio & Sync Workbench extras (word-sync, furigana, vocal EQ, analyzers) | `src/ui/panels/AudioSyncWorkbenchPanel.*`, `src/core/AudioSyncAnalyzer.*` | G9 (karaoke-related parts); the rest stays Frozen |
+| Lua Studio, Visual Lua Builder, Lua Library | `src/ui/panels/LuaStudioPanel.*`, `src/ui/panels/VisualLuaBuilderWidget.*`, `src/ui/widgets/LuaCodeEditor.*`, `src/automation/VisualLuaRecipe.*` | G11 |
+| Automation 4 runtime | `src/automation/*` (except `VisualLuaRecipe.*`) | Kept (D11); integrated in G11 |
+| Visual typesetting gizmos, vector clip, 3D rotation | `src/ui/widgets/VideoOverlayWidget.*` | G10 |
+| Effect Controls, keyframes, sign/title presets | `src/ui/panels/EffectControls*`, `src/core/KeyframeEngine.*`, sign presets in `src/core/KaraokeFxEngine.*` | G8 |
+| `.ytt`/srv3 exporter | `src/core/SubtitleFormats.*` | G7 |
+| QC Auditor, Export Hub, hardsub/GPU encoders, other format exporters | `src/core/QcAnalyzer.*`, `src/ui/panels/ExportHubPanel.*`, `src/ui/dialogs/VideoExportDialog.*`, `src/core/SubtitleFormats.*` | — |
+| Command Palette, SubtitleDiff, BatchReplace, ExportFilterPipeline, scene detect, `takari-cli` | various (see `git show 3bb542c 9a02517 --stat`) | — |
+| Aegisub Classic keymap profile | `src/ui/app/KeymapRegistry.*` | — |
 
 > [!NOTE]
 > Softsub MKV mux in `VideoExportDialog` is **Core**, because G6 uses it. All other options in that dialog remain Frozen.
@@ -358,7 +373,89 @@ Every gate uses the same structure: **Goal**, **Current state**, **Tasks**, **Ac
 
 **Exit criteria:** E2E is green locally and in CI (`windows-ucrt64`, plus Linux and ASan where available). The user signs off on the manual friction list.
 
-**After G6:** Frozen features may be promoted one at a time through §6.
+**After G6:** Phase 2 (G7–G12) starts. Frozen features that are not replaced by Phase 2 may be promoted one at a time through §6.
+
+---
+
+## Phase 2 — Look (G7–G12)
+
+> [!IMPORTANT]
+> The Phase 2 gates are written at **direction level**. Before a Phase 2 gate starts, the executor expands it to the full Phase 1 structure (adding "Current state" grounded in code at that time, detailed tasks, and budgets), and **the user approves the expansion**. Do not start coding a Phase 2 gate from this summary alone.
+
+### Phase 2 architecture (applies to G7–G12)
+- **Look model:** target-neutral data stored in `.takari` (schema v2, introduced in G8). It holds style presets, a per-line non-destructive effect stack, karaoke syllable timing, and position/transform data. `AssDocument` remains the compiled ASS representation.
+- **Compilers:** `Look → .ass` (full fidelity) and `Look → .ytt` (approximation). Both live in pure `src/core/` (no Qt) and are deterministic, so the same input always produces the same bytes.
+- **Capability declarations:** every effect, style property, and transform declares `{ass: Supported|Approximated|Unsupported, ytt: …}`. The UI shows the active target's capability on each control. Export runs a **pre-flight report** that lists every Approximated or Unsupported use, with line numbers.
+- **Preview modes:** *ASS* (libass, exact) and *YouTube approximation* (the `.ytt` compiler output rendered back through the same pipeline). The YouTube approximation is labeled as an approximation: YouTube's own web and mobile players differ, and srv3/`.ytt` is undocumented and can change.
+- **Direct ASS Mode:** Look features need Project Mode. Using one in Direct ASS Mode prompts the user to save as `.takari`; there is no silent comment-metadata smuggling.
+
+### G7 — Target Model & Capability Guard
+- **Goal:** the target concept and the capability guard exist end to end, and the `.ytt` exporter becomes a real compiler for basic looks.
+- **Scope:**
+  - an active-target switch (ASS / YTT) per project;
+  - the capability registry;
+  - a pre-flight report on export;
+  - a `.ytt` compiler covering style pens (font from YouTube's safe list, colors, opacity, edge type), per-line position (`\pos` → `<wp ap/ah/av>`), inline pen changes, and ruby/furigana;
+  - a mapping table from fonts to YouTube's safe list.
+- **Current state to verify:** the `.ytt` export in `src/core/SubtitleFormats.cpp` emits style-level pens and `\an`-based window positions only.
+- **Exit:** golden-file tests for `.ytt` output; pre-flight report tests; ASS output unchanged for existing fixtures.
+
+### G8 — Look System (Presets + Effect Stack)
+- **Goal:** one panel replaces Effect Controls and its keyframe UI. A user applies and tweaks looks with presets and sliders, non-destructively, per line or selection, while seeing per-target capability.
+- **Scope:**
+  - `.takari` schema v2 (migration from v1 tested);
+  - a style/preset library;
+  - a per-line effect stack (fade, color, border/shadow/glow, motion/position keyframes, sign presets);
+  - compilation to both targets;
+  - a library of built-in looks.
+- **Replaces:** Effect Controls panels, the keyframe UI, and the sign/title presets (§3.2). Legacy removal follows D12.
+- **Exit:** byte-identical compile tests per target; schema v1→v2 migration tests; G1 same-result rule holds (the panel uses the shared selection and dispatcher); G6 E2E still green.
+
+### G9 — Karaoke Rebuild
+- **Goal:** syllable timing is part of the G3 timing loop (same keys, same waveform), and karaoke *appearance* is a set of Look effects that compile to `\k`/`\kf`/`\ko` plus effect layers in `.ass`, and to slice-based karaoke in `.ytt`.
+- **Scope:**
+  - split a line into syllables (reuse the tested logic in `KaraokeEngine` where it fits);
+  - tap or mark syllable boundaries within the timing loop;
+  - karaoke looks (wipe, color sweep, pop, glow) with capability declarations;
+  - `.ytt` slice compilation with a configurable slice granularity.
+- **Replaces:** Karaoke Studio, the Tap UI, Fansub Karaoke FX, and the karaoke parts of the Audio & Sync Workbench.
+- **Budget:** syllable timing for a line of N syllables needs ≤ N + 1 overhead actions (one per boundary plus commit). Verified by an injected-input test.
+- **Exit:** compile tests for both targets; budget test; G6 E2E still green.
+
+### G10 — Typesetting Rebuild
+- **Goal:** on-video tools (move, rotate/origin, scale, clip) write into the Look model, show per-target capability, and use the shared selection.
+- **Scope:**
+  - the gizmo set needed for signs (position, move path, rotation + origin, scale, rectangular clip);
+  - keyboard nudge;
+  - snapping;
+  - robust drag commit/cancel (one undo step per drag).
+- **Replaces:** the legacy `VideoOverlayWidget` gizmos. Vector clip and 3D rotation stay Parked unless the expanded gate includes them.
+- **Exit:** headless interaction tests (drag, nudge, cancel, undo); compile tests for both targets.
+
+### G11 — Lua as Effect Engine
+- **Goal:** the existing Automation 4 runtime keeps running Aegisub scripts (macros, `kara-templater`, `karaskel`) and also powers **custom effects** that plug into the G8 effect stack, with parameters exposed as sliders.
+- **Scope:**
+  - an effect-plugin contract (parameters, capability declaration, deterministic output);
+  - running community Aegisub scripts from a minimal script manager;
+  - a minimal script editor for authors (open, edit, run, see errors with tracebacks).
+- **Replaces:** Lua Studio, the Visual Lua Builder (`VisualLuaRecipe`), and the Lua Library UI.
+- **Exit:** all existing `test_automation` tests stay green; `kara-templater` runs on a reference karaoke script; effect-plugin compile tests for both targets.
+
+### G12 — Look Golden E2E
+- **Goal:** prove both Phase 2 users' workflows end to end.
+- **MV `.ytt` workflow:**
+  1. import lyrics from `.txt`;
+  2. time the lines (G3);
+  3. time the syllables (G9);
+  4. apply a karaoke look and positions;
+  5. pass pre-flight;
+  6. export `.ytt` and compare it against golden files.
+- **Fansub `.ass` workflow:**
+  1. take a timed and translated script (G6);
+  2. add an OP karaoke look and two typeset signs;
+  3. export `.ass` and softsub-mux.
+- **Manual:** the user builds one real MV `.ytt` and uploads it to YouTube. They check web and mobile playback and record the differences. Each difference becomes a fix inside G7–G11 scope or a known-limitation entry in the docs.
+- **Exit:** both E2E tests are green in CI, and the user signs off.
 
 ---
 
@@ -369,10 +466,11 @@ Add entries freely. Do **not** implement them. The source documents for the exis
 | Idea | Source |
 |---|---|
 | Persona profiles (Broadcast/Film, Fansub/Karaoke, Creator/YouTube) as defaults over one engine | `06-ux-subtitling-film-anime-youtube.md` |
-| Target Compatibility Mode + capability guard for `.ytt` vs full ASS, pre-flight loss report | `07-ux-typesetting-ass-vs-ytt.md` |
-| Split "Effects & FX" (non-coder) from "Lua Studio" (author IDE) | `08-ux-lua-author-vs-applier.md` |
+| Target Compatibility Mode + capability guard for `.ytt` vs full ASS, pre-flight loss report | **Scheduled in G7** (`07-ux-typesetting-ass-vs-ytt.md`) |
+| Split "Effects & FX" (non-coder) from "Lua Studio" (author IDE) | **Scheduled in G8/G11** (`08-ux-lua-author-vs-applier.md`) |
 | Pre-flight degradation matrix, multi-target delivery packages | `09-ux-export-delivery.md` |
-| `.takari` v2: multi-point Bezier curves, non-destructive FX stack, `.takaripkg` bundle, `{takari:kf:...}` migration | `10-rfc-takari-project-format.md` |
+| `.takari` v2 extras: multi-point Bezier curves, `.takaripkg` bundle, `{takari:kf:...}` migration (the non-destructive FX stack itself is **scheduled in G8**) | `10-rfc-takari-project-format.md` |
+| Vector clip / `\p1` drawing editor, 3D rotation gizmos | legacy `VideoOverlayWidget` (see G10) |
 | Spell checker (ID/EN), Styling Assistant | previous roadmap |
 
 ---
