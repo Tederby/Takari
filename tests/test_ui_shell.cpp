@@ -2,6 +2,7 @@
 #include "automation/VisualLuaRecipe.hpp"
 #include "core/AssDocument.hpp"
 #include "core/FrameTimeIndex.hpp"
+#include "media/MkvSubtitleExtractor.hpp"
 #include "ui/app/MainWindow.hpp"
 #include "ui/dialogs/StyleManagerDialog.hpp"
 #include "ui/dialogs/VideoExportDialog.hpp"
@@ -10,16 +11,20 @@
 #include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
 #include <cmath>
+#include <cstdint>
 
 using namespace aegicut::ui;
 using namespace aegicut::core;
@@ -3459,6 +3464,434 @@ private slots:
         QTest::keyClick(editor, Qt::Key_Return);
         QCoreApplication::processEvents();
         QCOMPARE(win.selectionModel()->activeRow(), 2);
+    }
+
+    void testG6GoldenWorkflow300LinesGridAndTimeline() {
+        constexpr int kLines = 300;
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QVERIFY(QDir(tempDir.path()).mkpath(QStringLiteral("media")));
+        QVERIFY(QDir(tempDir.path()).mkpath(QStringLiteral("projects")));
+        QVERIFY(QDir(tempDir.path()).mkpath(QStringLiteral("exports")));
+
+        // Generate synthetic PCM WAV media at test time (no committed binaries)
+        const QString synthWavPath = tempDir.filePath(QStringLiteral("media/synthetic_g6.wav"));
+        {
+            constexpr uint32_t kSampleRate = 8000U;
+            constexpr uint16_t kChannels = 1U;
+            constexpr uint16_t kBitsPerSample = 16U;
+            constexpr uint32_t kDurationSec = 2U;
+            const uint32_t numSamples = kSampleRate * kDurationSec;
+            const uint32_t dataBytes = numSamples * static_cast<uint32_t>(kChannels) * (static_cast<uint32_t>(kBitsPerSample) / 8U);
+            const uint32_t riffSize = 36U + dataBytes;
+            const uint32_t byteRate = kSampleRate * static_cast<uint32_t>(kChannels) * (static_cast<uint32_t>(kBitsPerSample) / 8U);
+            const uint16_t blockAlign = static_cast<uint16_t>(kChannels * (kBitsPerSample / 8U));
+
+            QByteArray wav;
+            wav.reserve(static_cast<qsizetype>(44U + dataBytes));
+            auto appendU16 = [&wav](uint16_t v) {
+                wav.append(static_cast<char>(v & 0xFFU));
+                wav.append(static_cast<char>((v >> 8U) & 0xFFU));
+            };
+            auto appendU32 = [&wav](uint32_t v) {
+                wav.append(static_cast<char>(v & 0xFFU));
+                wav.append(static_cast<char>((v >> 8U) & 0xFFU));
+                wav.append(static_cast<char>((v >> 16U) & 0xFFU));
+                wav.append(static_cast<char>((v >> 24U) & 0xFFU));
+            };
+
+            wav.append("RIFF", 4);
+            appendU32(riffSize);
+            wav.append("WAVE", 4);
+            wav.append("fmt ", 4);
+            appendU32(16U);
+            appendU16(1U); // PCM
+            appendU16(kChannels);
+            appendU32(kSampleRate);
+            appendU32(byteRate);
+            appendU16(blockAlign);
+            appendU16(kBitsPerSample);
+            wav.append("data", 4);
+            appendU32(dataBytes);
+            wav.append(QByteArray(static_cast<qsizetype>(dataBytes), '\0'));
+
+            QFile f(synthWavPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(wav), wav.size());
+            f.close();
+        }
+
+        auto runFullSurfacePass = [&](bool gridOnly, std::string& exportedAssOut) {
+            const QString tag = gridOnly ? QStringLiteral("grid") : QStringLiteral("timeline");
+            const QString projPath = tempDir.filePath(QStringLiteral("projects/golden_%1.takari").arg(tag));
+            const QString assPath = tempDir.filePath(QStringLiteral("exports/golden_%1.ass").arg(tag));
+
+            MainWindow win;
+            win.show();
+
+            // Start from a blank Project Mode session (0 events) linked to synthetic media
+            QCOMPARE(win.documentMode(), DocumentMode::Project);
+            AssDocument blankDoc = AssDocument::createDefault();
+            while (blankDoc.eventCount() > 0) {
+                blankDoc.removeEvent(0);
+            }
+            win.model()->setDocument(blankDoc);
+            win.undoStack()->clear();
+            QVERIFY(win.openMediaFile(synthWavPath));
+            win.setPlayheadMs(1000);
+
+            auto* gridDock = win.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"));
+            auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("TimelineDock"));
+            QVERIFY(gridDock != nullptr);
+            QVERIFY(timelineDock != nullptr);
+
+            QWidget* surface = nullptr;
+            if (gridOnly) {
+                timelineDock->hide();
+                gridDock->show();
+                surface = win.subtitleGrid();
+            } else {
+                gridDock->hide();
+                timelineDock->show();
+                surface = win.timeline()->canvas();
+            }
+            surface->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            // 1. Transcribe 300 lines (G2, budget <= 1 overhead action per line)
+            int transcribeOverhead = 0;
+            QTest::keyClick(surface, Qt::Key_I, Qt::ControlModifier);
+            ++transcribeOverhead;
+            QCoreApplication::processEvents();
+            QCOMPARE(win.model()->rowCount(), 1);
+            QCOMPARE(win.selectionModel()->activeRow(), 0);
+
+            QPlainTextEdit* editor = win.rawAssEditor()->activeTextEdit();
+            QVERIFY(editor != nullptr);
+            for (int i = 0; i < kLines; ++i) {
+                QVERIFY(win.rawAssEditor()->isMainTextEditor(QApplication::focusWidget()));
+                QTest::keyClicks(editor, QStringLiteral("Src %1").arg(i + 1));
+                if (i + 1 < kLines) {
+                    QTest::keyClick(editor, Qt::Key_Return);
+                    ++transcribeOverhead;
+                }
+            }
+            QCoreApplication::processEvents();
+
+            QCOMPARE(win.model()->rowCount(), kLines);
+            QVERIFY2(
+                transcribeOverhead <= kLines,
+                qPrintable(QStringLiteral("%1 transcribe overhead %2 > %3").arg(tag).arg(transcribeOverhead).arg(kLines))
+            );
+
+            // Re-listen check while editor still has text focus (1 action, preserves focus & text)
+            const QString lastSrcText = editor->toPlainText();
+            QTest::keyClick(editor, Qt::Key_F5);
+            QCoreApplication::processEvents();
+            QCOMPARE(editor->toPlainText(), lastSrcText);
+            QVERIFY(win.rawAssEditor()->isMainTextEditor(QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget()));
+
+            // 2. Time 300 lines (G3, budget <= 3 overhead actions per line)
+            win.selectRow(0);
+            surface->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int timingOverhead = 0;
+            for (int i = 0; i < kLines; ++i) {
+                const int64_t startMs = static_cast<int64_t>(i) * 2000 + 500;
+                const int64_t endMs = startMs + 1600;
+                win.setPlayheadMs(startMs);
+                QTest::keyClick(surface, Qt::Key_3, Qt::ControlModifier);
+                ++timingOverhead;
+                win.setPlayheadMs(endMs);
+                QTest::keyClick(surface, Qt::Key_4, Qt::ControlModifier);
+                ++timingOverhead;
+                if (i + 1 < kLines) {
+                    QTest::keyClick(surface, Qt::Key_G);
+                    ++timingOverhead;
+                }
+            }
+            QCoreApplication::processEvents();
+
+            QVERIFY2(
+                timingOverhead <= kLines * 3,
+                qPrintable(QStringLiteral("%1 timing overhead %2 > %3").arg(tag).arg(timingOverhead).arg(kLines * 3))
+            );
+            QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), int64_t{500});
+            QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), int64_t{2100});
+            QCOMPARE(win.model()->eventAt(kLines - 1)->start.milliseconds(), int64_t{static_cast<int64_t>(kLines - 1) * 2000 + 500});
+            QCOMPARE(win.model()->eventAt(kLines - 1)->end.milliseconds(), int64_t{static_cast<int64_t>(kLines - 1) * 2000 + 2100});
+
+            // Add markers so project persistence covers markers + media + references together
+            win.timeline()->addMarkerAt(500, QStringLiteral("Intro"));
+            win.timeline()->addMarkerAt(300500, QStringLiteral("Midpoint"));
+
+            const AssDocument timedSnapshot = win.model()->document();
+
+            // 3. Translate 300 lines (G5, budget <= 1 overhead action per line, non-Text immutable)
+            win.selectRow(0);
+            win.setTranslationMode(true);
+            QCoreApplication::processEvents();
+            QVERIFY(win.isTranslationMode());
+            QVERIFY(win.rawAssEditor()->translationReferencePanel()->isVisible());
+
+            editor = win.rawAssEditor()->activeTextEdit();
+            QVERIFY(editor != nullptr);
+            int translateOverhead = 0;
+            for (int i = 0; i < kLines; ++i) {
+                QCOMPARE(win.selectionModel()->activeRow(), i);
+                if (i == 0 || i == kLines / 2 || i == kLines - 1) {
+                    QCOMPARE(
+                        win.rawAssEditor()->originalReferenceEdit()->toPlainText(),
+                        QStringLiteral("Src %1").arg(i + 1)
+                    );
+                }
+                QTest::keyClicks(editor, QStringLiteral("Tr %1").arg(i + 1));
+                if (i == kLines / 2) {
+                    // Focus-safe re-listen during translation (1 action)
+                    const QString midText = editor->toPlainText();
+                    QTest::keyClick(editor, Qt::Key_F5);
+                    QCOMPARE(editor->toPlainText(), midText);
+                    QVERIFY(win.rawAssEditor()->isMainTextEditor(QApplication::focusWidget() ? QApplication::focusWidget() : win.focusWidget()));
+                }
+                QTest::keyClick(editor, Qt::Key_Return);
+                ++translateOverhead;
+            }
+            QCoreApplication::processEvents();
+
+            QVERIFY2(
+                translateOverhead <= kLines,
+                qPrintable(QStringLiteral("%1 translate overhead %2 > %3").arg(tag).arg(translateOverhead).arg(kLines))
+            );
+            const auto& translatedDoc = win.model()->document();
+            QCOMPARE(translatedDoc.eventCount(), static_cast<size_t>(kLines));
+            for (size_t i = 0; i < static_cast<size_t>(kLines); ++i) {
+                const auto& beforeEv = timedSnapshot.eventAt(i);
+                const auto& afterEv = translatedDoc.eventAt(i);
+                QCOMPARE(afterEv.type, beforeEv.type);
+                QCOMPARE(afterEv.layer, beforeEv.layer);
+                QCOMPARE(afterEv.start.milliseconds(), beforeEv.start.milliseconds());
+                QCOMPARE(afterEv.end.milliseconds(), beforeEv.end.milliseconds());
+                QCOMPARE(afterEv.style, beforeEv.style);
+                QCOMPARE(afterEv.actor, beforeEv.actor);
+                QCOMPARE(afterEv.marginL, beforeEv.marginL);
+                QCOMPARE(afterEv.marginR, beforeEv.marginR);
+                QCOMPARE(afterEv.marginV, beforeEv.marginV);
+                QCOMPARE(afterEv.effect, beforeEv.effect);
+                QCOMPARE(afterEv.text, std::string("Tr ") + std::to_string(i + 1));
+            }
+
+            // 4. Save .takari project (G4) & export .ass without leaving Project Mode
+            QVERIFY(win.saveFile(projPath));
+            QVERIFY(!win.hasUnsavedChanges());
+            QVERIFY(win.exportAssFile(assPath));
+            QCOMPARE(win.documentMode(), DocumentMode::Project);
+
+            QFile assFile(assPath);
+            QVERIFY(assFile.open(QIODevice::ReadOnly));
+            exportedAssOut = assFile.readAll().toStdString();
+            assFile.close();
+            QCOMPARE(exportedAssOut, translatedDoc.serialize());
+
+            // 5. Reopen .takari in a fresh MainWindow and verify full state & 300 reference entries
+            MainWindow reopened;
+            reopened.show();
+            QVERIFY(reopened.openFile(projPath));
+            QCOMPARE(reopened.documentMode(), DocumentMode::Project);
+            QCOMPARE(reopened.model()->rowCount(), kLines);
+            QVERIFY(!reopened.model()->hasReferenceIdentityWarning());
+            QCOMPARE(reopened.timeline()->markers().size(), size_t{2});
+            QCOMPARE(reopened.timeline()->markers()[0].label, QStringLiteral("Intro"));
+            QCOMPARE(reopened.timeline()->markers()[1].label, QStringLiteral("Midpoint"));
+            QCOMPARE(QFileInfo(reopened.currentMediaPath()).absoluteFilePath(), QFileInfo(synthWavPath).absoluteFilePath());
+            QCOMPARE(reopened.model()->document().serialize(), exportedAssOut);
+
+            reopened.setTranslationMode(true);
+            for (const int idx : {0, kLines / 2, kLines - 1}) {
+                reopened.selectRow(idx);
+                QCoreApplication::processEvents();
+                QCOMPARE(reopened.model()->eventAt(idx)->text, std::string("Tr ") + std::to_string(idx + 1));
+                QCOMPARE(
+                    reopened.rawAssEditor()->originalReferenceEdit()->toPlainText(),
+                    QStringLiteral("Src %1").arg(idx + 1)
+                );
+            }
+        };
+
+        std::string gridAss;
+        std::string timelineAss;
+        runFullSurfacePass(true, gridAss);
+        runFullSurfacePass(false, timelineAss);
+        QVERIFY(!gridAss.empty());
+        QCOMPARE(gridAss, timelineAss);
+
+        // 6. Verify 300-line continuous timing budget (<= 2 overhead actions/line = <= 600) on both surfaces
+        {
+            // Grid-only continuous (Ctrl+3 once, then Ctrl+4 + G per line on untimed lines)
+            MainWindow winGrid;
+            winGrid.show();
+            winGrid.findChild<QDockWidget*>(QStringLiteral("TimelineDock"))->hide();
+            winGrid.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"))->show();
+            AssDocument untimed = AssDocument::createDefault();
+            while (untimed.eventCount() > 0) untimed.removeEvent(0);
+            for (int i = 0; i < kLines; ++i) {
+                AssEvent ev;
+                ev.start = AssTime(0);
+                ev.end = AssTime(0);
+                ev.style = "Default";
+                ev.text = "Cont " + std::to_string(i + 1);
+                untimed.insertEvent(untimed.eventCount(), ev);
+            }
+            winGrid.model()->setDocument(untimed);
+            winGrid.selectRow(0);
+            winGrid.subtitleGrid()->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int gridContOverhead = 0;
+            winGrid.setPlayheadMs(1000);
+            QTest::keyClick(winGrid.subtitleGrid(), Qt::Key_3, Qt::ControlModifier);
+            ++gridContOverhead;
+            for (int i = 0; i < kLines; ++i) {
+                winGrid.setPlayheadMs(1000 + static_cast<int64_t>(i + 1) * 1500);
+                QTest::keyClick(winGrid.subtitleGrid(), Qt::Key_4, Qt::ControlModifier);
+                ++gridContOverhead;
+                if (i + 1 < kLines) {
+                    QTest::keyClick(winGrid.subtitleGrid(), Qt::Key_G);
+                    ++gridContOverhead;
+                }
+            }
+            QVERIFY2(
+                gridContOverhead <= kLines * 2,
+                qPrintable(QStringLiteral("Grid continuous 300-line overhead %1 > %2").arg(gridContOverhead).arg(kLines * 2))
+            );
+            QCOMPARE(winGrid.model()->eventAt(kLines - 1)->end.milliseconds(), int64_t{1000 + static_cast<int64_t>(kLines) * 1500});
+
+            // Timeline-only continuous Live-Cut (Ctrl+K per boundary + W at end)
+            MainWindow winTl;
+            winTl.show();
+            winTl.findChild<QDockWidget*>(QStringLiteral("SubtitleGridDock"))->hide();
+            winTl.findChild<QDockWidget*>(QStringLiteral("TimelineDock"))->show();
+            AssDocument stretchedDoc = AssDocument::createDefault();
+            while (stretchedDoc.eventCount() > 0) stretchedDoc.removeEvent(0);
+            AssEvent stretched;
+            stretched.start = AssTime(1000);
+            stretched.end = AssTime(500000);
+            stretched.style = "Default";
+            stretched.text = "LiveCut";
+            stretchedDoc.insertEvent(0, stretched);
+            winTl.model()->setDocument(stretchedDoc);
+            winTl.selectRow(0);
+            winTl.timeline()->canvas()->setFocus(Qt::OtherFocusReason);
+            QCoreApplication::processEvents();
+
+            int tlContOverhead = 0;
+            for (int i = 0; i < kLines; ++i) {
+                winTl.setPlayheadMs(1000 + static_cast<int64_t>(i + 1) * 1500);
+                if (i + 1 < kLines) {
+                    QTest::keyClick(winTl.timeline()->canvas(), Qt::Key_K, Qt::ControlModifier);
+                } else {
+                    QTest::keyClick(winTl.timeline()->canvas(), Qt::Key_W);
+                }
+                ++tlContOverhead;
+            }
+            QVERIFY2(
+                tlContOverhead <= kLines * 2,
+                qPrintable(QStringLiteral("Timeline Live-Cut 300-line overhead %1 > %2").arg(tlContOverhead).arg(kLines * 2))
+            );
+            QCOMPARE(winTl.model()->rowCount(), kLines);
+            QCOMPARE(winTl.model()->eventAt(kLines - 1)->end.milliseconds(), int64_t{1000 + static_cast<int64_t>(kLines) * 1500});
+        }
+    }
+
+    void testG6SoftsubMkvMuxIfFfmpegAvailable() {
+        const QString ffmpegExe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        if (ffmpegExe.isEmpty()) {
+            QSKIP("FFmpeg CLI not found on PATH; marking G6 softsub MKV mux step skipped.");
+        }
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString srcMkv = tempDir.filePath(QStringLiteral("synthetic_source.mkv"));
+        const QString exportedAss = tempDir.filePath(QStringLiteral("golden_300.ass"));
+        const QString muxedMkv = tempDir.filePath(QStringLiteral("golden_softsub.mkv"));
+
+        // 1. Generate tiny synthetic video+audio MKV at test time
+        {
+            QProcess gen;
+            gen.start(
+                ffmpegExe,
+                {
+                    QStringLiteral("-y"),
+                    QStringLiteral("-hide_banner"),
+                    QStringLiteral("-loglevel"), QStringLiteral("error"),
+                    QStringLiteral("-f"), QStringLiteral("lavfi"),
+                    QStringLiteral("-i"), QStringLiteral("color=c=black:s=64x64:r=24:d=2"),
+                    QStringLiteral("-f"), QStringLiteral("lavfi"),
+                    QStringLiteral("-i"), QStringLiteral("anullsrc=r=16000:cl=mono:d=2"),
+                    QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+                    QStringLiteral("-q:v"), QStringLiteral("10"),
+                    QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"),
+                    srcMkv
+                }
+            );
+            QVERIFY2(gen.waitForFinished(20000), "Timed out generating synthetic MKV with ffmpeg");
+            QVERIFY2(
+                gen.exitStatus() == QProcess::NormalExit && gen.exitCode() == 0,
+                qPrintable(QStringLiteral("Synthetic MKV generation failed: %1").arg(QString::fromUtf8(gen.readAllStandardError())))
+            );
+            QVERIFY(QFileInfo(srcMkv).size() > 0);
+        }
+
+        // 2. Export a 300-line ASS document via MainWindow::exportAssFile
+        constexpr int kLines = 300;
+        MainWindow win;
+        AssDocument doc = AssDocument::createDefault();
+        while (doc.eventCount() > 0) doc.removeEvent(0);
+        for (int i = 0; i < kLines; ++i) {
+            AssEvent ev;
+            ev.start = AssTime(static_cast<int64_t>(i) * 2000 + 500);
+            ev.end = AssTime(static_cast<int64_t>(i) * 2000 + 2100);
+            ev.style = "Default";
+            ev.text = "Muxed line " + std::to_string(i + 1);
+            doc.insertEvent(doc.eventCount(), ev);
+        }
+        win.model()->setDocument(doc);
+        QVERIFY(win.exportAssFile(exportedAss));
+
+        // 3. Build exact Softsub MKV arguments through VideoExportDialog and execute FFmpeg
+        VideoExportDialog dlg(win.model()->document(), srcMkv, 2000);
+        dlg.setExportMode(VideoExportDialog::ExportMode::SoftsubMkvMux);
+        dlg.setOutputFilePath(muxedMkv);
+        const QStringList muxArgs = dlg.buildFfmpegArguments(exportedAss);
+        QVERIFY(muxArgs.contains(QStringLiteral("-c")));
+        QVERIFY(muxArgs.contains(QStringLiteral("copy")));
+        QVERIFY(muxArgs.contains(QStringLiteral("1:0")));
+
+        {
+            QProcess mux;
+            mux.start(ffmpegExe, muxArgs);
+            QVERIFY2(mux.waitForFinished(20000), "Timed out softsub-muxing MKV with ffmpeg");
+            QVERIFY2(
+                mux.exitStatus() == QProcess::NormalExit && mux.exitCode() == 0,
+                qPrintable(QStringLiteral("Softsub MKV mux failed: %1").arg(QString::fromUtf8(mux.readAllStandardError())))
+            );
+            QVERIFY(QFileInfo(muxedMkv).size() > 0);
+        }
+
+        // 4. Probe & extract embedded ASS track back from the muxed MKV via libavformat
+        QString probeErr;
+        const auto tracks = aegicut::media::probeEmbeddedSubtitles(muxedMkv, &probeErr);
+        QVERIFY2(!tracks.isEmpty(), qPrintable(QStringLiteral("No embedded subtitle tracks probed: %1").arg(probeErr)));
+        QVERIFY(tracks[0].isTextBased);
+        QCOMPARE(tracks[0].codecName.toLower(), QStringLiteral("ass"));
+
+        QString extractErr;
+        const auto extracted = aegicut::media::extractSubtitleTrackToAss(muxedMkv, tracks[0].ffStreamIndex, &extractErr);
+        QVERIFY2(extracted.has_value(), qPrintable(QStringLiteral("Failed to extract muxed ASS track: %1").arg(extractErr)));
+        QCOMPARE(extracted->eventCount(), static_cast<size_t>(kLines));
+        QCOMPARE(extracted->eventAt(0).text, std::string("Muxed line 1"));
+        QCOMPARE(extracted->eventAt(static_cast<size_t>(kLines - 1)).text, std::string("Muxed line 300"));
     }
 };
 

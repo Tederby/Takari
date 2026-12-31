@@ -521,6 +521,18 @@ QString VideoExportDialog::checkContainerAudioCompatibility(
     return {};
 }
 
+void VideoExportDialog::setExportMode(ExportMode mode) {
+    if (m_modeCombo) {
+        m_modeCombo->setCurrentIndex(static_cast<int>(mode));
+    }
+}
+
+void VideoExportDialog::setOutputFilePath(const QString& path) {
+    if (m_outputFileEdit) {
+        m_outputFileEdit->setText(path);
+    }
+}
+
 void VideoExportDialog::setRenderRange(bool enabled, const QString& startTime, const QString& endTime) {
     if (m_rangeRenderCheck) {
         m_rangeRenderCheck->setChecked(enabled);

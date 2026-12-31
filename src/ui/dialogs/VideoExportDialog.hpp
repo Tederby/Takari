@@ -59,6 +59,8 @@ public:
         const QString& fontsDirPath = {}
     ) const;
     [[nodiscard]] QComboBox* videoCodecCombo() const noexcept { return m_videoCodecCombo; }
+    void setExportMode(ExportMode mode);
+    void setOutputFilePath(const QString& path);
     void setRenderRange(bool enabled, const QString& startTime, const QString& endTime);
     void setEmbeddedFonts(const std::vector<media::EmbeddedFontInfo>& fonts);
 
