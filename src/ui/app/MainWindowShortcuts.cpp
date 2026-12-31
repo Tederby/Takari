@@ -3,6 +3,7 @@
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QComboBox>
+#include <QDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenuBar>
@@ -18,21 +19,25 @@
 
 namespace aegicut::ui {
 
+bool MainWindow::isTextInputWidget(const QWidget* widget) {
+    if (!widget) {
+        return false;
+    }
+    if (const auto* cb = qobject_cast<const QComboBox*>(widget); cb && cb->isEditable()) {
+        return true;
+    }
+    return qobject_cast<const QPlainTextEdit*>(widget) != nullptr ||
+           qobject_cast<const QTextEdit*>(widget) != nullptr ||
+           qobject_cast<const QLineEdit*>(widget) != nullptr ||
+           qobject_cast<const QAbstractSpinBox*>(widget) != nullptr;
+}
+
 bool MainWindow::isTextInputFocused() const {
     QWidget* fw = QApplication::focusWidget();
     if (!fw) {
         fw = focusWidget();
     }
-    if (!fw) {
-        return false;
-    }
-    if (const auto* cb = qobject_cast<QComboBox*>(fw); cb && cb->isEditable()) {
-        return true;
-    }
-    return qobject_cast<QPlainTextEdit*>(fw) != nullptr ||
-           qobject_cast<QTextEdit*>(fw) != nullptr ||
-           qobject_cast<QLineEdit*>(fw) != nullptr ||
-           qobject_cast<QAbstractSpinBox*>(fw) != nullptr;
+    return isTextInputWidget(fw);
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
@@ -42,16 +47,21 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // Never hijack keystrokes inside active QComboBox/QMenu popups or modal/modeless QDialogs,
-    // while still supporting shortcuts inside Takari's own floating QDockWidgets!
-    if (QApplication::activePopupWidget() != nullptr) {
+    // while still supporting non-text shortcuts inside Takari's own floating QDockWidgets (Option A).
+    if (QApplication::activePopupWidget() != nullptr || QApplication::activeModalWidget() != nullptr) {
         return QMainWindow::eventFilter(watched, event);
     }
     QWidget* targetWin = targetWidget->window();
+    if (qobject_cast<QDialog*>(targetWin) != nullptr) {
+        return QMainWindow::eventFilter(watched, event);
+    }
     const auto* floatingDock = qobject_cast<QDockWidget*>(targetWin);
     const bool isManagedWindow = (targetWin == this) || (floatingDock != nullptr && floatingDock->parentWidget() == this);
     if (!isManagedWindow) {
         return QMainWindow::eventFilter(watched, event);
     }
+
+    const bool textInputActive = isTextInputFocused() || isTextInputWidget(targetWidget);
 
     // Track Alt consumption on Wheel / Mouse (e.g. Alt+Wheel zoom, Alt+Drag) so releasing Alt
     // does not hand focus to QMenuBar on Windows, while a bare Alt tap still opens the menu bar.
@@ -78,7 +88,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         if (ke->key() == Qt::Key_K && !ke->isAutoRepeat()) {
             m_keyKHeld = false;
         }
-        if (ke->key() == Qt::Key_T && !ke->isAutoRepeat() && !isTextInputFocused() &&
+        if (ke->key() == Qt::Key_T && !ke->isAutoRepeat() && !textInputActive &&
             m_audioSyncWorkbench && m_audioSyncWorkbench->inputMode() == KaraokeInputMode::HoldToSing) {
             handleKaraokeHoldRelease();
         }
@@ -100,13 +110,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         const bool hasAlt = (mods & Qt::AltModifier) != 0;
         const bool hasShift = (mods & Qt::ShiftModifier) != 0;
 
-        const bool targetIsText = qobject_cast<QPlainTextEdit*>(targetWidget) != nullptr ||
-                                  qobject_cast<QTextEdit*>(targetWidget) != nullptr ||
-                                  qobject_cast<QLineEdit*>(targetWidget) != nullptr ||
-                                  qobject_cast<QAbstractSpinBox*>(targetWidget) != nullptr ||
-                                  (qobject_cast<QComboBox*>(targetWidget) != nullptr &&
-                                   static_cast<QComboBox*>(targetWidget)->isEditable());
-        if (isTextInputFocused() || targetIsText) {
+        if (textInputActive) {
             const int key = ke->key();
             // Always allow Undo/Redo/Save/CommandPalette to proceed normally
             const bool isAllowedGlobal =
@@ -139,7 +143,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             }
         }
 
-        if (!isTextInputFocused() &&
+        if (!textInputActive &&
             hasCtrl &&
             !hasAlt && !hasShift &&
             ke->key() == Qt::Key_Z &&
@@ -162,7 +166,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         m_altConsumedByShortcutOrWheel = false;
         return QMainWindow::eventFilter(watched, event);
     }
-    if (ke->key() == Qt::Key_K && !isTextInputFocused()) {
+    if (ke->key() == Qt::Key_K && !textInputActive) {
         if (!ke->isAutoRepeat()) {
             m_keyKHeld = true;
         } else {
@@ -170,7 +174,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
     }
-    if (ke->isAutoRepeat() && !isTextInputFocused() &&
+    if (ke->isAutoRepeat() && !textInputActive &&
         (ke->key() == Qt::Key_Space || ke->key() == Qt::Key_J || ke->key() == Qt::Key_L)) {
         return true;
     }
@@ -182,11 +186,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 
     // 1. Esc: exit any text input immediately back to Timeline shortcut mode, or cancel timeline drag
     if (ke->key() == Qt::Key_Escape && !hasCtrl && !hasAlt) {
-        const bool targetIsText = qobject_cast<QPlainTextEdit*>(targetWidget) != nullptr ||
-                                  qobject_cast<QTextEdit*>(targetWidget) != nullptr ||
-                                  qobject_cast<QLineEdit*>(targetWidget) != nullptr ||
-                                  qobject_cast<QAbstractSpinBox*>(targetWidget) != nullptr;
-        if (isTextInputFocused() || targetIsText) {
+        if (textInputActive) {
             if (QWidget* fw = QApplication::focusWidget()) {
                 fw->clearFocus();
             }
@@ -218,19 +218,11 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             activeFocus == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
         );
         if (inMainTextEdit) {
-            if (isBacktab) {
-                selectPreviousSubtitle(true);
-            } else {
-                selectNextSubtitle(true);
-            }
+            dispatchCommand(isBacktab ? "grid/line/prev/typing" : "grid/line/next/typing");
             return true;
         }
-        if (!isTextInputFocused()) {
-            if (isBacktab) {
-                selectPreviousSubtitle(false);
-            } else {
-                selectNextSubtitle(false);
-            }
+        if (!textInputActive) {
+            dispatchCommand(isBacktab ? "grid/line/prev" : "grid/line/next");
             return true;
         }
         return QMainWindow::eventFilter(watched, event);
@@ -244,18 +236,18 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                 activeFocus == m_rawAssEditor->cleanTextEdit() || targetWidget == m_rawAssEditor->cleanTextEdit()
             ) && hasCtrl && !hasAlt) {
             if (!hasShift && ke->key() == Qt::Key_Z) {
-                m_undoStack->undo();
+                dispatchCommand("edit/undo");
                 return true;
             }
             if ((hasShift && ke->key() == Qt::Key_Z) || (!hasShift && ke->key() == Qt::Key_Y)) {
-                m_undoStack->redo();
+                dispatchCommand("edit/redo");
                 return true;
             }
         }
     }
 
     // 4a. Ctrl+Z while in active Karaoke Tap Mode undoes the last syllable tap first
-    if (!isTextInputFocused() && hasCtrl && !hasAlt && !hasShift && ke->key() == Qt::Key_Z &&
+    if (!textInputActive && hasCtrl && !hasAlt && !hasShift && ke->key() == Qt::Key_Z &&
         m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
         const size_t minTaps = m_karaokeSession.isStartAnchored() ? 1u : 0u;
         if (m_karaokeSession.tapCount() > minTaps) {
@@ -265,7 +257,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 4b. Backspace / Enter / F2 non-text special handlers
-    if (!isTextInputFocused() && !hasCtrl && !hasAlt && !hasShift) {
+    if (!textInputActive && !hasCtrl && !hasAlt && !hasShift) {
         if (ke->key() == Qt::Key_Backspace) {
             if (m_timeline && m_timeline->isKaraokeTapMode() && m_karaokeSession.isActive()) {
                 undoKaraokeTap();
@@ -275,7 +267,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
                 statusBar()->showMessage(QStringLiteral("Deleted selected marker"), 1500);
                 return true;
             }
-            deleteSelectedLine();
+            dispatchCommand("edit/line/delete");
             return true;
         }
         if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter || ke->key() == Qt::Key_F2) {
@@ -287,7 +279,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 4c. Visual Typesetting keyboard position nudge (Ctrl+Shift+Arrows = 5px, Ctrl+Up/Down = 1px) when overlay tool active
-    if (!isTextInputFocused() && hasCtrl && !hasAlt &&
+    if (!textInputActive && hasCtrl && !hasAlt &&
         m_programMonitor && m_programMonitor->visualOverlay() &&
         m_programMonitor->visualOverlay()->toolMode() != VisualToolMode::Off) {
         const double step = hasShift ? 5.0 : 1.0;
@@ -310,7 +302,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 4d. Alt+Shift+0..9 workspace preset hotkeys (1..5 mapped directly, 6..9/0 safe-mapped)
-    if (hasAlt && hasShift && !hasCtrl && !isTextInputFocused()) {
+    if (hasAlt && hasShift && !hasCtrl && !textInputActive) {
         std::optional<WorkspacePreset> targetPreset;
         switch (ke->key()) {
             case Qt::Key_1: targetPreset = WorkspacePreset::Subtitling;  break;
@@ -340,7 +332,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     }
 
     // 5. Data-driven KeymapRegistry dispatch (Premiere Default vs Aegisub Classic + typing-safe Ctrl+Space/Enter/1..4)
-    if (const auto action = m_keymap.resolve(ke, isTextInputFocused(), QApplication::focusWidget() == m_subtitleGrid, m_keyKHeld)) {
+    if (const auto action = m_keymap.resolve(ke, textInputActive, QApplication::focusWidget() == m_subtitleGrid, m_keyKHeld)) {
         if (hasAlt) {
             m_altConsumedByShortcutOrWheel = true;
         }
@@ -355,13 +347,10 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
     switch (action) {
         case ShortcutAction::PlayPause:
         case ShortcutAction::PlayPauseWhileTyping:
-            stopReverseShuttle();
-            m_shuttleStep = 0;
-            m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
-            m_programMonitor->togglePlayPause();
+            dispatchCommand("video/play/toggle");
             break;
         case ShortcutAction::CommitAndNextWhileTyping:
-            selectNextSubtitle(true);
+            dispatchCommand("grid/line/next/typing");
             break;
         case ShortcutAction::ShuttleReverse:
             applyShuttleKey(-1, false);
@@ -457,7 +446,7 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             setAudioScrubbingEnabled(!m_audioScrubbingEnabled);
             break;
         case ShortcutAction::SelectClipAtPlayhead:
-            selectClipAtPlayhead();
+            dispatchCommand("grid/select/at_playhead");
             break;
         case ShortcutAction::AddMarker:
             addTimelineMarker();
@@ -472,38 +461,38 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             jumpToAdjacentMarker(1);
             break;
         case ShortcutAction::TrimStart:
-            liveTrimStartAtPlayhead();
+            dispatchCommand("time/trim/start");
             break;
         case ShortcutAction::TrimEnd:
-            liveTrimEndAtPlayhead();
+            dispatchCommand("time/trim/end");
             break;
         case ShortcutAction::ToggleComment:
-            toggleSelectedComment();
+            dispatchCommand("edit/line/comment/toggle");
             break;
         case ShortcutAction::DeleteSelected:
             if (m_timeline && m_timeline->deleteSelectedMarker()) {
                 statusBar()->showMessage(QStringLiteral("Deleted selected marker"), 1500);
             } else {
-                deleteSelectedLine();
+                dispatchCommand("edit/line/delete");
             }
             break;
         case ShortcutAction::RippleDelete:
             rippleDeleteSelectedLines();
             break;
         case ShortcutAction::SelectAll:
-            selectAllLines();
+            dispatchCommand("grid/select/all");
             break;
         case ShortcutAction::NudgeLeft1:
-            nudgeSelectedLines(-1);
+            dispatchCommand("time/nudge/left_1");
             break;
         case ShortcutAction::NudgeRight1:
-            nudgeSelectedLines(1);
+            dispatchCommand("time/nudge/right_1");
             break;
         case ShortcutAction::NudgeLeft5:
-            nudgeSelectedLines(-5);
+            dispatchCommand("time/nudge/left_5");
             break;
         case ShortcutAction::NudgeRight5:
-            nudgeSelectedLines(5);
+            dispatchCommand("time/nudge/right_5");
             break;
         case ShortcutAction::LayerUp:
             changeSelectedLayer(1);
@@ -543,41 +532,28 @@ void MainWindow::executeShortcutAction(ShortcutAction action) {
             toggleMaximizePanelUnderCursor();
             break;
         case ShortcutAction::VideoJumpStart:
-            jumpVideoToLineBoundary(false);
+            dispatchCommand("video/jump/start");
             break;
         case ShortcutAction::VideoJumpEnd:
-            jumpVideoToLineBoundary(true);
+            dispatchCommand("video/jump/end");
             break;
         case ShortcutAction::SnapStartToVideo:
-            snapLineBoundaryToPlayhead(false);
+            dispatchCommand("time/snap/start_video");
             break;
         case ShortcutAction::SnapEndToVideo:
-            snapLineBoundaryToPlayhead(true);
+            dispatchCommand("time/snap/end_video");
             break;
-        case ShortcutAction::AegisubPlaySelection: {
-            const int row = currentGridSourceRow();
-            if (const auto* ev = m_model->eventAt(row)) {
-                stopReverseShuttle();
-                m_loopInMs = ev->start.milliseconds();
-                m_loopOutMs = ev->end.milliseconds();
-                m_timeline->setLoopRange(m_loopInMs, m_loopOutMs);
-                m_programMonitor->setLoopRangeBadge(m_loopInMs, m_loopOutMs);
-                setPlayheadMs(m_loopInMs);
-                m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
-                m_programMonitor->setPaused(false);
-            }
+        case ShortcutAction::AegisubPlaySelection:
+            dispatchCommand("audio/play/selection");
             break;
-        }
-        case ShortcutAction::AegisubPlayBeforeStart: {
-            auditionActiveLineSlice(0, false);
+        case ShortcutAction::AegisubPlayBeforeStart:
+            dispatchCommand("audio/play/selection/before");
             break;
-        }
-        case ShortcutAction::AegisubPlayAfterEnd: {
-            auditionActiveLineSlice(4, false);
+        case ShortcutAction::AegisubPlayAfterEnd:
+            dispatchCommand("audio/play/selection/after");
             break;
-        }
         case ShortcutAction::AegisubCommitAndNext:
-            selectNextSubtitle(false);
+            dispatchCommand("audio/commit");
             break;
     }
 }

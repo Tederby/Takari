@@ -3,6 +3,7 @@
 #include "core/KaraokeEngine.hpp"
 #include "core/TimelineOps.hpp"
 #include "media/AudioWaveformExtractor.hpp"
+#include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/widgets/SpectrogramCache.hpp"
 
@@ -127,10 +128,11 @@ public:
         QWidget* parent = nullptr
     );
 
+    void setSelectionModel(SubtitleSelectionModel* selectionModel);
     void setSelectedRow(int row);
     void setSelectedRows(const std::set<int>& rows, int primaryRow);
-    [[nodiscard]] const std::set<int>& selectedRows() const noexcept { return m_selectedRows; }
-    [[nodiscard]] int primarySelectedRow() const noexcept { return m_selectedRow; }
+    [[nodiscard]] const std::set<int>& selectedRows() const noexcept;
+    [[nodiscard]] int primarySelectedRow() const noexcept;
 
     void setPlayheadMs(int64_t ms);
     [[nodiscard]] int64_t playheadMs() const noexcept { return m_playheadMs; }
@@ -335,6 +337,7 @@ private:
     void drawDragHudBadge(QPainter& p) const;
     void selectTrackForwardFrom(int anchorRow, bool singleLayerOnly, bool backward);
     void updateMarqueeSelection(const QRect& marqueeRect, bool additive);
+    void writeSelectionToModel(const std::set<int>& rows, int primaryRow);
     void emitSelectionSnapshot();
     void drawAudioTrack(QPainter& p, const QRect& rect) const;
 
@@ -345,9 +348,8 @@ private:
     static constexpr int kEdgeGrabPx = 7;
 
     SubtitleTableModel* m_model{nullptr};
+    SubtitleSelectionModel* m_selectionModel{nullptr};
     QUndoStack* m_undoStack{nullptr};
-    int m_selectedRow{-1};
-    std::set<int> m_selectedRows;
     int64_t m_playheadMs{0};
     double m_pxPerSec{60.0};
     double m_viewStartSec{0.0};

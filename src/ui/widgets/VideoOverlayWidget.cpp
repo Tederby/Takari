@@ -122,7 +122,7 @@ void VideoOverlayWidget::bindDocument(SubtitleTableModel* model, QUndoStack* und
     m_undoStack = undoStack;
     if (m_model) {
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
-            if (row == m_activeRow) {
+            if (row == activeRow()) {
                 update();
             }
         });
@@ -133,13 +133,22 @@ void VideoOverlayWidget::bindDocument(SubtitleTableModel* model, QUndoStack* und
     update();
 }
 
-void VideoOverlayWidget::setActiveRow(int row) {
-    std::vector<int> rows;
-    if (row >= 0) rows.push_back(row);
-    setSelectedRows(rows, row);
+void VideoOverlayWidget::setSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_selectionModel == selectionModel) {
+        return;
+    }
+    if (m_selectionModel) {
+        disconnect(m_selectionModel, nullptr, this, nullptr);
+    }
+    m_selectionModel = selectionModel;
+    if (m_selectionModel) {
+        connect(m_selectionModel, &SubtitleSelectionModel::selectionChanged, this,
+                [this](const std::set<int>&, int) { onSelectionChanged(); });
+    }
+    onSelectionChanged();
 }
 
-void VideoOverlayWidget::setSelectedRows(const std::vector<int>& rows, int primaryRow) {
+void VideoOverlayWidget::onSelectionChanged() {
     if (m_dragHandle != DragHandle::None && m_dragModified) {
         commitDragUndo(QStringLiteral("Visual Typesetting Edit"));
     }
@@ -148,15 +157,31 @@ void VideoOverlayWidget::setSelectedRows(const std::vector<int>& rows, int prima
     m_dragModified = false;
     m_dragOriginals.clear();
     m_dragOrigAnchors.clear();
-    m_selectedRows = rows;
-    m_activeRow = primaryRow;
-    if (m_activeRow < 0 && !m_selectedRows.empty()) {
-        m_activeRow = m_selectedRows.front();
-    }
     if (m_mode == VisualToolMode::VectorClip) {
         loadVectorClipFromActiveLine();
     }
     update();
+}
+
+void VideoOverlayWidget::setActiveRow(int row) {
+    if (m_selectionModel) {
+        m_selectionModel->selectRow(row);
+    } else {
+        onSelectionChanged();
+    }
+}
+
+void VideoOverlayWidget::setSelectedRows(const std::vector<int>& rows, int primaryRow) {
+    if (m_selectionModel) {
+        std::set<int> rowSet(rows.begin(), rows.end());
+        if (rowSet.empty() && primaryRow < 0) {
+            m_selectionModel->clearSelection();
+        } else {
+            m_selectionModel->setSelection(rowSet, primaryRow);
+        }
+    } else {
+        onSelectionChanged();
+    }
 }
 
 void VideoOverlayWidget::setToolMode(VisualToolMode mode) {
@@ -552,8 +577,8 @@ void VideoOverlayWidget::commitDragUndo(const QString& description) {
 }
 
 void VideoOverlayWidget::togglePosMoveOnActiveLine() {
-    if (!m_model || !m_undoStack || m_activeRow < 0) return;
-    const auto* cur = m_model->eventAt(m_activeRow);
+    if (!m_model || !m_undoStack || activeRow() < 0) return;
+    const auto* cur = m_model->eventAt(activeRow());
     if (!cur) return;
 
     core::AssEvent updated = *cur;
@@ -562,7 +587,7 @@ void VideoOverlayWidget::togglePosMoveOnActiveLine() {
         rt.clearMove();
         rt.setPos(mv->x1, mv->y1);
         updated.text = rt.serialize();
-        m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, QStringLiteral("Convert \\move to \\pos")));
+        m_undoStack->push(new EditEventCommand(m_model, activeRow(), *cur, updated, QStringLiteral("Convert \\move to \\pos")));
         emit statusMessage(QStringLiteral("Converted \\move to static \\pos"));
     } else {
         const QPointF anchor = resolveAnchorScript(*cur);
@@ -573,15 +598,15 @@ void VideoOverlayWidget::togglePosMoveOnActiveLine() {
         newMove.y2 = anchor.y();
         rt.setMove(newMove);
         updated.text = rt.serialize();
-        m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, QStringLiteral("Convert \\pos to \\move")));
+        m_undoStack->push(new EditEventCommand(m_model, activeRow(), *cur, updated, QStringLiteral("Convert \\pos to \\move")));
         emit statusMessage(QStringLiteral("Converted \\pos to animated \\move path — drag blue Start & amber End handles"));
     }
     update();
 }
 
 void VideoOverlayWidget::toggleClipInverseOnActiveLine() {
-    if (!m_model || !m_undoStack || m_activeRow < 0) return;
-    const auto* cur = m_model->eventAt(m_activeRow);
+    if (!m_model || !m_undoStack || activeRow() < 0) return;
+    const auto* cur = m_model->eventAt(activeRow());
     if (!cur) return;
     core::AssEvent updated = *cur;
     auto rt = updated.richText();
@@ -594,28 +619,28 @@ void VideoOverlayWidget::toggleClipInverseOnActiveLine() {
         rt.setRectClip(clip->x1, clip->y1, clip->x2, clip->y2, !clip->inverse);
     }
     updated.text = rt.serialize();
-    m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, QStringLiteral("Toggle \\clip / \\iclip")));
+    m_undoStack->push(new EditEventCommand(m_model, activeRow(), *cur, updated, QStringLiteral("Toggle \\clip / \\iclip")));
     update();
 }
 
 void VideoOverlayWidget::clearClipOnActiveLine() {
-    if (!m_model || !m_undoStack || m_activeRow < 0) return;
-    const auto* cur = m_model->eventAt(m_activeRow);
+    if (!m_model || !m_undoStack || activeRow() < 0) return;
+    const auto* cur = m_model->eventAt(activeRow());
     if (!cur) return;
     core::AssEvent updated = *cur;
     auto rt = updated.richText();
     rt.clearRectClip();
     updated.text = rt.serialize();
     if (updated.text != cur->text) {
-        m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, QStringLiteral("Clear \\clip")));
+        m_undoStack->push(new EditEventCommand(m_model, activeRow(), *cur, updated, QStringLiteral("Clear \\clip")));
         update();
     }
 }
 
 void VideoOverlayWidget::nudgeActivePosition(double dxScript, double dyScript) {
     if (!m_model || !m_undoStack) return;
-    std::vector<int> targets = m_selectedRows;
-    if (targets.empty() && m_activeRow >= 0) targets.push_back(m_activeRow);
+    std::vector<int> targets = selectedRows();
+    if (targets.empty() && activeRow() >= 0) targets.push_back(activeRow());
     if (targets.empty()) return;
 
     std::vector<BatchEditEventsCommand::RowChange> changes;
@@ -676,10 +701,10 @@ void VideoOverlayWidget::setVectorClipNodes(std::vector<VectorClipNode> nodes) {
 
 bool VideoOverlayWidget::loadVectorClipFromActiveLine() {
     m_vectorNodes.clear();
-    if (!m_model || m_activeRow < 0) {
+    if (!m_model || activeRow() < 0) {
         return false;
     }
-    const auto* ev = m_model->eventAt(m_activeRow);
+    const auto* ev = m_model->eventAt(activeRow());
     if (!ev) {
         return false;
     }
@@ -753,10 +778,10 @@ void VideoOverlayWidget::writeVectorClipToEvent(core::AssEvent& ev) const {
 }
 
 void VideoOverlayWidget::applyVectorClipToActiveLine(const QString& description) {
-    if (!m_model || m_activeRow < 0) {
+    if (!m_model || activeRow() < 0) {
         return;
     }
-    const auto* cur = m_model->eventAt(m_activeRow);
+    const auto* cur = m_model->eventAt(activeRow());
     if (!cur) {
         return;
     }
@@ -766,9 +791,9 @@ void VideoOverlayWidget::applyVectorClipToActiveLine(const QString& description)
         return;
     }
     if (m_undoStack) {
-        m_undoStack->push(new EditEventCommand(m_model, m_activeRow, *cur, updated, description));
+        m_undoStack->push(new EditEventCommand(m_model, activeRow(), *cur, updated, description));
     } else {
-        m_model->replaceEvent(m_activeRow, updated);
+        m_model->replaceEvent(activeRow(), updated);
     }
     update();
 }
@@ -809,7 +834,7 @@ void VideoOverlayWidget::paintEvent(QPaintEvent* /*event*/) {
         return;
     }
 
-    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* ev = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
     if (!ev && m_mode != VisualToolMode::Eyedropper) {
         return;
     }
@@ -1088,8 +1113,8 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
         if (sampled.isValid()) {
             m_lastSampledColor = sampled;
             if (m_model && m_undoStack) {
-                std::vector<int> targets = m_selectedRows;
-                if (targets.empty() && m_activeRow >= 0) targets.push_back(m_activeRow);
+                std::vector<int> targets = selectedRows();
+                if (targets.empty() && activeRow() >= 0) targets.push_back(activeRow());
                 std::vector<BatchEditEventsCommand::RowChange> changes;
                 changes.reserve(targets.size());
                 const core::AssColor ac = toAssColor(sampled);
@@ -1129,7 +1154,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* ev = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
     if (!ev) {
         event->accept();
         return;
@@ -1156,8 +1181,9 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                                 hit == DragHandle::ScaleX || hit == DragHandle::ScaleY || hit == DragHandle::ScaleUniform ||
                                 hit == DragHandle::RotateRing ||
                                 hit == DragHandle::Rotate3DX || hit == DragHandle::Rotate3DY || hit == DragHandle::Rotate3DBoth);
-    if (multiEligible && !m_selectedRows.empty()) {
-        for (const int r : m_selectedRows) {
+    const auto curSelected = selectedRows();
+    if (multiEligible && !curSelected.empty()) {
+        for (const int r : curSelected) {
             if (const auto* sev = m_model->eventAt(r)) {
                 m_dragOriginals.emplace(r, *sev);
                 m_dragOrigAnchors.emplace(r, resolveAnchorScript(*sev));
@@ -1165,8 +1191,9 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
         }
     }
     if (m_dragOriginals.empty()) {
-        m_dragOriginals.emplace(m_activeRow, *ev);
-        m_dragOrigAnchors.emplace(m_activeRow, m_origAnchorScript);
+        const int curActive = activeRow();
+        m_dragOriginals.emplace(curActive, *ev);
+        m_dragOrigAnchors.emplace(curActive, m_origAnchorScript);
     }
 
     const auto rt = ev->richText();
@@ -1208,7 +1235,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                 core::AssEvent up = *ev;
                 writeVectorClipToEvent(up);
                 std::map<int, core::AssEvent> batch;
-                batch.emplace(m_activeRow, std::move(up));
+                batch.emplace(activeRow(), std::move(up));
                 applyLiveBatchMutation(batch);
                 break;
             }
@@ -1227,7 +1254,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                 core::AssEvent up = *ev;
                 writeVectorClipToEvent(up);
                 std::map<int, core::AssEvent> batch;
-                batch.emplace(m_activeRow, std::move(up));
+                batch.emplace(activeRow(), std::move(up));
                 applyLiveBatchMutation(batch);
                 break;
             }
@@ -1253,7 +1280,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                     core::AssEvent up = *ev;
                     writeVectorClipToEvent(up);
                     std::map<int, core::AssEvent> batch;
-                    batch.emplace(m_activeRow, std::move(up));
+                    batch.emplace(activeRow(), std::move(up));
                     applyLiveBatchMutation(batch);
                 }
                 break;
@@ -1269,7 +1296,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                     core::AssEvent up = *ev;
                     writeVectorClipToEvent(up);
                     std::map<int, core::AssEvent> batch;
-                    batch.emplace(m_activeRow, std::move(up));
+                    batch.emplace(activeRow(), std::move(up));
                     applyLiveBatchMutation(batch);
                 }
                 break;
@@ -1284,7 +1311,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                     core::AssEvent up = *ev;
                     writeVectorClipToEvent(up);
                     std::map<int, core::AssEvent> batch;
-                    batch.emplace(m_activeRow, std::move(up));
+                    batch.emplace(activeRow(), std::move(up));
                     applyLiveBatchMutation(batch);
                 }
                 break;
@@ -1295,7 +1322,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                 core::AssEvent up = *ev;
                 writeVectorClipToEvent(up);
                 std::map<int, core::AssEvent> batch;
-                batch.emplace(m_activeRow, std::move(up));
+                batch.emplace(activeRow(), std::move(up));
                 applyLiveBatchMutation(batch);
                 break;
             }
@@ -1311,7 +1338,7 @@ void VideoOverlayWidget::mousePressEvent(QMouseEvent* event) {
                     core::AssEvent up = *ev;
                     writeVectorClipToEvent(up);
                     std::map<int, core::AssEvent> batch;
-                    batch.emplace(m_activeRow, std::move(up));
+                    batch.emplace(activeRow(), std::move(up));
                     applyLiveBatchMutation(batch);
                 }
                 break;
@@ -1346,7 +1373,7 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragHandle == DragHandle::None) {
-        const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+        const auto* ev = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
         const DragHandle hovered = ev ? hitTestHandle(pos, *ev) : DragHandle::None;
         if (hovered != m_hoverHandle) {
             m_hoverHandle = hovered;
@@ -1410,7 +1437,7 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
             }
             rt.setMove(mv);
             up.text = rt.serialize();
-            updatedBatch.emplace(m_activeRow, std::move(up));
+            updatedBatch.emplace(activeRow(), std::move(up));
             break;
         }
         case DragHandle::ScaleX:
@@ -1456,7 +1483,7 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
             auto rt = up.richText();
             rt.setOrigin(curScript.x(), curScript.y());
             up.text = rt.serialize();
-            updatedBatch.emplace(m_activeRow, std::move(up));
+            updatedBatch.emplace(activeRow(), std::move(up));
             break;
         }
         case DragHandle::RotateRing: {
@@ -1529,7 +1556,7 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
             else
                 rt.setRectClip(m_dragStartScript.x(), m_dragStartScript.y(), curScript.x(), curScript.y(), m_origClip.inverse);
             up.text = rt.serialize();
-            updatedBatch.emplace(m_activeRow, std::move(up));
+            updatedBatch.emplace(activeRow(), std::move(up));
             break;
         }
         case DragHandle::VectorNode: {
@@ -1538,7 +1565,7 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
                 m_vectorNodes[static_cast<size_t>(m_dragVectorNodeIndex)].y = curScript.y();
                 core::AssEvent up = m_dragOriginal;
                 writeVectorClipToEvent(up);
-                updatedBatch.emplace(m_activeRow, std::move(up));
+                updatedBatch.emplace(activeRow(), std::move(up));
             }
             break;
         }
@@ -1550,7 +1577,7 @@ void VideoOverlayWidget::mouseMoveEvent(QMouseEvent* event) {
                     m_vectorNodes.push_back(VectorClipNode{'l', curScript.x(), curScript.y()});
                     core::AssEvent up = m_dragOriginal;
                     writeVectorClipToEvent(up);
-                    updatedBatch.emplace(m_activeRow, std::move(up));
+                    updatedBatch.emplace(activeRow(), std::move(up));
                 }
             }
             break;
@@ -1593,7 +1620,7 @@ void VideoOverlayWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_dragVectorNodeIndex = -1;
         m_dragThresholdCrossed = false;
         commitDragUndo(desc);
-        const core::AssEvent* curEv = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+        const core::AssEvent* curEv = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
         m_hoverHandle = curEv ? hitTestHandle(event->position(), *curEv) : DragHandle::None;
         setCursor(cursorForHandle(m_hoverHandle));
         event->accept();

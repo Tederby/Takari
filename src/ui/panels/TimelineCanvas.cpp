@@ -397,6 +397,41 @@ void TimelineCanvasWidget::setLayerSoloed(int layer, bool soloed) {
     update();
 }
 
+void TimelineCanvasWidget::setSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_selectionModel == selectionModel) {
+        return;
+    }
+    if (m_selectionModel) {
+        disconnect(m_selectionModel, nullptr, this, nullptr);
+    }
+    m_selectionModel = selectionModel;
+    if (m_selectionModel) {
+        connect(m_selectionModel, &SubtitleSelectionModel::selectionChanged, this,
+                [this](const std::set<int>&, int) { update(); });
+    }
+    update();
+}
+
+const std::set<int>& TimelineCanvasWidget::selectedRows() const noexcept {
+    static const std::set<int> kEmpty;
+    return m_selectionModel ? m_selectionModel->selectedRows() : kEmpty;
+}
+
+int TimelineCanvasWidget::primarySelectedRow() const noexcept {
+    return m_selectionModel ? m_selectionModel->activeRow() : -1;
+}
+
+void TimelineCanvasWidget::writeSelectionToModel(const std::set<int>& rows, int primaryRow) {
+    if (m_selectionModel) {
+        if (rows.empty() && primaryRow < 0) {
+            m_selectionModel->clearSelection();
+        } else {
+            m_selectionModel->setSelection(rows, primaryRow);
+        }
+    }
+    update();
+}
+
 void TimelineCanvasWidget::selectAllClipsOnLayer(int assLayer) {
     if (!m_model) {
         return;
@@ -408,32 +443,21 @@ void TimelineCanvasWidget::selectAllClipsOnLayer(int assLayer) {
             sel.insert(i);
         }
     }
-    m_selectedRows = std::move(sel);
-    m_selectedRow = m_selectedRows.empty() ? -1 : *m_selectedRows.begin();
+    const int primary = sel.empty() ? -1 : *sel.begin();
+    writeSelectionToModel(sel, primary);
     emitSelectionSnapshot();
-    update();
 }
 
 void TimelineCanvasWidget::setSelectedRow(int row) {
-    m_selectedRows.clear();
-    m_selectedRow = row;
     if (row >= 0) {
-        m_selectedRows.insert(row);
+        writeSelectionToModel({row}, row);
+    } else {
+        writeSelectionToModel({}, -1);
     }
-    update();
 }
 
 void TimelineCanvasWidget::setSelectedRows(const std::set<int>& rows, int primaryRow) {
-    m_selectedRows = rows;
-    if (primaryRow >= 0) {
-        m_selectedRow = primaryRow;
-        m_selectedRows.insert(primaryRow);
-    } else if (!m_selectedRows.empty()) {
-        m_selectedRow = *m_selectedRows.begin();
-    } else {
-        m_selectedRow = -1;
-    }
-    update();
+    writeSelectionToModel(rows, primaryRow);
 }
 
 void TimelineCanvasWidget::setPlayheadMs(int64_t ms) {
@@ -746,12 +770,16 @@ int TimelineCanvasWidget::audioLaneTopY() const noexcept {
 
 
 void TimelineCanvasWidget::emitSelectionSnapshot() {
+    if (m_selectionModel) {
+        return;
+    }
+    const auto& cur = selectedRows();
     QVector<int> rows;
-    rows.reserve(static_cast<qsizetype>(m_selectedRows.size()));
-    for (const int r : m_selectedRows) {
+    rows.reserve(static_cast<qsizetype>(cur.size()));
+    for (const int r : cur) {
         rows.push_back(r);
     }
-    emit selectionChanged(rows, m_selectedRow);
+    emit selectionChanged(rows, primarySelectedRow());
 }
 
 void TimelineCanvasWidget::drawAudioTrack(QPainter& p, const QRect& rect) const {
@@ -1110,8 +1138,8 @@ void TimelineCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
             const int x2 = std::min(w, std::max(x1 + 6, timeToX(eMs)));
             const QRect clipRect(x1, y + 3, std::max(6, x2 - x1), m_laneHeight - 6);
 
-            const bool selected = m_selectedRows.contains(i);
-            const bool primary = (i == m_selectedRow);
+            const bool selected = selectedRows().contains(i);
+            const bool primary = (i == primarySelectedRow());
             const bool hidden = isLayerHidden(ev->layer);
             const bool isComment = (ev->type == core::AssEventType::Comment);
             const bool overlaps = m_laneLayout.rowHasOverlap[static_cast<size_t>(i)];

@@ -33,6 +33,7 @@ class TimelinePanel : public QWidget {
 public:
     TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
 
+    void setSelectionModel(SubtitleSelectionModel* selectionModel);
     void setSelectedRow(int row);
     void setSelectedRows(const std::set<int>& rows, int primaryRow);
     void setPlayheadMs(int64_t ms);

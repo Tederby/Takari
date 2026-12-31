@@ -1766,14 +1766,14 @@ private slots:
         doc.insertEvent(3, makeLine(1, 2500, 4500, "Line D (2.5s)"));
         win.model()->setDocument(std::move(doc));
 
-        auto assertViewsAgree = [&win](const std::set<int>& expectedSet, int expectedActive, const char* step, bool xfailTimelinePrimary = false) {
+        auto assertViewsAgree = [&win](const std::set<int>& expectedSet, int expectedActive, const char* step) {
             const std::vector<int> expectedVec(expectedSet.begin(), expectedSet.end());
+            QVERIFY2(win.selectionModel() != nullptr, step);
+            QVERIFY2(win.selectionModel()->selectedRows() == expectedSet, step);
+            QVERIFY2(win.selectionModel()->activeRow() == expectedActive, step);
             QVERIFY2(win.gridPanel()->selectedSourceRows() == expectedVec, step);
             QVERIFY2(win.gridPanel()->currentSourceRow() == expectedActive, step);
             QVERIFY2(win.timeline()->canvas()->selectedRows() == expectedSet, step);
-            if (xfailTimelinePrimary) {
-                QEXPECT_FAIL("", "G1 tests-first: onActiveRowChanged does not sync Timeline primary row yet", Continue);
-            }
             QVERIFY2(win.timeline()->canvas()->primarySelectedRow() == expectedActive, step);
             QVERIFY2(win.programMonitor()->visualOverlay()->selectedRows() == expectedVec, step);
             QVERIFY2(win.programMonitor()->visualOverlay()->activeRow() == expectedActive, step);
@@ -1802,7 +1802,7 @@ private slots:
             selModel->select(sel, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
             selModel->setCurrentIndex(proxy->index(2, 0), QItemSelectionModel::NoUpdate);
         }
-        assertViewsAgree({0, 2}, 2, "Grid multi-select {0, 2} active=2", true);
+        assertViewsAgree({0, 2}, 2, "Grid multi-select {0, 2} active=2");
 
         // 3. Insert, Delete, Sort, Undo, Redo keep every view synchronized
         win.selectRow(0);
@@ -1873,7 +1873,7 @@ private slots:
             return doc;
         };
 
-        auto runSequence = [&](bool focusGrid) -> std::string {
+        auto runSequence = [&](bool focusGrid, std::string& outAss) {
             MainWindow win;
             win.show();
             win.model()->setDocument(makeFixture());
@@ -1885,25 +1885,37 @@ private slots:
             }
             QCoreApplication::processEvents();
 
-            win.selectNextSubtitle(false);          // row 1
-            win.setPlayheadMs(6000);
-            win.liveSplitAtPlayhead();              // splits row 1 [4s..8s] into [4s..6s] & [6s..8s]
-            win.setPlayheadMs(7200);
-            win.liveTrimEndAtPlayhead();            // trims [6s..8s] to [6s..7.2s]
-            win.nudgeSelectedLines(1);              // nudge +1 frame
-            win.toggleSelectedComment();            // comment
-            win.toggleSelectedComment();            // back to dialogue
-            win.insertLineAfterSelected();          // insert new line after
-            win.duplicateSelectedLines();           // duplicate it
-            win.deleteSelectedLine();               // delete duplicate
-            win.undoStack()->undo();                // restore duplicate
-            win.undoStack()->redo();                // delete again
-            win.sortScriptByStartTime();            // deterministic order
-            return win.model()->document().serialize();
+            QVERIFY(!win.dispatchCommand("nonexistent/command"));
+
+            const std::vector<std::pair<std::string_view, int64_t>> script = {
+                {"grid/line/next", -1},               // row 1
+                {"edit/line/split/playhead", 6000},   // splits row 1 [4s..8s] into [4s..6s] & [6s..8s]
+                {"time/trim/end", 7200},              // trims [6s..8s] to [6s..7.2s]
+                {"time/nudge/right_1", -1},           // nudge +1 frame
+                {"time/snap/start_video", 6100},      // snap start to 6.1s
+                {"edit/line/comment/toggle", -1},     // comment
+                {"edit/line/comment/toggle", -1},     // back to dialogue
+                {"edit/line/insert/after", -1},       // insert new line after
+                {"edit/line/duplicate", -1},          // duplicate it
+                {"edit/line/delete", -1},             // delete duplicate
+                {"edit/undo", -1},                    // restore duplicate
+                {"edit/redo", -1},                    // delete again
+                {"grid/sort/start", -1},              // deterministic order
+            };
+            for (const auto& [cmdId, playhead] : script) {
+                if (playhead >= 0) {
+                    win.setPlayheadMs(playhead);
+                }
+                QVERIFY2(win.dispatchCommand(cmdId), std::string(cmdId).c_str());
+            }
+            outAss = win.model()->document().serialize();
         };
 
-        const std::string gridAss = runSequence(true);
-        const std::string timelineAss = runSequence(false);
+        std::string gridAss;
+        std::string timelineAss;
+        runSequence(true, gridAss);
+        runSequence(false, timelineAss);
+        QVERIFY(!gridAss.empty());
         QCOMPARE(gridAss, timelineAss);
     }
 
@@ -1936,7 +1948,6 @@ private slots:
         QCOMPARE(win.timeline()->markers().size(), initialMarkers);
         QCOMPARE(win.model()->eventAt(0)->start.milliseconds(), initialStart);
         QCOMPARE(win.model()->eventAt(0)->end.milliseconds(), initialEnd);
-        QEXPECT_FAIL("", "G1 tests-first: undo indexChanged re-runs onActiveRowChanged and resets playheadMs", Continue);
         QCOMPARE(win.playheadMs(), int64_t{2500});
 
         // 2. Open QDialog must receive its own key events without MainWindow::eventFilter hijacking them
@@ -1964,9 +1975,7 @@ private slots:
             win.rawAssEditor()->activeTextEdit()->clear();
             const AppTool toolBefore = win.activeTool();
             QTest::keyClicks(win.rawAssEditor()->activeTextEdit(), QStringLiteral("cqm"));
-            QEXPECT_FAIL("", "G1 tests-first: eventFilter does not check targetWidget text-input status in floating docks yet", Continue);
             QCOMPARE(win.rawAssEditor()->activeTextEdit()->toPlainText(), QStringLiteral("cqm"));
-            QEXPECT_FAIL("", "G1 tests-first: eventFilter hijacks 'c' inside floating dock text input yet", Continue);
             QCOMPARE(win.activeTool(), toolBefore);
             editorDock->setFloating(false);
         }

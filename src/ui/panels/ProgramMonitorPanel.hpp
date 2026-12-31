@@ -74,6 +74,7 @@ public:
     void setResolution(int width, int height);
     void setScriptResolution(int playResX, int playResY);
     void bindVisualOverlay(SubtitleTableModel* model, QUndoStack* undoStack);
+    void setVisualSelectionModel(SubtitleSelectionModel* selectionModel);
     void setVisualActiveRow(int row);
     void setVisualSelectedRows(const std::vector<int>& rows, int primaryRow);
     void setVisualToolbarVisible(bool visible);

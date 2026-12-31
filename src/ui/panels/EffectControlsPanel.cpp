@@ -259,8 +259,7 @@ EffectControlsPanel::EffectControlsPanel(
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
-            if (row == m_activeRow ||
-                std::find(m_selectedRows.begin(), m_selectedRows.end(), row) != m_selectedRows.end()) {
+            if (row == activeRow() || (m_selectionModel && m_selectionModel->isSelected(row))) {
                 refreshFromModel();
             }
         });
@@ -269,6 +268,21 @@ EffectControlsPanel::EffectControlsPanel(
             refreshFromModel();
         });
     }
+}
+
+void EffectControlsPanel::setSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_selectionModel == selectionModel) {
+        return;
+    }
+    if (m_selectionModel) {
+        disconnect(m_selectionModel, nullptr, this, nullptr);
+    }
+    m_selectionModel = selectionModel;
+    if (m_selectionModel) {
+        connect(m_selectionModel, &SubtitleSelectionModel::selectionChanged, this,
+                [this](const std::set<int>&, int) { refreshFromModel(); });
+    }
+    refreshFromModel();
 }
 
 void EffectControlsPanel::refreshStyleOptions() {
@@ -290,13 +304,13 @@ void EffectControlsPanel::applyAssignedStyleChange(const QString& styleName) {
         return;
     }
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) {
             targets.push_back(r);
         }
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -336,27 +350,30 @@ void EffectControlsPanel::applyAssignedStyleChange(const QString& styleName) {
 }
 
 void EffectControlsPanel::setActiveRow(int row) {
-    m_activeRow = row;
-    m_selectedRows.clear();
-    if (row >= 0) {
-        m_selectedRows.push_back(row);
+    if (m_selectionModel) {
+        m_selectionModel->selectRow(row);
+    } else {
+        refreshFromModel();
     }
-    refreshFromModel();
 }
 
 void EffectControlsPanel::setSelectedRows(const std::vector<int>& rows, int primaryRow) {
-    m_selectedRows = rows;
-    m_activeRow = primaryRow;
-    if (m_activeRow < 0 && !m_selectedRows.empty()) {
-        m_activeRow = m_selectedRows.front();
+    if (m_selectionModel) {
+        std::set<int> rowSet(rows.begin(), rows.end());
+        if (rowSet.empty() && primaryRow < 0) {
+            m_selectionModel->clearSelection();
+        } else {
+            m_selectionModel->setSelection(rowSet, primaryRow);
+        }
+    } else {
+        refreshFromModel();
     }
-    refreshFromModel();
 }
 
 void EffectControlsPanel::setPlayheadMs(int64_t ms) {
     m_playheadMs = std::max<int64_t>(0, ms);
     if (m_kfStrip && m_model) {
-        if (const auto* ev = m_model->eventAt(m_activeRow)) {
+        if (const auto* ev = m_model->eventAt(activeRow())) {
             m_kfStrip->setRelativePlayheadMs(m_playheadMs - ev->start.milliseconds());
         }
     }
@@ -401,19 +418,21 @@ void EffectControlsPanel::refreshFromModel() {
     const QSignalBlocker b10(m_alignGroup);
 
     std::vector<int> targets;
+    const int curActive = activeRow();
+    const auto curSelected = selectedRows();
     if (m_model) {
-        if (m_activeRow >= 0 && m_model->eventAt(m_activeRow) != nullptr &&
-            (m_selectedRows.empty() ||
-             std::find(m_selectedRows.begin(), m_selectedRows.end(), m_activeRow) != m_selectedRows.end())) {
-            targets.push_back(m_activeRow);
+        if (curActive >= 0 && m_model->eventAt(curActive) != nullptr &&
+            (curSelected.empty() ||
+             std::find(curSelected.begin(), curSelected.end(), curActive) != curSelected.end())) {
+            targets.push_back(curActive);
         }
-        for (const int r : m_selectedRows) {
-            if (r != m_activeRow && m_model->eventAt(r) != nullptr) {
+        for (const int r : curSelected) {
+            if (r != curActive && m_model->eventAt(r) != nullptr) {
                 targets.push_back(r);
             }
         }
-        if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-            targets.push_back(m_activeRow);
+        if (targets.empty() && m_model->eventAt(curActive) != nullptr) {
+            targets.push_back(curActive);
         }
     }
 
@@ -757,7 +776,7 @@ void EffectControlsPanel::refreshFromModel() {
         btn->setChecked(true);
     }
 
-    if (const auto* activeEv = m_model->eventAt(m_activeRow >= 0 ? m_activeRow : targets.front())) {
+    if (const auto* activeEv = m_model->eventAt(activeRow() >= 0 ? activeRow() : targets.front())) {
         m_kfTracks = core::extractKeyframeTracksFromEvent(*activeEv);
     } else {
         m_kfTracks.clear();
@@ -780,13 +799,13 @@ void EffectControlsPanel::commitRichTextMutation(
     }
 
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) {
             targets.push_back(r);
         }
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -841,7 +860,7 @@ void EffectControlsPanel::saveCurrentLookAsStyle() {
     if (!m_model || !m_undoStack) {
         return;
     }
-    const auto* ev = m_model->eventAt(m_activeRow);
+    const auto* ev = m_model->eventAt(activeRow());
     if (!ev) {
         return;
     }
@@ -920,9 +939,9 @@ void EffectControlsPanel::saveCurrentLookAsStyle() {
     }
 
     // Assign the newly saved style to all selected clips
-    std::vector<int> targets = m_selectedRows;
-    if (targets.empty() && m_activeRow >= 0) {
-        targets.push_back(m_activeRow);
+    std::vector<int> targets = selectedRows();
+    if (targets.empty() && activeRow() >= 0) {
+        targets.push_back(activeRow());
     }
     for (const int r : targets) {
         if (r >= 0 && static_cast<size_t>(r) < after.eventCount()) {
@@ -946,11 +965,11 @@ void EffectControlsPanel::applySelectedAnimationPreset() {
     }
     const auto preset = static_cast<core::SignAnimationPreset>(m_animPresetCombo->currentData().toInt());
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -1141,11 +1160,11 @@ void EffectControlsPanel::applyPositionChange(bool updateX, bool updateY, bool t
     }
 
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -1244,11 +1263,11 @@ void EffectControlsPanel::applyOriginChange(bool updateX, bool updateY, bool tog
     }
 
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -1312,7 +1331,7 @@ void EffectControlsPanel::applyOriginChange(bool updateX, bool updateY, bool tog
 
 void EffectControlsPanel::triggerStopwatchForProperty(core::KeyframeProperty prop, bool pairPositionXY) {
     if (!m_model || !m_kfPropCombo) return;
-    const auto* ev = m_model->eventAt(m_activeRow);
+    const auto* ev = m_model->eventAt(activeRow());
     if (!ev) return;
 
     constexpr int64_t kAtKeyframeTolMs = 25;
@@ -1422,11 +1441,11 @@ void EffectControlsPanel::applyScaleXChange() {
     const bool uniform = m_uniformScaleBtn && m_uniformScaleBtn->isChecked();
 
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -1479,11 +1498,11 @@ void EffectControlsPanel::applyScaleYChange() {
     const bool uniform = m_uniformScaleBtn && m_uniformScaleBtn->isChecked();
 
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) {
         return;
@@ -1565,7 +1584,7 @@ core::KeyframeTrack* EffectControlsPanel::findTrack(core::KeyframeProperty prop)
 }
 
 double EffectControlsPanel::defaultValueForKeyframeProperty(core::KeyframeProperty prop) const {
-    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* ev = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
     const auto* st = (ev && m_model) ? m_model->document().findStyle(ev->style) : nullptr;
     const auto rt = ev ? ev->richText() : core::AssRichText{};
     switch (prop) {
@@ -1614,7 +1633,7 @@ double EffectControlsPanel::defaultValueForKeyframeProperty(core::KeyframeProper
 }
 
 void EffectControlsPanel::updateKeyframeStopwatchStates() {
-    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* ev = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
     const bool hasRelPh = (ev != nullptr);
     const int64_t relPh = ev ? (m_playheadMs - ev->start.milliseconds()) : -1;
     constexpr int64_t kAtKeyframeTolMs = 25;
@@ -1670,10 +1689,10 @@ void EffectControlsPanel::updateKeyframeStopwatchStates() {
 }
 
 void EffectControlsPanel::bakePositionKeyframesToEvents() {
-    if (!m_model || !m_undoStack || m_activeRow < 0) {
+    if (!m_model || !m_undoStack || activeRow() < 0) {
         return;
     }
-    const auto* ev = m_model->eventAt(m_activeRow);
+    const auto* ev = m_model->eventAt(activeRow());
     if (!ev) {
         return;
     }
@@ -1696,7 +1715,7 @@ void EffectControlsPanel::bakePositionKeyframesToEvents() {
 
     core::AssDocument before = m_model->document();
     core::AssDocument after = before;
-    const size_t baseIdx = static_cast<size_t>(m_activeRow);
+    const size_t baseIdx = static_cast<size_t>(activeRow());
     if (baseIdx >= after.eventCount()) {
         return;
     }
@@ -1726,7 +1745,7 @@ void EffectControlsPanel::refreshKeyframeUi() {
     const QSignalBlocker bA(m_kfAccelSpin);
 
     const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());
-    const auto* ev = (m_model && m_activeRow >= 0) ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* ev = (m_model && activeRow() >= 0) ? m_model->eventAt(activeRow()) : nullptr;
     const int64_t durMs = ev ? std::max<int64_t>(100, ev->durationMs()) : 3000;
     const int64_t relPh = ev ? (m_playheadMs - ev->start.milliseconds()) : 0;
 
@@ -1794,11 +1813,11 @@ void EffectControlsPanel::commitKeyframeTracks(
 ) {
     if (!m_model || !m_undoStack) return;
     std::vector<int> targets;
-    for (const int r : m_selectedRows) {
+    for (const int r : selectedRows()) {
         if (m_model->eventAt(r) != nullptr) targets.push_back(r);
     }
-    if (targets.empty() && m_model->eventAt(m_activeRow) != nullptr) {
-        targets.push_back(m_activeRow);
+    if (targets.empty() && m_model->eventAt(activeRow()) != nullptr) {
+        targets.push_back(activeRow());
     }
     if (targets.empty()) return;
 
@@ -1812,8 +1831,8 @@ void EffectControlsPanel::commitKeyframeTracks(
         if (v > 0) ry = v;
     }
 
-    const int primaryRow = (m_activeRow >= 0 && m_model->eventAt(m_activeRow) != nullptr)
-                               ? m_activeRow
+    const int primaryRow = (activeRow() >= 0 && m_model->eventAt(activeRow()) != nullptr)
+                               ? activeRow()
                                : targets.front();
     const auto activeProp = m_kfPropCombo
         ? static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt())
@@ -1867,7 +1886,7 @@ void EffectControlsPanel::commitKeyframeTracks(
 
 void EffectControlsPanel::addKeyframeAtPlayhead(int64_t explicitRelMs) {
     if (!m_model || !m_kfPropCombo) return;
-    const auto* ev = m_model->eventAt(m_activeRow);
+    const auto* ev = m_model->eventAt(activeRow());
     if (!ev) return;
 
     const auto prop = static_cast<core::KeyframeProperty>(m_kfPropCombo->currentData().toInt());

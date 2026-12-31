@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 
 #include <QComboBox>
@@ -70,6 +71,9 @@ class SubtitleGridPanel : public QWidget {
 public:
     explicit SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent = nullptr);
 
+    void setSelectionModel(SubtitleSelectionModel* selectionModel);
+    [[nodiscard]] SubtitleSelectionModel* selectionModel() const noexcept { return m_selectionModel; }
+
     [[nodiscard]] QTableView* tableView() const noexcept { return m_tableView; }
     [[nodiscard]] SubtitleFilterProxyModel* proxyModel() const noexcept { return m_proxy; }
     [[nodiscard]] QLineEdit* searchEdit() const noexcept { return m_searchEdit; }
@@ -118,6 +122,7 @@ private:
     void showContextMenu(const QPoint& pos);
 
     SubtitleTableModel* m_model{nullptr};
+    SubtitleSelectionModel* m_selectionModel{nullptr};
     SubtitleFilterProxyModel* m_proxy{nullptr};
     QLineEdit* m_searchEdit{nullptr};
     QTimer* m_searchDebounceTimer{nullptr};
@@ -130,6 +135,7 @@ private:
     QLabel* m_countLabel{nullptr};
     QTableView* m_tableView{nullptr};
     bool m_syncing{false};
+    bool m_modelResetting{false};
 };
 
 } // namespace aegicut::ui

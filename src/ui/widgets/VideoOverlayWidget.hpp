@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/OverrideTag.hpp"
+#include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 
 #include <QColor>
@@ -53,10 +54,13 @@ public:
     explicit VideoOverlayWidget(QWidget* parent = nullptr);
 
     void bindDocument(SubtitleTableModel* model, QUndoStack* undoStack);
+    void setSelectionModel(SubtitleSelectionModel* selectionModel);
     void setActiveRow(int row);
     void setSelectedRows(const std::vector<int>& rows, int primaryRow);
-    [[nodiscard]] int activeRow() const noexcept { return m_activeRow; }
-    [[nodiscard]] const std::vector<int>& selectedRows() const noexcept { return m_selectedRows; }
+    [[nodiscard]] int activeRow() const noexcept { return m_selectionModel ? m_selectionModel->activeRow() : -1; }
+    [[nodiscard]] std::vector<int> selectedRows() const {
+        return m_selectionModel ? m_selectionModel->selectedRowsVector() : std::vector<int>{};
+    }
 
     void setToolMode(VisualToolMode mode);
     [[nodiscard]] VisualToolMode toolMode() const noexcept { return m_mode; }
@@ -150,13 +154,13 @@ private:
     void applyLiveBatchMutation(const std::map<int, core::AssEvent>& updatedRows);
     void commitDragUndo(const QString& description);
     void revertActiveDrag();
+    void onSelectionChanged();
     void updateMouseTransparency();
     void writeVectorClipToEvent(core::AssEvent& ev) const;
 
     SubtitleTableModel* m_model{nullptr};
+    SubtitleSelectionModel* m_selectionModel{nullptr};
     QUndoStack* m_undoStack{nullptr};
-    int m_activeRow{-1};
-    std::vector<int> m_selectedRows;
     VisualToolMode m_mode{VisualToolMode::Off};
     VectorClipSubTool m_vectorClipSubTool{VectorClipSubTool::Drag};
     bool m_handPanOverride{false};

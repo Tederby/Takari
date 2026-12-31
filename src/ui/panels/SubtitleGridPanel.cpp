@@ -443,16 +443,65 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
 
     if (auto* selModel = m_tableView->selectionModel()) {
         connect(selModel, &QItemSelectionModel::currentRowChanged, this, [this](const QModelIndex& cur, const QModelIndex&) {
-            if (!m_syncing) {
-                emit activeSourceRowChanged(cur.isValid() ? m_proxy->mapProxyToSourceRow(cur.row()) : -1);
+            if (!m_syncing && !m_modelResetting) {
+                const int active = cur.isValid() ? m_proxy->mapProxyToSourceRow(cur.row()) : -1;
+                if (m_selectionModel) {
+                    const auto rowsVec = selectedSourceRows();
+                    std::set<int> rowSet(rowsVec.begin(), rowsVec.end());
+                    if (active >= 0) {
+                        rowSet.insert(active);
+                    }
+                    m_selectionModel->setSelection(rowSet, active);
+                } else {
+                    emit activeSourceRowChanged(active);
+                }
             }
         });
         connect(selModel, &QItemSelectionModel::selectionChanged, this, [this](const QItemSelection&, const QItemSelection&) {
-            if (!m_syncing) {
-                emit sourceSelectionChanged();
+            if (!m_syncing && !m_modelResetting) {
+                if (m_selectionModel) {
+                    const auto rowsVec = selectedSourceRows();
+                    std::set<int> rowSet(rowsVec.begin(), rowsVec.end());
+                    int active = currentSourceRow();
+                    if (active < 0 || !rowSet.contains(active)) {
+                        active = rowSet.empty() ? -1 : *rowSet.begin();
+                    }
+                    m_selectionModel->setSelection(rowSet, active);
+                } else {
+                    emit sourceSelectionChanged();
+                }
             }
         });
     }
+
+    connect(m_proxy, &QAbstractItemModel::modelAboutToBeReset, this, [this]() {
+        m_modelResetting = true;
+    });
+    connect(m_proxy, &QAbstractItemModel::modelReset, this, [this]() {
+        m_modelResetting = false;
+        if (m_selectionModel) {
+            m_selectionModel->reconcileAfterModelChange();
+            if (m_selectionModel->hasSelection()) {
+                selectSourceRows(m_selectionModel->selectedRows(), m_selectionModel->activeRow());
+            } else {
+                clearSelection();
+            }
+        }
+    });
+    connect(m_proxy, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this]() {
+        m_modelResetting = true;
+    });
+    connect(m_proxy, &QAbstractItemModel::rowsRemoved, this, [this]() {
+        m_modelResetting = false;
+        if (m_selectionModel) {
+            m_selectionModel->reconcileAfterModelChange();
+            if (m_selectionModel->hasSelection()) {
+                selectSourceRows(m_selectionModel->selectedRows(), m_selectionModel->activeRow());
+            } else {
+                clearSelection();
+            }
+        }
+    });
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::translatorModeChanged, this, [this](bool enabled) {
@@ -466,6 +515,13 @@ SubtitleGridPanel::SubtitleGridPanel(SubtitleTableModel* model, QWidget* parent)
             refreshStyleOptions();
             refreshLayerAndActorOptions();
             updateCountLabel();
+            if (m_selectionModel) {
+                if (m_selectionModel->hasSelection()) {
+                    selectSourceRows(m_selectionModel->selectedRows(), m_selectionModel->activeRow());
+                } else {
+                    clearSelection();
+                }
+            }
         });
         connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() { updateCountLabel(); });
         connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
@@ -491,6 +547,31 @@ int SubtitleGridPanel::currentSourceRow() const {
     }
     const QModelIndex cur = m_tableView->currentIndex();
     return cur.isValid() ? m_proxy->mapProxyToSourceRow(cur.row()) : -1;
+}
+
+void SubtitleGridPanel::setSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_selectionModel == selectionModel) {
+        return;
+    }
+    if (m_selectionModel) {
+        disconnect(m_selectionModel, nullptr, this, nullptr);
+    }
+    m_selectionModel = selectionModel;
+    if (m_selectionModel) {
+        connect(m_selectionModel, &SubtitleSelectionModel::selectionChanged, this,
+                [this](const std::set<int>& rows, int activeRow) {
+                    if (rows.empty()) {
+                        clearSelection();
+                    } else {
+                        selectSourceRows(rows, activeRow);
+                    }
+                });
+        if (m_selectionModel->hasSelection()) {
+            selectSourceRows(m_selectionModel->selectedRows(), m_selectionModel->activeRow());
+        } else {
+            clearSelection();
+        }
+    }
 }
 
 std::vector<int> SubtitleGridPanel::selectedSourceRows() const {

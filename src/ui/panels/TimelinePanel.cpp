@@ -356,6 +356,12 @@ TimelinePanel::TimelinePanel(SubtitleTableModel* model, QUndoStack* undoStack, Q
     syncScrollBar();
 }
 
+void TimelinePanel::setSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_canvas) {
+        m_canvas->setSelectionModel(selectionModel);
+    }
+}
+
 void TimelinePanel::setSelectedRow(int row) {
     if (m_canvas) {
         m_canvas->setSelectedRow(row);

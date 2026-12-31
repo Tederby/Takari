@@ -3,6 +3,7 @@
 #include "core/AssColor.hpp"
 #include "core/KeyframeEngine.hpp"
 #include "ui/widgets/NleWidgets.hpp"
+#include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/models/UndoCommands.hpp"
 
@@ -111,8 +112,13 @@ class EffectControlsPanel : public QWidget {
 public:
     EffectControlsPanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
 
+    void setSelectionModel(SubtitleSelectionModel* selectionModel);
     void setActiveRow(int row);
     void setSelectedRows(const std::vector<int>& rows, int primaryRow);
+    [[nodiscard]] int activeRow() const noexcept { return m_selectionModel ? m_selectionModel->activeRow() : -1; }
+    [[nodiscard]] std::vector<int> selectedRows() const {
+        return m_selectionModel ? m_selectionModel->selectedRowsVector() : std::vector<int>{};
+    }
     void setPlayheadMs(int64_t ms);
     void refreshFromModel();
     void refreshStyleOptions();
@@ -212,9 +218,8 @@ private:
     );
 
     SubtitleTableModel* m_model{nullptr};
+    SubtitleSelectionModel* m_selectionModel{nullptr};
     QUndoStack* m_undoStack{nullptr};
-    int m_activeRow{-1};
-    std::vector<int> m_selectedRows;
     bool m_syncing{false};
 
     QLabel* m_multiClipBanner{nullptr};

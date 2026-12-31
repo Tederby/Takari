@@ -753,6 +753,12 @@ void ProgramMonitorPanel::bindVisualOverlay(SubtitleTableModel* model, QUndoStac
     }
 }
 
+void ProgramMonitorPanel::setVisualSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_visualOverlay) {
+        m_visualOverlay->setSelectionModel(selectionModel);
+    }
+}
+
 void ProgramMonitorPanel::setVisualActiveRow(int row) {
     if (m_visualOverlay) {
         m_visualOverlay->setActiveRow(row);

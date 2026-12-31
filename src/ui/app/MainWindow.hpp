@@ -13,6 +13,7 @@
 #include "ui/panels/EffectControlsPanel.hpp"
 #include "ui/dialogs/FindReplaceDialog.hpp"
 #include "ui/app/AppTool.hpp"
+#include "ui/app/CommandDispatcher.hpp"
 #include "ui/app/KeymapRegistry.hpp"
 #include "ui/panels/LuaLibraryPanel.hpp"
 #include "ui/panels/LuaStudioPanel.hpp"
@@ -22,6 +23,7 @@
 #include "ui/panels/QcReviewPanel.hpp"
 #include "ui/panels/RawAssEditorPanel.hpp"
 #include "ui/panels/SubtitleGridPanel.hpp"
+#include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 #include "ui/panels/TimelinePanel.hpp"
 #include "ui/panels/ToolsPanel.hpp"
@@ -241,6 +243,9 @@ public:
     [[nodiscard]] double userPlaybackSpeed() const noexcept { return m_userPlaybackSpeed; }
 
     [[nodiscard]] SubtitleTableModel* model() const noexcept { return m_model; }
+    [[nodiscard]] SubtitleSelectionModel* selectionModel() const noexcept { return m_selectionModel; }
+    [[nodiscard]] const CommandDispatcher& commandDispatcher() const noexcept { return m_commandDispatcher; }
+    bool dispatchCommand(std::string_view commandId);
     [[nodiscard]] QUndoStack* undoStack() const noexcept { return m_undoStack; }
     [[nodiscard]] ProgramMonitorPanel* programMonitor() const noexcept { return m_programMonitor; }
     [[nodiscard]] EffectControlsPanel* effectControls() const noexcept { return m_effectControls; }
@@ -271,6 +276,7 @@ protected:
 private:
     void setupDockWorkspace();
     void setupMenusAndToolbar();
+    void registerCoreCommands();
     void updateMenuShortcutHints();
     void initAutomationSubsystem();
     void rebuildAutomationMenu();
@@ -305,7 +311,6 @@ private:
     void syncScriptResolutionToOverlay();
     void updateActivePanelFocus(QWidget* newFocusWidget);
     void onActiveRowChanged(int row);
-    void onGridSelectionChanged();
     void syncSelectionToPlayhead();
     void reconcileSelectionAfterModelChange();
     void scheduleLiveAssSync();
@@ -319,6 +324,7 @@ private:
     void stopReverseShuttle();
     void executeShortcutAction(ShortcutAction action);
     [[nodiscard]] bool isTextInputFocused() const;
+    [[nodiscard]] static bool isTextInputWidget(const QWidget* widget);
     [[nodiscard]] int resolveTargetRowForPlayhead(bool requireSpanningForSplit = false) const;
     [[nodiscard]] int findSubtitleAtTimeMs(int64_t ms) const;
     [[nodiscard]] QString recoveryDirectoryPath() const;
@@ -328,6 +334,8 @@ private:
     [[nodiscard]] static bool isMediaExtension(const QString& suffixLower);
 
     SubtitleTableModel* m_model{nullptr};
+    SubtitleSelectionModel* m_selectionModel{nullptr};
+    CommandDispatcher m_commandDispatcher;
     QUndoStack* m_undoStack{nullptr};
     media::AudioWaveformExtractor* m_audioExtractor{nullptr};
     QTimer* m_assSyncTimer{nullptr};
@@ -344,16 +352,12 @@ private:
     bool m_recoveredUnsaved{false};
     bool m_selectionFollowsPlayhead{false};
     bool m_audioScrubbingEnabled{false};
-    bool m_syncingSelection{false};
     bool m_updatingFromPlayhead{false};
-    bool m_explicitlyDeselected{false};
     bool m_altConsumedByShortcutOrWheel{false};
     bool m_keyKHeld{false};
     bool m_panelMaximized{false};
     QByteArray m_preMaximizeState;
     AppTool m_activeTool{AppTool::Select};
-    int m_lastActiveRow{0};
-    std::set<int> m_lastSelectedRows{0};
     int m_lastFollowMatchedRow{-2};
     int m_lastVideoWidth{1920};
     int m_lastVideoHeight{1080};

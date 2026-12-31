@@ -128,6 +128,7 @@ MainWindow::MainWindow(QWidget* parent)
     resize(1360, 820);
 
     m_model = new SubtitleTableModel(this);
+    m_selectionModel = new SubtitleSelectionModel(m_model, this);
     m_undoStack = new QUndoStack(this);
     m_model->setUndoStack(m_undoStack);
     m_audioExtractor = new media::AudioWaveformExtractor(this);
@@ -167,6 +168,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_keymap.loadFromSettings();
 
     setupDockWorkspace();
+    registerCoreCommands();
     setupMenusAndToolbar();
 
     m_keymapProfileChip = new QPushButton(this);
@@ -198,11 +200,21 @@ MainWindow::MainWindow(QWidget* parent)
     initAutomationSubsystem();
     loadSessionSettings();
 
+    connect(m_selectionModel, &SubtitleSelectionModel::activeRowChanged, this, &MainWindow::onActiveRowChanged);
+    connect(m_selectionModel, &SubtitleSelectionModel::selectionChanged, this, [this](const std::set<int>&, int) {
+        updateLuaTargetSummary();
+        if (m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) {
+            scheduleLuaLivePreview();
+        }
+    });
+
     connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool) {
         updateWindowTitle();
     });
     connect(m_undoStack, &QUndoStack::indexChanged, this, [this](int) {
-        reconcileSelectionAfterModelChange();
+        if (m_selectionModel) {
+            m_selectionModel->reconcileAfterModelChange();
+        }
     });
     connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
         scheduleLiveAssSync();
@@ -227,10 +239,7 @@ MainWindow::MainWindow(QWidget* parent)
         }
     });
     connect(m_model, &QAbstractItemModel::rowsInserted, this, &MainWindow::scheduleLiveAssSync);
-    connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() {
-        scheduleLiveAssSync();
-        reconcileSelectionAfterModelChange();
-    });
+    connect(m_model, &QAbstractItemModel::rowsRemoved, this, &MainWindow::scheduleLiveAssSync);
 
     connect(m_audioExtractor, &media::AudioWaveformExtractor::analysisStarted, this, [this](const QString& path) {
         statusBar()->showMessage(QStringLiteral("Analyzing audio waveform, FFT spectrum & video frame index: %1...")
@@ -395,6 +404,9 @@ MainWindow::~MainWindow() {
     if (m_undoStack) {
         m_undoStack->disconnect(this);
     }
+    if (m_selectionModel) {
+        m_selectionModel->disconnect();
+    }
     if (m_model) {
         m_model->disconnect(this);
     }
@@ -472,6 +484,7 @@ void MainWindow::setupDockWorkspace() {
     // Dockable Preview / Program Monitor (can float, tile, or dock anywhere like Premiere Pro)
     m_programMonitor = new ProgramMonitorPanel(this);
     m_programMonitor->bindVisualOverlay(m_model, m_undoStack);
+    m_programMonitor->setVisualSelectionModel(m_selectionModel);
     syncScriptResolutionToOverlay();
     connect(m_programMonitor, &ProgramMonitorPanel::appToolSelected, this, &MainWindow::setActiveTool);
     if (m_programMonitor->visualOverlay()) {
@@ -486,6 +499,7 @@ void MainWindow::setupDockWorkspace() {
 
     // Properties / Effect Controls (Collapsible NLE Inspector)
     m_effectControls = new EffectControlsPanel(m_model, m_undoStack, this);
+    m_effectControls->setSelectionModel(m_selectionModel);
     m_effectDock = new QDockWidget(QStringLiteral("Properties"), this);
     m_effectTitleBar = new TakariDockTitleBar(QStringLiteral("Properties"), m_effectDock);
     m_effectDock->setTitleBarWidget(m_effectTitleBar);
@@ -494,6 +508,7 @@ void MainWindow::setupDockWorkspace() {
 
     // Subtitle Grid (Virtualized QTableView + Instant Search/Filter + Context Menu)
     m_gridPanel = new SubtitleGridPanel(m_model, this);
+    m_gridPanel->setSelectionModel(m_selectionModel);
     m_subtitleGrid = m_gridPanel->tableView();
     m_gridDock = new QDockWidget(QStringLiteral("Subtitle Grid"), this);
     m_gridTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Grid"), m_gridDock);
@@ -503,6 +518,7 @@ void MainWindow::setupDockWorkspace() {
 
     // Subtitle Editor (Clean Text + Raw ASS dual mode + Previous Line Context)
     m_rawAssEditor = new RawAssEditorPanel(m_model, m_undoStack, this);
+    m_rawAssEditor->setSelectionModel(m_selectionModel);
     m_rawEditorDock = new QDockWidget(QStringLiteral("Subtitle Editor"), this);
     m_rawEditorTitleBar = new TakariDockTitleBar(QStringLiteral("Subtitle Editor"), m_rawEditorDock);
     m_rawEditorDock->setTitleBarWidget(m_rawEditorTitleBar);
@@ -565,6 +581,7 @@ void MainWindow::setupDockWorkspace() {
 
     // Multi-Track NLE Timeline
     m_timeline = new TimelinePanel(m_model, m_undoStack, this);
+    m_timeline->setSelectionModel(m_selectionModel);
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
     m_timelineTitleBar = new TakariDockTitleBar(QStringLiteral("Timeline"), m_timelineDock);
     m_timelineDock->setTitleBarWidget(m_timelineTitleBar);
@@ -587,11 +604,17 @@ void MainWindow::setupDockWorkspace() {
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::unitMergeWithNextRequested, this, &MainWindow::handleUnitMergeWithNext);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::unitAuditionRequested, this, &MainWindow::auditionAudioUnit);
 
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPreRollRequested, this, [this]() { auditionActiveLineSlice(0, false); });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionHeadRequested, this, [this]() { auditionActiveLineSlice(1, false); });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionLineRequested, this, [this](bool loop) { auditionActiveLineSlice(2, loop); });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionTailRequested, this, [this]() { auditionActiveLineSlice(3, false); });
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPostRollRequested, this, [this]() { auditionActiveLineSlice(4, false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPreRollRequested, this, [this]() { dispatchCommand("audio/play/selection/before"); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionHeadRequested, this, [this]() { dispatchCommand("audio/play/selection/begin"); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionLineRequested, this, [this](bool loop) {
+        if (!loop) {
+            dispatchCommand("audio/play/line");
+        } else {
+            auditionActiveLineSlice(2, true);
+        }
+    });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionTailRequested, this, [this]() { dispatchCommand("audio/play/selection/end"); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::auditionPostRollRequested, this, [this]() { dispatchCommand("audio/play/selection/after"); });
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::playbackSpeedRequested, this, [this](double speed) {
         setUserPlaybackSpeed(speed);
     });
@@ -615,7 +638,7 @@ void MainWindow::setupDockWorkspace() {
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::closeAdjacentGapRequested, this, &MainWindow::closeActiveAdjacentGap);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::snapLineToSpeechRequested, this, &MainWindow::snapActiveLineToSpeech);
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::linearDriftSyncRequested, this, &MainWindow::openLinearDriftSyncDialog);
-    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::commitAndNextLineRequested, this, [this]() { selectNextSubtitle(false); });
+    connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::commitAndNextLineRequested, this, [this]() { dispatchCommand("audio/commit"); });
 
     // Word Sync & Syllable / Karaoke actions (direct wiring — no TimelinePanel middleman)
     connect(m_audioSyncWorkbench, &AudioSyncWorkbenchPanel::autoWordSplitRequested, this, &MainWindow::startWordSyncSplit);
@@ -694,16 +717,6 @@ void MainWindow::setupDockWorkspace() {
                 });
     }
 
-    connect(m_gridPanel, &SubtitleGridPanel::activeSourceRowChanged, this, [this](int sourceRow) {
-        if (!m_syncingSelection) {
-            onActiveRowChanged(sourceRow);
-        }
-    });
-    connect(m_gridPanel, &SubtitleGridPanel::sourceSelectionChanged, this, [this]() {
-        if (!m_syncingSelection) {
-            onGridSelectionChanged();
-        }
-    });
     connect(m_gridPanel, &SubtitleGridPanel::userRowClicked, this, [this](int row) {
         if (!m_model || !m_programMonitor || m_updatingFromPlayhead) {
             return;
@@ -736,16 +749,16 @@ void MainWindow::setupDockWorkspace() {
         // Sync Follow boundary state so selectionFollowsPlayhead does not yank away from the clicked row
         m_lastFollowMatchedRow = findSubtitleAtTimeMs(m_playheadMs);
     });
-    connect(m_gridPanel, &SubtitleGridPanel::insertAtPlayheadRequested, this, &MainWindow::insertLineAtPlayhead);
-    connect(m_gridPanel, &SubtitleGridPanel::insertAfterSelectedRequested, this, &MainWindow::insertLineAfterSelected);
-    connect(m_gridPanel, &SubtitleGridPanel::duplicateRequested, this, &MainWindow::duplicateSelectedLines);
-    connect(m_gridPanel, &SubtitleGridPanel::splitAtPlayheadRequested, this, &MainWindow::liveSplitAtPlayhead);
+    connect(m_gridPanel, &SubtitleGridPanel::insertAtPlayheadRequested, this, [this]() { dispatchCommand("edit/line/insert/playhead"); });
+    connect(m_gridPanel, &SubtitleGridPanel::insertAfterSelectedRequested, this, [this]() { dispatchCommand("edit/line/insert/after"); });
+    connect(m_gridPanel, &SubtitleGridPanel::duplicateRequested, this, [this]() { dispatchCommand("edit/line/duplicate"); });
+    connect(m_gridPanel, &SubtitleGridPanel::splitAtPlayheadRequested, this, [this]() { dispatchCommand("edit/line/split/playhead"); });
     connect(m_gridPanel, &SubtitleGridPanel::joinSelectedRequested, this, &MainWindow::joinSelectedLines);
-    connect(m_gridPanel, &SubtitleGridPanel::toggleCommentRequested, this, &MainWindow::toggleSelectedComment);
+    connect(m_gridPanel, &SubtitleGridPanel::toggleCommentRequested, this, [this]() { dispatchCommand("edit/line/comment/toggle"); });
     connect(m_gridPanel, &SubtitleGridPanel::assignStyleRequested, this, &MainWindow::assignStyleToSelected);
-    connect(m_gridPanel, &SubtitleGridPanel::sortByStartRequested, this, &MainWindow::sortScriptByStartTime);
+    connect(m_gridPanel, &SubtitleGridPanel::sortByStartRequested, this, [this]() { dispatchCommand("grid/sort/start"); });
     connect(m_gridPanel, &SubtitleGridPanel::copyPlainTextRequested, this, &MainWindow::copySelectedPlainText);
-    connect(m_gridPanel, &SubtitleGridPanel::deleteRequested, this, &MainWindow::deleteSelectedLine);
+    connect(m_gridPanel, &SubtitleGridPanel::deleteRequested, this, [this]() { dispatchCommand("edit/line/delete"); });
     connect(m_gridPanel, &SubtitleGridPanel::rippleDeleteRequested, this, &MainWindow::rippleDeleteSelectedLines);
 
     // Program Monitor <-> Timeline bidirectional sync + quick-start empty-state actions
@@ -853,30 +866,18 @@ void MainWindow::setupDockWorkspace() {
         );
     });
     connect(m_timeline, &TimelinePanel::audioScrubbingToggled, this, &MainWindow::setAudioScrubbingEnabled);
-    connect(m_timeline, &TimelinePanel::rowSelected, this, [this](int row) {
-        if (!m_syncingSelection) {
-            selectRow(row);
-        }
-    });
     connect(m_timeline, &TimelinePanel::clipDoubleClicked, this, [this](int row) {
         selectRow(row);
         if (m_rawAssEditor) {
             m_rawAssEditor->focusTextEditor(false);
         }
     });
-    connect(m_timeline, &TimelinePanel::selectionChanged, this, [this](const QVector<int>& rows, int primaryRow) {
-        if (m_syncingSelection) {
-            return;
-        }
-        std::set<int> rowSet(rows.begin(), rows.end());
-        selectRows(rowSet, primaryRow);
-    });
     connect(m_timeline, &TimelinePanel::selectionFollowsPlayheadToggled, this, &MainWindow::setSelectionFollowsPlayhead);
     connect(m_timeline, &TimelinePanel::razorSplitRequested, this, &MainWindow::handleRazorSplit);
     connect(m_timeline, &TimelinePanel::razorSplitAllRequested, this, &MainWindow::liveSplitAllTracksAtTime);
-    connect(m_timeline, &TimelinePanel::liveSplitAtPlayheadRequested, this, &MainWindow::liveSplitAtPlayhead);
-    connect(m_timeline, &TimelinePanel::liveTrimStartRequested, this, &MainWindow::liveTrimStartAtPlayhead);
-    connect(m_timeline, &TimelinePanel::liveTrimEndRequested, this, &MainWindow::liveTrimEndAtPlayhead);
+    connect(m_timeline, &TimelinePanel::liveSplitAtPlayheadRequested, this, [this]() { dispatchCommand("edit/line/split/playhead"); });
+    connect(m_timeline, &TimelinePanel::liveTrimStartRequested, this, [this]() { dispatchCommand("time/trim/start"); });
+    connect(m_timeline, &TimelinePanel::liveTrimEndRequested, this, [this]() { dispatchCommand("time/trim/end"); });
     connect(m_timeline, &TimelinePanel::addMarkerOrTapRequested, this, &MainWindow::addTimelineMarker);
     connect(m_timeline, &TimelinePanel::splitAtMarkersRequested, this, &MainWindow::splitSelectedAtMarkers);
     connect(m_timeline, &TimelinePanel::karaokeBoundaryDragged, this, &MainWindow::handleKaraokeBoundaryDragged);
@@ -908,10 +909,10 @@ void MainWindow::setupDockWorkspace() {
         selectRow(insertAt);
         if (m_rawAssEditor) m_rawAssEditor->focusTextEditor(false);
     });
-    connect(m_timeline, &TimelinePanel::clipDuplicateRequested, this, &MainWindow::duplicateSelectedLines);
-    connect(m_timeline, &TimelinePanel::clipDeleteRequested, this, &MainWindow::deleteSelectedLine);
+    connect(m_timeline, &TimelinePanel::clipDuplicateRequested, this, [this]() { dispatchCommand("edit/line/duplicate"); });
+    connect(m_timeline, &TimelinePanel::clipDeleteRequested, this, [this]() { dispatchCommand("edit/line/delete"); });
     connect(m_timeline, &TimelinePanel::clipRippleDeleteRequested, this, &MainWindow::rippleDeleteSelectedLines);
-    connect(m_timeline, &TimelinePanel::clipToggleCommentRequested, this, &MainWindow::toggleSelectedComment);
+    connect(m_timeline, &TimelinePanel::clipToggleCommentRequested, this, [this]() { dispatchCommand("edit/line/comment/toggle"); });
     connect(m_timeline, &TimelinePanel::appToolSelected, this, &MainWindow::setActiveTool);
     connect(m_timeline, &TimelinePanel::clipAssignStyleRequested, this, &MainWindow::assignStyleToSelected);
     updateToolTooltips();
@@ -1190,11 +1191,11 @@ std::vector<CommandPaletteItem> MainWindow::buildCommandPaletteItems() {
     items.push_back({QStringLiteral("act.new"), QStringLiteral("Action"), QStringLiteral("New Script"), QString(), QStringLiteral("Ctrl+N"), [this]() { if (maybeSaveBeforeDiscard()) newDocument(); }});
     items.push_back({QStringLiteral("act.open_sub"), QStringLiteral("Action"), QStringLiteral("Open Subtitle..."), QString(), QStringLiteral("Ctrl+O"), [this]() { openSubtitleFileDialog(); }});
     items.push_back({QStringLiteral("act.open_media"), QStringLiteral("Action"), QStringLiteral("Open Video / Audio..."), QString(), QStringLiteral("Ctrl+Shift+O"), [this]() { openMediaFileDialog(); }});
-    items.push_back({QStringLiteral("act.split_playhead"), QStringLiteral("Action"), QStringLiteral("Split Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+K"), [this]() { liveSplitAtPlayhead(); }});
-    items.push_back({QStringLiteral("act.insert_playhead"), QStringLiteral("Action"), QStringLiteral("Insert Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+I"), [this]() { insertLineAtPlayhead(); }});
-    items.push_back({QStringLiteral("act.duplicate"), QStringLiteral("Action"), QStringLiteral("Duplicate Selected"), QString(), QStringLiteral("Ctrl+D"), [this]() { duplicateSelectedLines(); }});
+    items.push_back({QStringLiteral("act.split_playhead"), QStringLiteral("Action"), QStringLiteral("Split Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+K"), [this]() { dispatchCommand("edit/line/split/playhead"); }});
+    items.push_back({QStringLiteral("act.insert_playhead"), QStringLiteral("Action"), QStringLiteral("Insert Subtitle at Playhead"), QString(), QStringLiteral("Ctrl+I"), [this]() { dispatchCommand("edit/line/insert/playhead"); }});
+    items.push_back({QStringLiteral("act.duplicate"), QStringLiteral("Action"), QStringLiteral("Duplicate Selected"), QString(), QStringLiteral("Ctrl+D"), [this]() { dispatchCommand("edit/line/duplicate"); }});
     items.push_back({QStringLiteral("act.join"), QStringLiteral("Action"), QStringLiteral("Join Selected Lines (\\N)"), QString(), QStringLiteral("Ctrl+J"), [this]() { joinSelectedLines(QStringLiteral("\\N")); }});
-    items.push_back({QStringLiteral("act.sort"), QStringLiteral("Action"), QStringLiteral("Sort Script by Start Time"), QString(), QString(), [this]() { sortScriptByStartTime(); }});
+    items.push_back({QStringLiteral("act.sort"), QStringLiteral("Action"), QStringLiteral("Sort Script by Start Time"), QString(), QString(), [this]() { dispatchCommand("grid/sort/start"); }});
     items.push_back({QStringLiteral("act.keymap_premiere"), QStringLiteral("Action"), QStringLiteral("Keymap Profile: Premiere Pro (Default)"), QString(), QString(), [this]() { setKeymapProfile(KeymapProfile::PremiereDefault); }});
     items.push_back({QStringLiteral("act.keymap_aegisub"), QStringLiteral("Action"), QStringLiteral("Keymap Profile: Aegisub Classic"), QString(), QString(), [this]() { setKeymapProfile(KeymapProfile::AegisubClassic); }});
     items.push_back({QStringLiteral("act.reset_ws"), QStringLiteral("Action"), QStringLiteral("Reset Current Workspace Layout"), QString(), QString(), [this]() { resetActiveWorkspaceLayout(); }});
@@ -1244,6 +1245,154 @@ void MainWindow::openCommandPalette() {
         geometry().top() + std::min(110, height() / 6)
     );
     dlg.exec();
+}
+
+bool MainWindow::dispatchCommand(std::string_view commandId) {
+    CommandContext ctx{m_model, m_selectionModel, m_undoStack, this};
+    return m_commandDispatcher.dispatch(commandId, ctx);
+}
+
+void MainWindow::registerCoreCommands() {
+    auto reg = [this](const char* id, const char* label, const char* category, const char* shortcut,
+                      CommandDispatcher::Handler fn) {
+        m_commandDispatcher.registerCommand(
+            core::CommandDescriptor{id, label, category, shortcut, shortcut, true},
+            std::move(fn)
+        );
+    };
+
+    // Undo / Redo (G1)
+    reg("edit/undo", "Undo", "Edit", "Ctrl+Z", [](CommandContext& ctx) {
+        if (ctx.undoStack) ctx.undoStack->undo();
+    });
+    reg("edit/redo", "Redo", "Edit", "Ctrl+Shift+Z", [](CommandContext& ctx) {
+        if (ctx.undoStack) ctx.undoStack->redo();
+    });
+
+    // Playback & Audition (G1, G3, G5)
+    reg("video/play/toggle", "Play / Pause", "Playback", "Space", [](CommandContext& ctx) {
+        if (!ctx.window) return;
+        ctx.window->stopReverseShuttle();
+        ctx.window->m_shuttleStep = 0;
+        if (ctx.window->m_programMonitor) {
+            ctx.window->m_programMonitor->setPlaybackSpeed(ctx.window->m_userPlaybackSpeed);
+            ctx.window->m_programMonitor->togglePlayPause();
+        }
+    });
+    reg("video/jump/start", "Jump Video to Line Start", "Playback", "Ctrl+1", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->jumpVideoToLineBoundary(false);
+    });
+    reg("video/jump/end", "Jump Video to Line End", "Playback", "Ctrl+2", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->jumpVideoToLineBoundary(true);
+    });
+    reg("audio/play/line", "Play Active Line", "Audio", "R", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->auditionActiveLineSlice(2, false);
+    });
+    reg("audio/play/selection", "Play Active Selection", "Audio", "S", [](CommandContext& ctx) {
+        if (!ctx.window || !ctx.model || !ctx.selection) return;
+        const int row = ctx.selection->activeRow();
+        if (const auto* ev = ctx.model->eventAt(row)) {
+            ctx.window->stopReverseShuttle();
+            ctx.window->m_loopInMs = ev->start.milliseconds();
+            ctx.window->m_loopOutMs = ev->end.milliseconds();
+            if (ctx.window->m_timeline) {
+                ctx.window->m_timeline->setLoopRange(ctx.window->m_loopInMs, ctx.window->m_loopOutMs);
+            }
+            if (ctx.window->m_programMonitor) {
+                ctx.window->m_programMonitor->setLoopRangeBadge(ctx.window->m_loopInMs, ctx.window->m_loopOutMs);
+                ctx.setPlayheadMs(ctx.window->m_loopInMs);
+                ctx.window->m_programMonitor->setPlaybackSpeed(ctx.window->m_userPlaybackSpeed);
+                ctx.window->m_programMonitor->setPaused(false);
+            }
+        }
+    });
+    reg("audio/play/selection/before", "Play Before Start", "Audio", "Q", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->auditionActiveLineSlice(0, false);
+    });
+    reg("audio/play/selection/after", "Play After End", "Audio", "W", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->auditionActiveLineSlice(4, false);
+    });
+    reg("audio/play/selection/begin", "Play Selection Begin", "Audio", "E", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->auditionActiveLineSlice(1, false);
+    });
+    reg("audio/play/selection/end", "Play Selection End", "Audio", "D", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->auditionActiveLineSlice(3, false);
+    });
+
+    // Selection & Navigation (G1, G2, G3, G5)
+    reg("grid/line/next", "Next Subtitle", "Selection", "Tab", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectNextSubtitle(false);
+    });
+    reg("grid/line/prev", "Previous Subtitle", "Selection", "Shift+Tab", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectPreviousSubtitle(false);
+    });
+    reg("grid/line/next/typing", "Commit & Next Subtitle (Keep Focus)", "Selection", "Ctrl+Enter", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectNextSubtitle(true);
+    });
+    reg("grid/line/prev/typing", "Previous Subtitle (Keep Focus)", "Selection", "Shift+Tab", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectPreviousSubtitle(true);
+    });
+    reg("grid/select/all", "Select All Lines", "Selection", "Ctrl+A", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectAllLines();
+    });
+    reg("grid/select/none", "Deselect All Lines", "Selection", "Ctrl+Shift+A", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->deselectAllLines();
+    });
+    reg("grid/select/at_playhead", "Select Clip at Playhead", "Selection", "D", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectClipAtPlayhead();
+    });
+
+    // Line Editing & Split (G1, G2, G3, G5)
+    reg("edit/line/split/playhead", "Split Subtitle at Playhead", "Edit", "Ctrl+K", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->liveSplitAtPlayhead();
+    });
+    reg("edit/line/insert/playhead", "Insert Subtitle at Playhead", "Edit", "Ctrl+I", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->insertLineAtPlayhead();
+    });
+    reg("edit/line/insert/after", "Insert Subtitle After Selected", "Edit", "Ctrl+Shift+I", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->insertLineAfterSelected();
+    });
+    reg("edit/line/delete", "Delete Selected Subtitle", "Edit", "Del", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->deleteSelectedLine();
+    });
+    reg("edit/line/duplicate", "Duplicate Selected", "Edit", "Ctrl+D", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->duplicateSelectedLines();
+    });
+    reg("edit/line/comment/toggle", "Toggle Comment / Dialogue", "Edit", "Shift+E", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->toggleSelectedComment();
+    });
+    reg("grid/sort/start", "Sort Script by Start Time", "Edit", "", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->sortScriptByStartTime();
+    });
+
+    // Timing, Trim, Snap & Nudge (G3)
+    reg("audio/commit", "Commit Timing & Next Line", "Timing", "G", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->selectNextSubtitle(false);
+    });
+    reg("time/trim/start", "Trim Start at Playhead", "Timing", "Q", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->liveTrimStartAtPlayhead();
+    });
+    reg("time/trim/end", "Trim End at Playhead", "Timing", "W", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->liveTrimEndAtPlayhead();
+    });
+    reg("time/snap/start_video", "Snap Start to Video Frame", "Timing", "Ctrl+3", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->snapLineBoundaryToPlayhead(false);
+    });
+    reg("time/snap/end_video", "Snap End to Video Frame", "Timing", "Ctrl+4", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->snapLineBoundaryToPlayhead(true);
+    });
+    reg("time/nudge/left_1", "Nudge Left 1 Frame", "Timing", "Alt+Left", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->nudgeSelectedLines(-1);
+    });
+    reg("time/nudge/right_1", "Nudge Right 1 Frame", "Timing", "Alt+Right", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->nudgeSelectedLines(1);
+    });
+    reg("time/nudge/left_5", "Nudge Left 5 Frames", "Timing", "Shift+Alt+Left", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->nudgeSelectedLines(-5);
+    });
+    reg("time/nudge/right_5", "Nudge Right 5 Frames", "Timing", "Shift+Alt+Right", [](CommandContext& ctx) {
+        if (ctx.window) ctx.window->nudgeSelectedLines(5);
+    });
 }
 
 // ---------------- Phase B Dialogs, Multi-Format I/O & Non-Destructive Karaoke FX ----------------

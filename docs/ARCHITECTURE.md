@@ -53,7 +53,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 - `LocaleSafeText.hpp` — Locale-independent ASCII/number parsing, formatting, and UTF-8 BOM helpers.
 - `SyncEngine.{hpp,cpp}` — Two-point linear sync, multi-point piecewise sync, gap bridging, duration/min-gap enforcement, frame snapping, and FPS speed scaling.
 - `SelectAndSort.{hpp,cpp}` — Multi-key stable event sorting (`sortEvents`) and query-based selection matching (`applySelectionQuery`).
-- `CommandRegistry.{hpp,cpp}` — Pure C++20 slash-ID command descriptor registry with JSON keymap import/export (descriptor storage only; not referenced by `aegicut_ui`).
+- `CommandRegistry.{hpp,cpp}` — Pure C++20 slash-ID command descriptor registry with JSON keymap import/export (used by `aegicut_ui`'s `CommandDispatcher`).
 - `SubtitleDiff.{hpp,cpp}` — Line-level document diffing (`diffDocuments`) reporting unchanged, added, removed, and modified events with timing deltas.
 - `BatchReplace.{hpp,cpp}` — Multi-group literal/regex find-and-replace engine with dry-run support.
 - `ExportFilterPipeline.{hpp,cpp}` — Configurable export transform pipeline (visible-only filtering, tag cleanup, script-info cleanup, style remapping/pruning, framerate scaling).
@@ -81,15 +81,16 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
 ### `src/ui/` (Scoped Qt 6 NLE Shell)
 - `app/`:
   - `AppTool.hpp` — Unified 14-tool enum (`AppTool`) and metadata registry across Selection, Timeline Edit, Visual Typesetting, and Navigation.
+  - `CommandDispatcher.{hpp,cpp}` — Unified slash-ID command dispatcher built over `core::CommandRegistry`, executing core editing, navigation, timing, playback, and undo/redo commands over `(SubtitleTableModel, SubtitleSelectionModel, QUndoStack, playhead, MainWindow)`.
   - `KeymapRegistry.{hpp,cpp}` — Data-driven shortcut resolution supporting **Premiere Pro (Default)** and **Aegisub Classic** profiles with typing-safe global bindings.
   - `MainWindow.hpp` + scoped translation units:
-    - `MainWindow.cpp` — QSS/resource initialization, zero-reflow `TakariDockTitleBar`, constructor/destructor, dock workspace wiring, panel focus tracking, window title, close handling.
+    - `MainWindow.cpp` — QSS/resource initialization, zero-reflow `TakariDockTitleBar`, constructor/destructor, `SubtitleSelectionModel` & `CommandDispatcher` registration, dock workspace wiring, panel focus tracking, window title, close handling.
     - `MainWindowWorkspace.cpp` — 5 workspace presets (`Subtitling`, `Audio & Sync`, `Typesetting`, `Lua & FX`, `Review & Export`), versioned dock layout/session persistence (`QSettings` `workspaces/v6/`), and hover-maximize (`` ` `` / `~`).
-    - `MainWindowShortcuts.cpp` — Application-level `eventFilter`, text-focus shortcut guard, visual typesetting keyboard nudges, `Alt+Shift+1..5` workspace hotkeys, and `KeymapRegistry` action dispatch.
+    - `MainWindowShortcuts.cpp` — Application-level `eventFilter` (text-focus, modal/popup, `QDialog`, and floating-dock text-input guards), visual typesetting keyboard nudges, `Alt+Shift+1..5` workspace hotkeys, and `KeymapRegistry` → `CommandDispatcher` action routing.
     - `MainWindowMenus.cpp` — Menu bar (including dynamic `&Automation` menu), main toolbar, workspace switcher wiring, Clip Collision Behavior menu, and Recent Files menu.
     - `MainWindowFileIO.cpp` — New/open/save, autosave & crash recovery, drag-and-drop, multi-format subtitle I/O (`.ass`/`.ssa`/`.srt`/`.vtt`/`.sbv`/`.sub`/`.lrc`/`.ttml`/`.dfxp`/`.ytt`/`.txt`), MKV subtitle extraction, and FFmpeg video export dialog launch.
     - `MainWindowPlayback.cpp` — Media loading, coalesced scrub seeking, playhead/loop control, `J`/`K`/`L` shuttle (with timer-driven reverse shuttle), keyframe/edit-point/marker jumping, debounced live ASS sync (with non-destructive Lua Live Preview override) to `libmpv`, and PlayRes overlay sync.
-    - `MainWindowSelection.cpp` — Single/multi-row selection synchronization across Grid, Timeline, Effect Controls, Raw Editor, and Overlay; track-targeted Selection Follows Playhead.
+    - `MainWindowSelection.cpp` — Selection facade delegating to `SubtitleSelectionModel`, active-row preview/audio-sync hooks, and track-targeted Selection Follows Playhead.
     - `MainWindowEditing.cpp` — Track-targeted `Ctrl+K` live-cut split/trim, razor splits, frame nudging, layer moves, insert/delete/ripple-delete/duplicate/join/sort/style assignment.
     - `MainWindowKaraoke.cpp` — Karaoke Tap Mode session lifecycle, custom pipe splits, syllable chip seeking, live boundary drag, undo/finalize tap, and non-destructive Karaoke FX apply/revert.
     - `MainWindowDialogs.cpp` — Style Manager, Timing Tools, Find/Replace, Script Properties/Resample, Lua Workspace launch, Command Palette, and QC cleanups.
@@ -98,6 +99,7 @@ Configuring CMake with `-DAEGICUT_CORE_ONLY=ON` skips Qt, PkgConfig, `aegicut_me
   - `QtAutomationHost.{hpp,cpp}` — Thread-safe Qt 6 `AutomationHost` implementation (`LibassTextMetrics` / `QFontMetricsF` PlayRes-scaled `text_extents` with cache, dynamic `aegisub.dialog.display` `QDialog` builder, `FrameTimeIndex`/keyframes/clipboard/`QRegularExpression` bridges).
   - `LuaWorkerRunner.{hpp,cpp}` — Background `QThread` Lua runner with atomic cancellation for non-blocking live preview and FX scripts.
 - `models/`:
+  - `SubtitleSelectionModel.{hpp,cpp}` — Single source of truth owning `{selected source rows, active row}` with automatic model-reset/removal reconciliation; read and written directly by `SubtitleGridPanel`, `TimelineCanvasWidget`, `RawAssEditorPanel`, `EffectControlsPanel`, and `VideoOverlayWidget`.
   - `SubtitleTableModel.{hpp,cpp}` — `QAbstractTableModel` wrapping `core::AssDocument` with row-level `eventModified` and `documentReset` notifications.
   - `UndoCommands.{hpp,cpp}` — `QUndoCommand` implementations (`EditEventCommand`, selection-preserving `BatchEditEventsCommand`, `InsertEventCommand`, `RemoveEventCommand`, `DocumentSnapshotCommand`).
 - `widgets/`:

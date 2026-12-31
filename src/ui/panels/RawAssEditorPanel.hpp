@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/models/SubtitleSelectionModel.hpp"
 #include "ui/models/SubtitleTableModel.hpp"
 
 #include <QButtonGroup>
@@ -78,7 +79,9 @@ class RawAssEditorPanel : public QWidget {
 public:
     RawAssEditorPanel(SubtitleTableModel* model, QUndoStack* undoStack, QWidget* parent = nullptr);
 
+    void setSelectionModel(SubtitleSelectionModel* selectionModel);
     void setActiveRow(int row);
+    [[nodiscard]] int activeRow() const noexcept { return m_selectionModel ? m_selectionModel->activeRow() : -1; }
     void refreshFromModel();
     void refreshStyleOptions();
     void focusTextEditor(bool selectAll = false);
@@ -133,8 +136,8 @@ private:
     void rebuildTagChips(const core::AssEvent* ev);
 
     SubtitleTableModel* m_model{nullptr};
+    SubtitleSelectionModel* m_selectionModel{nullptr};
     QUndoStack* m_undoStack{nullptr};
-    int m_activeRow{-1};
     int m_pinnedEditingRow{-1};
     bool m_syncing{false};
     ActiveCommitSource m_commitSource{ActiveCommitSource::None};

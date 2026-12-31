@@ -20,8 +20,8 @@ namespace aegicut::ui {
 
 void TimelineCanvasWidget::cancelActiveDrag() {
     if (m_dragMode == DragMode::MarqueeSelect) {
-        m_selectedRows = m_marqueeBaseSelection;
-        m_selectedRow = m_selectedRows.empty() ? -1 : *m_selectedRows.begin();
+        const int primary = m_marqueeBaseSelection.empty() ? -1 : *m_marqueeBaseSelection.begin();
+        writeSelectionToModel(m_marqueeBaseSelection, primary);
         emitSelectionSnapshot();
     }
     m_dragMode = DragMode::None;
@@ -432,10 +432,8 @@ void TimelineCanvasWidget::selectTrackForwardFrom(int anchorRow, bool singleLaye
             nextSel.insert(i);
         }
     }
-    m_selectedRows = std::move(nextSel);
-    m_selectedRow = anchorRow;
+    writeSelectionToModel(nextSel, anchorRow);
     emitSelectionSnapshot();
-    update();
 }
 
 void TimelineCanvasWidget::updateMarqueeSelection(const QRect& marqueeRect, bool additive) {
@@ -467,14 +465,13 @@ void TimelineCanvasWidget::updateMarqueeSelection(const QRect& marqueeRect, bool
         }
     }
 
-    m_selectedRows = std::move(nextSelection);
+    int nextPrimary = -1;
     if (lastHit >= 0) {
-        m_selectedRow = lastHit;
-    } else if (!m_selectedRows.empty()) {
-        m_selectedRow = *m_selectedRows.begin();
-    } else {
-        m_selectedRow = -1;
+        nextPrimary = lastHit;
+    } else if (!nextSelection.empty()) {
+        nextPrimary = *nextSelection.begin();
     }
+    writeSelectionToModel(nextSelection, nextPrimary);
     emitSelectionSnapshot();
 }
 
@@ -732,26 +729,26 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
         }
 
         if (toggleMod) {
-            if (m_selectedRows.contains(hit.row)) {
-                m_selectedRows.erase(hit.row);
-                m_selectedRow = m_selectedRows.empty() ? -1 : *m_selectedRows.rbegin();
+            std::set<int> nextSel = selectedRows();
+            int nextPrimary = -1;
+            if (nextSel.contains(hit.row)) {
+                nextSel.erase(hit.row);
+                nextPrimary = nextSel.empty() ? -1 : *nextSel.rbegin();
             } else {
-                m_selectedRows.insert(hit.row);
-                m_selectedRow = hit.row;
+                nextSel.insert(hit.row);
+                nextPrimary = hit.row;
             }
+            writeSelectionToModel(nextSel, nextPrimary);
             emitSelectionSnapshot();
-            update();
             return;
         }
 
         // Preserve multi-selection if clicking an already-selected clip to group-drag or group-trim it
-        if (!m_selectedRows.contains(hit.row)) {
-            m_selectedRows.clear();
-            m_selectedRows.insert(hit.row);
-            m_selectedRow = hit.row;
+        if (!selectedRows().contains(hit.row)) {
+            writeSelectionToModel({hit.row}, hit.row);
             emitSelectionSnapshot();
         } else {
-            m_selectedRow = hit.row;
+            writeSelectionToModel(selectedRows(), hit.row);
             emitSelectionSnapshot();
         }
 
@@ -773,7 +770,7 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
             m_dragLayerDelta = 0;
             m_dragTargetAssLayer = ev->layer;
             m_dragGroupOriginals.clear();
-            for (const int r : m_selectedRows) {
+            for (const int r : selectedRows()) {
                 if (const auto* sev = m_model->eventAt(r); sev && !isLayerLocked(sev->layer)) {
                     m_dragGroupOriginals.emplace(r, *sev);
                 }
@@ -793,10 +790,9 @@ void TimelineCanvasWidget::mousePressEvent(QMouseEvent* event) {
     m_marqueeOrigin = pos;
     m_marqueeCurrent = pos;
     m_marqueeAdditive = toggleMod;
-    m_marqueeBaseSelection = m_selectedRows;
+    m_marqueeBaseSelection = selectedRows();
     if (!m_marqueeAdditive) {
-        m_selectedRows.clear();
-        m_selectedRow = -1;
+        writeSelectionToModel({}, -1);
         emitSelectionSnapshot();
     }
     update();
@@ -1383,8 +1379,8 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                         .arg(m_dragGroupOriginals.size())
                         .arg(m_dragGroupOriginals.size() == 1 ? QString() : QStringLiteral("s"))
                 ));
-                m_selectedRows = newSelection;
-                m_selectedRow = newSelection.empty() ? -1 : *newSelection.begin();
+                const int nextPrimary = newSelection.empty() ? -1 : *newSelection.begin();
+                writeSelectionToModel(newSelection, nextPrimary);
                 emitSelectionSnapshot();
             } else {
                 // Apply moves and check for collisions against non-moved clips on the same layer
@@ -1433,11 +1429,11 @@ void TimelineCanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                                              : QStringLiteral("Move Subtitle Clip%1 to Free Track").arg(m_dragGroupOriginals.size() == 1 ? QString() : QStringLiteral("s"));
                     m_undoStack->push(new DocumentSnapshotCommand(m_model, std::move(before), std::move(after), desc));
                     if (!colRes.affectedRows.empty()) {
-                        m_selectedRows.clear();
+                        std::set<int> nextSel;
                         for (const size_t r : colRes.affectedRows) {
-                            m_selectedRows.insert(static_cast<int>(r));
+                            nextSel.insert(static_cast<int>(r));
                         }
-                        m_selectedRow = static_cast<int>(colRes.activeRow);
+                        writeSelectionToModel(nextSel, static_cast<int>(colRes.activeRow));
                         emitSelectionSnapshot();
                     }
                 } else if (anyMoved && m_dragGroupOriginals.size() == 1) {
@@ -1790,12 +1786,9 @@ void TimelineCanvasWidget::contextMenuEvent(QContextMenuEvent* event) {
     // 4. Right-click on a Subtitle Clip (single or multi-selected)
     const ClipHit hit = hitTestClip(pos);
     if (hit.row >= 0 && m_model) {
-        if (!m_selectedRows.contains(hit.row)) {
-            m_selectedRows.clear();
-            m_selectedRows.insert(hit.row);
-            m_selectedRow = hit.row;
+        if (!selectedRows().contains(hit.row)) {
+            writeSelectionToModel({hit.row}, hit.row);
             emitSelectionSnapshot();
-            update();
         }
         const int64_t clickMs = applySnap(xToTime(pos.x()), {hit.row});
         QMenu menu(this);

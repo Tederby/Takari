@@ -1,7 +1,5 @@
 #include "ui/app/MainWindow.hpp"
 
-#include <QItemSelection>
-#include <QItemSelectionModel>
 #include <QSignalBlocker>
 #include <QStatusBar>
 
@@ -12,77 +10,43 @@
 namespace aegicut::ui {
 
 int MainWindow::currentGridSourceRow() const {
-    return m_gridPanel ? m_gridPanel->currentSourceRow() : -1;
+    return m_selectionModel ? m_selectionModel->activeRow() : -1;
 }
 
 void MainWindow::selectRow(int row) {
-    if (row < 0 || row >= m_model->rowCount()) {
-        deselectAllLines();
+    if (!m_selectionModel) {
         return;
     }
-    selectRows({row}, row);
+    m_selectionModel->selectRow(row);
 }
 
 void MainWindow::selectRows(const std::set<int>& rows, int primaryRow) {
-    const int n = m_model->rowCount();
-    std::set<int> valid;
-    for (const int r : rows) {
-        if (r >= 0 && r < n) {
-            valid.insert(r);
-        }
+    if (!m_selectionModel) {
+        return;
     }
-    int resolvedPrimary = (primaryRow >= 0 && primaryRow < n) ? primaryRow : -1;
-    if (resolvedPrimary >= 0) {
-        valid.insert(resolvedPrimary);
-    } else if (!valid.empty()) {
-        resolvedPrimary = *valid.begin();
-    }
-
-    m_syncingSelection = true;
-    m_explicitlyDeselected = valid.empty();
-    m_lastSelectedRows = valid;
-    if (resolvedPrimary >= 0) {
-        m_lastActiveRow = resolvedPrimary;
-    }
-    if (m_gridPanel) {
-        m_gridPanel->selectSourceRows(valid, resolvedPrimary);
-    }
-    m_timeline->setSelectedRows(valid, resolvedPrimary);
-    m_syncingSelection = false;
-
-    onActiveRowChanged(resolvedPrimary);
+    m_selectionModel->setSelection(rows, primaryRow);
 }
 
 void MainWindow::selectAllLines() {
+    if (!m_selectionModel || !m_model) {
+        return;
+    }
     const int n = m_model->rowCount();
     if (n <= 0) {
         return;
     }
-    std::set<int> all;
-    for (int i = 0; i < n; ++i) {
-        all.insert(i);
-    }
-    const int cur = currentGridSourceRow();
-    selectRows(all, (cur >= 0 && cur < n) ? cur : 0);
+    m_selectionModel->selectAll();
     statusBar()->showMessage(QStringLiteral("Selected all %1 subtitle clips").arg(n), 1500);
 }
 
 void MainWindow::deselectAllLines() {
-    m_syncingSelection = true;
-    m_explicitlyDeselected = true;
-    m_lastSelectedRows.clear();
-    if (m_gridPanel) {
-        m_gridPanel->clearSelection();
+    if (m_selectionModel) {
+        m_selectionModel->clearSelection();
     }
-    if (m_timeline) {
-        m_timeline->setSelectedRows({}, -1);
-    }
-    m_syncingSelection = false;
-    onActiveRowChanged(-1);
 }
 
 std::vector<int> MainWindow::selectedRows() const {
-    return m_gridPanel ? m_gridPanel->selectedSourceRows() : std::vector<int>{};
+    return m_selectionModel ? m_selectionModel->selectedRowsVector() : std::vector<int>{};
 }
 
 void MainWindow::selectNextSubtitle(bool keepTextFocus) {
@@ -237,102 +201,23 @@ void MainWindow::syncSelectionToPlayhead() {
 }
 
 void MainWindow::reconcileSelectionAfterModelChange() {
-    const int n = m_model->rowCount();
-    if (n <= 0) {
-        deselectAllLines();
-        return;
-    }
     if (m_effectControls) {
         m_effectControls->refreshStyleOptions();
     }
     if (m_rawAssEditor) {
         m_rawAssEditor->refreshStyleOptions();
     }
-
-    // Preserve persistent multi-selection across model resets (e.g. DocumentSnapshotCommand / Undo / Redo)
-    const auto liveSel = selectedRows();
-    if (!liveSel.empty()) {
-        int cur = currentGridSourceRow();
-        if (cur < 0 || cur >= n) {
-            cur = liveSel.front();
-        }
-        m_lastActiveRow = cur;
-        m_lastSelectedRows.clear();
-        for (const int r : liveSel) {
-            if (r >= 0 && r < n) m_lastSelectedRows.insert(r);
-        }
-        onGridSelectionChanged();
-        onActiveRowChanged(cur);
-        return;
-    }
-
-    if (!m_explicitlyDeselected && !m_lastSelectedRows.empty()) {
-        std::set<int> restored;
-        for (const int r : m_lastSelectedRows) {
-            if (r >= 0 && r < n) {
-                restored.insert(r);
-            }
-        }
-        if (!restored.empty()) {
-            const int primary = restored.contains(m_lastActiveRow) ? m_lastActiveRow : *restored.begin();
-            selectRows(restored, primary);
-            return;
-        }
-    }
-
-    if (!m_explicitlyDeselected) {
-        selectRow(std::clamp(m_lastActiveRow, 0, n - 1));
-    }
-}
-
-void MainWindow::onGridSelectionChanged() {
-    if (!m_gridPanel) {
-        return;
-    }
-    const auto rowsVec = selectedRows();
-    std::set<int> rowSet(rowsVec.begin(), rowsVec.end());
-    m_lastSelectedRows = rowSet;
-    m_explicitlyDeselected = rowSet.empty();
-    int primary = currentGridSourceRow();
-    if (primary < 0 || !rowSet.contains(primary)) {
-        primary = rowSet.empty() ? -1 : *rowSet.begin();
-    }
-    if (primary >= 0) {
-        m_lastActiveRow = primary;
-    }
-    if (m_timeline) {
-        m_timeline->setSelectedRows(rowSet, primary);
-    }
-    if (m_effectControls) {
-        m_effectControls->setSelectedRows(rowsVec, primary);
-    }
-    if (m_programMonitor) {
-        m_programMonitor->setVisualSelectedRows(rowsVec, primary);
+    if (m_selectionModel) {
+        m_selectionModel->reconcileAfterModelChange();
     }
 }
 
 void MainWindow::onActiveRowChanged(int row) {
-    const auto sel = selectedRows();
-    if (m_effectControls) {
-        m_effectControls->setSelectedRows(sel, row);
-    }
-    if (m_rawAssEditor) {
-        m_rawAssEditor->setActiveRow(row);
-    }
-    if (m_programMonitor) {
-        m_programMonitor->setVisualSelectedRows(sel, row);
-    }
-
     if (m_workspace == WorkspacePreset::AudioSync || (m_timeline && m_timeline->isKaraokeTapMode())) {
         refreshAudioSyncActiveLine();
         if (row >= 0 && row != m_karaokeTargetRow) {
             loadKaraokeRow(row, false);
         }
-    }
-
-    updateLuaTargetSummary();
-    if (m_workspace == WorkspacePreset::Lua && m_luaStudioPanel && m_luaStudioPanel->isLivePreviewEnabled()) {
-        scheduleLuaLivePreview();
     }
 
     if (!m_programMonitor || !m_model) {

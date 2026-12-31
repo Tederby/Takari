@@ -468,7 +468,8 @@ RawAssEditorPanel::RawAssEditorPanel(
 
     if (m_model) {
         connect(m_model, &SubtitleTableModel::eventModified, this, [this](int row) {
-            if (row == m_activeRow || (m_showRef && row == m_activeRow - 1)) {
+            const int cur = activeRow();
+            if (row == cur || (m_showRef && row == cur - 1)) {
                 refreshFromModel();
             }
         });
@@ -477,6 +478,24 @@ RawAssEditorPanel::RawAssEditorPanel(
             refreshFromModel();
         });
     }
+}
+
+void RawAssEditorPanel::setSelectionModel(SubtitleSelectionModel* selectionModel) {
+    if (m_selectionModel == selectionModel) {
+        return;
+    }
+    if (m_selectionModel) {
+        disconnect(m_selectionModel, nullptr, this, nullptr);
+    }
+    m_selectionModel = selectionModel;
+    if (m_selectionModel) {
+        connect(m_selectionModel, &SubtitleSelectionModel::activeRowChanged, this, [this](int) {
+            refreshFromModel();
+            updateEditingPinState();
+        });
+    }
+    refreshFromModel();
+    updateEditingPinState();
 }
 
 void RawAssEditorPanel::refreshStyleOptions() {
@@ -521,10 +540,10 @@ void RawAssEditorPanel::updateContextStrip() {
     }
 
     if (m_showRef) {
-        if (const auto* prev = (m_model && m_activeRow > 0) ? m_model->eventAt(m_activeRow - 1) : nullptr) {
+        if (const auto* prev = (m_model && activeRow() > 0) ? m_model->eventAt(activeRow() - 1) : nullptr) {
             const QString prevText = QString::fromStdString(prev->visibleText()).replace(QStringLiteral("\\N"), QStringLiteral(" / "));
             m_prevLineText = QStringLiteral("Prev #%1: %2")
-                                 .arg(m_activeRow)
+                                 .arg(activeRow())
                                  .arg(prevText.isEmpty() ? QStringLiteral("(empty)") : prevText);
         } else {
             m_prevLineText = QStringLiteral("Prev: —");
@@ -561,7 +580,7 @@ bool RawAssEditorPanel::eventFilter(QObject* watched, QEvent* event) {
 void RawAssEditorPanel::updateEditingPinState() {
     QWidget* fw = QApplication::focusWidget();
     const bool insidePanel = (fw != nullptr && (fw == this || isAncestorOf(fw)));
-    const int nextPin = (insidePanel && m_activeRow >= 0 && isEnabled()) ? m_activeRow : -1;
+    const int nextPin = (insidePanel && activeRow() >= 0 && isEnabled()) ? activeRow() : -1;
     if (nextPin != m_pinnedEditingRow) {
         m_pinnedEditingRow = nextPin;
         emit editingActiveRowChanged(m_pinnedEditingRow);
@@ -569,9 +588,12 @@ void RawAssEditorPanel::updateEditingPinState() {
 }
 
 void RawAssEditorPanel::setActiveRow(int row) {
-    m_activeRow = row;
-    refreshFromModel();
-    updateEditingPinState();
+    if (m_selectionModel) {
+        m_selectionModel->selectRow(row);
+    } else {
+        refreshFromModel();
+        updateEditingPinState();
+    }
 }
 
 void RawAssEditorPanel::setEditorMode(SubtitleEditorMode mode) {
@@ -614,7 +636,7 @@ void RawAssEditorPanel::refreshFromModel() {
     const QSignalBlocker b7(m_textEdit);
     const QSignalBlocker b8(m_cleanTextEdit);
 
-    const auto* ev = m_model ? m_model->eventAt(m_activeRow) : nullptr;
+    const auto* ev = m_model ? m_model->eventAt(activeRow()) : nullptr;
     setEnabled(ev != nullptr);
     if (!ev) {
         m_textEdit->clear();
@@ -704,7 +726,7 @@ void RawAssEditorPanel::commitCleanTextChange() {
     if (m_syncing || !m_model || !m_undoStack) {
         return;
     }
-    const auto* current = m_model->eventAt(m_activeRow);
+    const auto* current = m_model->eventAt(activeRow());
     if (!current || core::eventHasKaraokeTags(current->text)) {
         return;
     }
@@ -850,7 +872,7 @@ void RawAssEditorPanel::commitCleanTextChange() {
     m_commitSource = ActiveCommitSource::CleanEdit;
     m_undoStack->push(new EditEventCommand(
         m_model,
-        m_activeRow,
+        activeRow(),
         *current,
         updated,
         QStringLiteral("Edit Subtitle Text"),
@@ -870,7 +892,7 @@ void RawAssEditorPanel::commitTextChange() {
     if (m_syncing || !m_model || !m_undoStack) {
         return;
     }
-    const auto* current = m_model->eventAt(m_activeRow);
+    const auto* current = m_model->eventAt(activeRow());
     if (!current) {
         return;
     }
@@ -935,7 +957,7 @@ void RawAssEditorPanel::commitTextChange() {
     m_commitSource = ActiveCommitSource::RawEdit;
     m_undoStack->push(new EditEventCommand(
         m_model,
-        m_activeRow,
+        activeRow(),
         *current,
         updated,
         QStringLiteral("Edit Subtitle Text"),
@@ -948,7 +970,7 @@ void RawAssEditorPanel::commitMetadataChange() {
     if (m_syncing || !m_model || !m_undoStack) {
         return;
     }
-    const auto* current = m_model->eventAt(m_activeRow);
+    const auto* current = m_model->eventAt(activeRow());
     if (!current) {
         return;
     }
@@ -997,7 +1019,7 @@ void RawAssEditorPanel::commitMetadataChange() {
     updateStatusIndicators(updated);
     m_undoStack->push(new EditEventCommand(
         m_model,
-        m_activeRow,
+        activeRow(),
         *current,
         updated,
         QStringLiteral("Edit Line Metadata"),
@@ -1134,7 +1156,7 @@ bool RawAssEditorPanel::removeLeadingTag(const QString& tagName, int occurrenceI
     if (!m_model || !m_undoStack) {
         return false;
     }
-    const auto* current = m_model->eventAt(m_activeRow);
+    const auto* current = m_model->eventAt(activeRow());
     if (!current || tagName.isEmpty() || occurrenceIndex < 0) {
         return false;
     }
@@ -1159,7 +1181,7 @@ bool RawAssEditorPanel::removeLeadingTag(const QString& tagName, int occurrenceI
 
     m_undoStack->push(new EditEventCommand(
         m_model,
-        m_activeRow,
+        activeRow(),
         *current,
         updated,
         QStringLiteral("Remove \\%1 Tag").arg(tagName),
@@ -1172,7 +1194,7 @@ void RawAssEditorPanel::insertQuickTag(const QString& tagName, const QString& ta
     if (!m_model || !m_undoStack || tagName.isEmpty()) {
         return;
     }
-    const auto* current = m_model->eventAt(m_activeRow);
+    const auto* current = m_model->eventAt(activeRow());
     if (!current) {
         return;
     }
@@ -1188,7 +1210,7 @@ void RawAssEditorPanel::insertQuickTag(const QString& tagName, const QString& ta
 
     m_undoStack->push(new EditEventCommand(
         m_model,
-        m_activeRow,
+        activeRow(),
         *current,
         updated,
         QStringLiteral("Insert \\%1 Tag").arg(tagName),

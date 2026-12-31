@@ -147,6 +147,7 @@ target_link_libraries(aegicut_automation
 
 # UI library (Qt 6 Widgets + QSS resources)
 add_library(aegicut_ui STATIC
+    src/ui/app/CommandDispatcher.cpp
     src/ui/app/KeymapRegistry.cpp
     src/ui/app/MainWindow.cpp
     src/ui/app/MainWindowWorkspace.cpp
@@ -161,6 +162,7 @@ add_library(aegicut_ui STATIC
     src/ui/app/MainWindowAutomation.cpp
     src/ui/automation/QtAutomationHost.cpp
     src/ui/automation/LuaWorkerRunner.cpp
+    src/ui/models/SubtitleSelectionModel.cpp
     src/ui/models/SubtitleTableModel.cpp
     src/ui/models/UndoCommands.cpp
     src/ui/widgets/NleWidgets.cpp

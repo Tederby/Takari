@@ -159,9 +159,9 @@ void MainWindow::setupMenusAndToolbar() {
     editMenu->addSeparator();
 
     // Note: Ctrl+A & Delete are dispatched via eventFilter so they never hijack text editing
-    editMenu->addAction(QStringLiteral("Select &All\tCtrl+A"), this, &MainWindow::selectAllLines);
+    editMenu->addAction(QStringLiteral("Select &All\tCtrl+A"), this, [this]() { dispatchCommand("grid/select/all"); });
     editMenu->addAction(QStringLiteral("Dese&lect All"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
-                        this, &MainWindow::deselectAllLines);
+                        this, [this]() { dispatchCommand("grid/select/none"); });
     editMenu->addAction(QStringLiteral("&Filter Subtitle Grid..."), QKeySequence::Find,
                         this, &MainWindow::focusGridFilter);
     editMenu->addAction(QStringLiteral("Find && &Replace..."), QKeySequence(Qt::CTRL | Qt::Key_H),
@@ -173,14 +173,14 @@ void MainWindow::setupMenusAndToolbar() {
         QStringLiteral("&Insert Subtitle at Playhead"),
         QKeySequence(Qt::CTRL | Qt::Key_I),
         this,
-        &MainWindow::insertLineAtPlayhead
+        [this]() { dispatchCommand("edit/line/insert/playhead"); }
     );
     insertAtPlayheadAct->setToolTip(QStringLiteral("Insert Subtitle at Playhead (Ctrl+I)"));
     auto* insertAfterAct = editMenu->addAction(
         QStringLiteral("Insert Subtitle &After Selected"),
         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I),
         this,
-        &MainWindow::insertLineAfterSelected
+        [this]() { dispatchCommand("edit/line/insert/after"); }
     );
     auto* insertLoopAct = editMenu->addAction(
         QStringLiteral("Insert Subtitle for &Loop Range (I..O)"),
@@ -188,8 +188,8 @@ void MainWindow::setupMenusAndToolbar() {
         &MainWindow::insertLineForLoopRange
     );
     editMenu->addAction(QStringLiteral("Du&plicate Selected"), QKeySequence(Qt::CTRL | Qt::Key_D),
-                        this, &MainWindow::duplicateSelectedLines);
-    auto* deleteAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/delete.svg")), QStringLiteral("&Delete Selected\tDel"), this, &MainWindow::deleteSelectedLine);
+                        this, [this]() { dispatchCommand("edit/line/duplicate"); });
+    auto* deleteAct = editMenu->addAction(QIcon(QStringLiteral(":/icons/delete.svg")), QStringLiteral("&Delete Selected\tDel"), this, [this]() { dispatchCommand("edit/line/delete"); });
     editMenu->addAction(QStringLiteral("Ripple De&lete Selected\tShift+Del"), this, &MainWindow::rippleDeleteSelectedLines);
     editMenu->addSeparator();
 
@@ -213,28 +213,28 @@ void MainWindow::setupMenusAndToolbar() {
 
     // 3. &Subtitle (Premiere Pro Clip menu equivalent)
     auto* subtitleMenu = menuBar()->addMenu(QStringLiteral("&Subtitle"));
-    subtitleMenu->addAction(QStringLiteral("&Enable / Disable (Comment)\tShift+E"), this, &MainWindow::toggleSelectedComment);
-    subtitleMenu->addAction(QStringLiteral("Select Clip at &Playhead\tD"), this, &MainWindow::selectClipAtPlayhead);
+    subtitleMenu->addAction(QStringLiteral("&Enable / Disable (Comment)\tShift+E"), this, [this]() { dispatchCommand("edit/line/comment/toggle"); });
+    subtitleMenu->addAction(QStringLiteral("Select Clip at &Playhead\tD"), this, [this]() { dispatchCommand("grid/select/at_playhead"); });
     subtitleMenu->addAction(QStringLiteral("&Edit Subtitle Text\tEnter"), this, [this]() {
         m_rawAssEditor->focusTextEditor(false);
     });
     subtitleMenu->addSeparator();
-    subtitleMenu->addAction(QStringLiteral("&Next Subtitle\tTab"), this, [this]() { selectNextSubtitle(false); });
-    subtitleMenu->addAction(QStringLiteral("Pre&vious Subtitle\tShift+Tab"), this, [this]() { selectPreviousSubtitle(false); });
+    subtitleMenu->addAction(QStringLiteral("&Next Subtitle\tTab"), this, [this]() { dispatchCommand("grid/line/next"); });
+    subtitleMenu->addAction(QStringLiteral("Pre&vious Subtitle\tShift+Tab"), this, [this]() { dispatchCommand("grid/line/prev"); });
     subtitleMenu->addSeparator();
-    subtitleMenu->addAction(QStringLiteral("Nudge &Left 1 Frame\tAlt+Left"), this, [this]() { nudgeSelectedLines(-1); });
-    subtitleMenu->addAction(QStringLiteral("Nudge &Right 1 Frame\tAlt+Right"), this, [this]() { nudgeSelectedLines(1); });
-    subtitleMenu->addAction(QStringLiteral("Nudge Left 5 Frames\tShift+Alt+Left"), this, [this]() { nudgeSelectedLines(-5); });
-    subtitleMenu->addAction(QStringLiteral("Nudge Right 5 Frames\tShift+Alt+Right"), this, [this]() { nudgeSelectedLines(5); });
+    subtitleMenu->addAction(QStringLiteral("Nudge &Left 1 Frame\tAlt+Left"), this, [this]() { dispatchCommand("time/nudge/left_1"); });
+    subtitleMenu->addAction(QStringLiteral("Nudge &Right 1 Frame\tAlt+Right"), this, [this]() { dispatchCommand("time/nudge/right_1"); });
+    subtitleMenu->addAction(QStringLiteral("Nudge Left 5 Frames\tShift+Alt+Left"), this, [this]() { dispatchCommand("time/nudge/left_5"); });
+    subtitleMenu->addAction(QStringLiteral("Nudge Right 5 Frames\tShift+Alt+Right"), this, [this]() { dispatchCommand("time/nudge/right_5"); });
     subtitleMenu->addAction(QStringLiteral("Move to Layer &Up\tAlt+Up"), this, [this]() { changeSelectedLayer(1); });
     subtitleMenu->addAction(QStringLiteral("Move to Layer &Down\tAlt+Down"), this, [this]() { changeSelectedLayer(-1); });
     subtitleMenu->addSeparator();
-    subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { snapLineBoundaryToPlayhead(false); });
-    subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { snapLineBoundaryToPlayhead(true); });
+    subtitleMenu->addAction(QStringLiteral("Snap Start to Video Frame\tCtrl+3"), this, [this]() { dispatchCommand("time/snap/start_video"); });
+    subtitleMenu->addAction(QStringLiteral("Snap End to Video Frame\tCtrl+4"), this, [this]() { dispatchCommand("time/snap/end_video"); });
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("&Join Selected Lines (\\N)"), QKeySequence(Qt::CTRL | Qt::Key_J),
                             this, [this]() { joinSelectedLines(QStringLiteral("\\N")); });
-    subtitleMenu->addAction(QStringLiteral("&Sort Script by Start Time"), this, &MainWindow::sortScriptByStartTime);
+    subtitleMenu->addAction(QStringLiteral("&Sort Script by Start Time"), this, [this]() { dispatchCommand("grid/sort/start"); });
     subtitleMenu->addAction(QStringLiteral("Copy &Plain Text"), this, &MainWindow::copySelectedPlainText);
     subtitleMenu->addSeparator();
     subtitleMenu->addAction(QStringLiteral("&Style Manager..."), this, &MainWindow::openStyleManagerDialog);
@@ -355,11 +355,11 @@ void MainWindow::setupMenusAndToolbar() {
     // 4. &Sequence (Premiere Pro Sequence menu equivalent)
     auto* sequenceMenu = menuBar()->addMenu(QStringLiteral("Se&quence"));
     auto* addEditAct = sequenceMenu->addAction(QIcon(QStringLiteral(":/icons/split.svg")), QStringLiteral("&Add Edit (Split at Playhead)"), QKeySequence(Qt::CTRL | Qt::Key_K),
-                                               this, &MainWindow::liveSplitAtPlayhead);
+                                               this, [this]() { dispatchCommand("edit/line/split/playhead"); });
     sequenceMenu->addAction(QStringLiteral("Add Edit to All &Tracks"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
                             this, &MainWindow::liveSplitAllTracksAtPlayhead);
-    m_trimStartAct = sequenceMenu->addAction(QStringLiteral("Trim &Start && Cut Previous Overlap"), this, &MainWindow::liveTrimStartAtPlayhead);
-    m_trimEndAct = sequenceMenu->addAction(QStringLiteral("Trim &End (Discard Right Tail)"), this, &MainWindow::liveTrimEndAtPlayhead);
+    m_trimStartAct = sequenceMenu->addAction(QStringLiteral("Trim &Start && Cut Previous Overlap"), this, [this]() { dispatchCommand("time/trim/start"); });
+    m_trimEndAct = sequenceMenu->addAction(QStringLiteral("Trim &End (Discard Right Tail)"), this, [this]() { dispatchCommand("time/trim/end"); });
     sequenceMenu->addSeparator();
 
     m_followPlayheadAction = sequenceMenu->addAction(QStringLiteral("Selection &Follows Playhead (Auto-Select)"));
@@ -424,12 +424,7 @@ void MainWindow::setupMenusAndToolbar() {
 
     // 6. &Playback
     auto* playbackMenu = menuBar()->addMenu(QStringLiteral("&Playback"));
-    playbackMenu->addAction(QStringLiteral("&Play / Pause\tSpace"), this, [this]() {
-        stopReverseShuttle();
-        m_shuttleStep = 0;
-        m_programMonitor->setPlaybackSpeed(m_userPlaybackSpeed);
-        m_programMonitor->togglePlayPause();
-    });
+    playbackMenu->addAction(QStringLiteral("&Play / Pause\tSpace"), this, [this]() { dispatchCommand("video/play/toggle"); });
     playbackMenu->addAction(QStringLiteral("Step Back 1 Frame\tLeft"), this, [this]() { m_programMonitor->stepFrames(-1); });
     playbackMenu->addAction(QStringLiteral("Step Forward 1 Frame\tRight"), this, [this]() { m_programMonitor->stepFrames(1); });
     playbackMenu->addAction(QStringLiteral("Previous &Edit Point\tUp"), this, [this]() { jumpToAdjacentEditPoint(-1); });
@@ -438,8 +433,8 @@ void MainWindow::setupMenusAndToolbar() {
                             this, [this]() { jumpToAdjacentKeyframe(-1); });
     playbackMenu->addAction(QStringLiteral("Next Key&frame"), QKeySequence(Qt::CTRL | Qt::Key_Right),
                             this, [this]() { jumpToAdjacentKeyframe(1); });
-    playbackMenu->addAction(QStringLiteral("Jump to Active Line Start\tCtrl+1"), this, [this]() { jumpVideoToLineBoundary(false); });
-    playbackMenu->addAction(QStringLiteral("Jump to Active Line End\tCtrl+2"), this, [this]() { jumpVideoToLineBoundary(true); });
+    playbackMenu->addAction(QStringLiteral("Jump to Active Line Start\tCtrl+1"), this, [this]() { dispatchCommand("video/jump/start"); });
+    playbackMenu->addAction(QStringLiteral("Jump to Active Line End\tCtrl+2"), this, [this]() { dispatchCommand("video/jump/end"); });
     playbackMenu->addAction(QStringLiteral("Go to &Start\tHome"), this, [this]() { setPlayheadMs(0); });
     playbackMenu->addAction(QStringLiteral("Go to En&d\tEnd"), this, [this]() {
         setPlayheadMs(static_cast<int64_t>(std::llround(m_timeline->canvas()->totalTimelineSeconds() * 1000.0)));
